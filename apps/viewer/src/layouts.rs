@@ -249,7 +249,7 @@ const TAB_ICON_GAP: f32 = 7.0;
 const TAB_RADIUS: u8 = 7;
 
 /// The space before the add button, and the room it takes with it
-const ADD_GAP: f32 = 4.0;
+const ADD_GAP: f32 = 0.0;
 const ADD_ROOM: f32 = ADD_GAP + widgets::COMPACT_HEIGHT;
 
 /// The widths of tabs whose `natural` widths may not fit in `room`: the widest are narrowed to one

@@ -85,9 +85,9 @@ fn name(channel: Channel) -> &'static str {
             Flag::NotEnoughForce => "Not enough force",
             Flag::LowBattery => "Low battery",
             Flag::CriticalBattery => "Critical battery",
-            Flag::AvoidingObstacle => "Avoiding obstacle",
+            Flag::AvoidingObstacle => "Avoid. obstacle",
             Flag::Braking => "Braking",
-            Flag::NearDistanceLimit => "Near distance limit",
+            Flag::NearDistanceLimit => "Near dist. limit",
             Flag::NearHeightLimit => "Near height limit",
         },
         _ => "",
@@ -136,12 +136,13 @@ pub fn fills(lanes: &[Lane], transform: &PlotTransform) -> Vec<Shape> {
 /// The names of the spans that fit in them, over the lines
 pub fn labels(painter: &Painter, lanes: &[Lane], transform: &PlotTransform) {
     let frame = *transform.frame();
-    let font = theme::body(11.0);
     for (index, lane) in lanes.iter().enumerate() {
         let lane_rect = lane_rect(transform, index, lanes.len());
         if lane_rect.height() < 10.0 {
             return;
         }
+        // As large as the lane allows, from 11.5 to 13 points
+        let font = theme::body((lane_rect.height() * 0.8).clamp(11.5, 13.0));
         for span in &lane.spans {
             let Some(rect) = span_rect(transform, lane_rect, span, frame) else {
                 continue;

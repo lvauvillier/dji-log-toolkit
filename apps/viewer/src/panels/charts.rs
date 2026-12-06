@@ -452,13 +452,15 @@ pub fn ui(
                     .collect()
             })
             .custom_y_axes(vec![axis(AxisHints::new_y())
+                // Names, larger than the numbers of the other axes
+                .tick_label_font(theme::mono(11.5))
                 .formatter(move |mark, _| {
                     states::lane_at(mark.value, count)
                         .and_then(|i| names.get(i))
                         .map_or_else(String::new, |name| (*name).to_owned())
                 })
                 .label_spacing(egui::Rangef::new(8.0, 10.0))
-                .min_thickness(110.0)])
+                .min_thickness(124.0)])
     } else {
         plot.auto_bounds([false, true])
             .custom_y_axes(vec![axis(AxisHints::new_y())
@@ -677,11 +679,11 @@ fn state_tooltip(
     );
     // At once and while the pointer moves, not after it rests as egui's tooltips do
     egui::Tooltip::for_widget(response).at_pointer().show(|ui| {
-        ui.label(
-            egui::RichText::new(text)
-                .font(theme::mono(11.0))
-                .color(theme::ink()),
-        );
+        // On one line: the tooltip keeps the width of the last text, which may be narrower
+        let text = egui::RichText::new(text)
+            .font(theme::mono(11.0))
+            .color(theme::ink());
+        ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend));
     });
 }
 

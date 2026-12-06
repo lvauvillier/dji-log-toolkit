@@ -284,6 +284,10 @@ pub fn menu_heading(ui: &mut Ui, text: &str) {
     );
 }
 
+/// The height of a menu row with a detail, and the room between its label and its detail
+const DETAIL_ROW_HEIGHT: f32 = 44.0;
+const DETAIL_GAP: f32 = 3.0;
+
 /// A row of a menu: an icon, a label, a detail below it, and a check when `checked`
 pub fn menu_row(
     ui: &mut Ui,
@@ -294,7 +298,7 @@ pub fn menu_row(
 ) -> Response {
     const PAD: f32 = 8.0;
     let height = if detail.is_some() {
-        40.0
+        DETAIL_ROW_HEIGHT
     } else {
         COMPACT_HEIGHT
     };
@@ -323,13 +327,20 @@ pub fn menu_row(
             icons::paint(painter, rect, icon, faded(theme::ink_2(), enabled));
             x += size + 8.0;
         }
-        let galley = painter.layout_no_wrap(label.to_owned(), theme::body(13.0), ink);
+        // Cut to the row, rather than over the menu's edge
+        let room = row.right() - PAD - x - if checked { 14.0 } else { 0.0 };
+        let line = |text: &str, font: egui::FontId, color: Color32| {
+            let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(room.max(0.0));
+            painter.layout_job(job)
+        };
+        let galley = line(label, theme::body(13.0), ink);
         match detail {
             Some(detail) => {
-                let small =
-                    painter.layout_no_wrap(detail.to_owned(), theme::body(11.5), theme::ink_3());
-                let top = row.center().y - (galley.size().y + small.size().y) / 2.0;
-                let below = top + galley.size().y;
+                let small = line(detail, theme::body(11.5), theme::ink_3());
+                let gap = DETAIL_GAP;
+                let top = row.center().y - (galley.size().y + gap + small.size().y) / 2.0;
+                let below = top + galley.size().y + gap;
                 painter.galley(egui::pos2(x, top), galley, ink);
                 painter.galley(egui::pos2(x, below), small, theme::ink_3());
             }

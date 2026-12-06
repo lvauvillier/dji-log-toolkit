@@ -162,10 +162,10 @@ impl Template {
 
     pub fn detail(self) -> &'static str {
         match self {
-            Template::Flight => "Map, attitude, telemetry, the main charts, states and events",
-            Template::Battery => "Charge, voltage, current, temperature, cells",
-            Template::Controls => "Sticks and attitude, and their charts",
-            Template::Navigation => "GPS, signal, height and obstacles, by the map",
+            Template::Flight => "Map, main charts, states and events",
+            Template::Battery => "Charge, voltage, current and cells",
+            Template::Controls => "Sticks, gimbal and attitude",
+            Template::Navigation => "GPS, signal and obstacles",
         }
     }
 
@@ -261,9 +261,9 @@ fn flight(tiles: &mut Tiles<Pane>) -> TileId {
     let root = tiles.insert_vertical_tile(vec![top, bottom]);
     set_shares(tiles, top, &[(map, 3.0), (right, 1.0)]);
     set_shares(tiles, right, &[(attitude, 1.0), (telemetry, 1.0)]);
-    set_shares(tiles, time, &[(charts, 1.1), (states, 1.0)]);
+    set_shares(tiles, time, &[(charts, 1.0), (states, 1.15)]);
     set_shares(tiles, bottom, &[(time, 3.0), (events, 1.0)]);
-    set_shares(tiles, root, &[(top, 1.3), (bottom, 1.0)]);
+    set_shares(tiles, root, &[(top, 1.2), (bottom, 1.0)]);
     root
 }
 
