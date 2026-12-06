@@ -434,7 +434,18 @@ fn chevron(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
 
 /// One choice among a few, side by side. Returns the newly chosen index.
 pub fn segmented(ui: &mut Ui, options: &[&str], selected: usize) -> Option<usize> {
-    let font = theme::mono(12.0);
+    segmented_sized(ui, options, selected, 12.0, theme::CONTROL_HEIGHT - 4.0)
+}
+
+/// A segmented choice in a smaller font and height, in a row of text
+pub fn segmented_sized(
+    ui: &mut Ui,
+    options: &[&str],
+    selected: usize,
+    font_size: f32,
+    height: f32,
+) -> Option<usize> {
+    let font = theme::mono(font_size);
     let galleys: Vec<_> = options
         .iter()
         .map(|text| {
@@ -443,7 +454,6 @@ pub fn segmented(ui: &mut Ui, options: &[&str], selected: usize) -> Option<usize
         })
         .collect();
     let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + 16.0).collect();
-    let height = theme::CONTROL_HEIGHT - 4.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(widths.iter().sum(), height), Sense::hover());
     let radius = CornerRadius::same(theme::CONTROL_RADIUS);
     ui.painter().rect_filled(rect, radius, theme::sunken());

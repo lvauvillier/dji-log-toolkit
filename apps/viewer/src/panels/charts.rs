@@ -25,8 +25,9 @@ use crate::units::Units;
 const POINTS_PER_PIXEL: f32 = 3.0;
 /// How close to the playhead, in points, the pointer grabs it
 const GRAB_DISTANCE: f32 = 5.0;
-/// The height of the row of values above a chart
+/// The height of the row of values above a chart, and with the choice of a pack
 const VALUES_HEIGHT: f32 = 14.0;
+const PACK_CHOICE_HEIGHT: f32 = 20.0;
 
 /// A chart, and the panel showing it
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -38,7 +39,8 @@ pub enum Chart {
     Voltage,
     Current,
     Temperature,
-    Cells,
+    /// The cells of a pack, on aircraft with two: of the whole battery on the others
+    Cells(u8),
     Attitude,
     Gimbal,
     Sticks,
@@ -50,14 +52,22 @@ pub enum Chart {
     States,
 }
 
-/// A line of a chart: its channel, its color, and its name beside the others. A value that is
-/// not `drawn` is only shown above the chart: its scale would flatten the lines.
+/// A line of a chart: its channel, its color, its name beside the others and its pen. A value
+/// that is not `drawn` is only shown above the chart: its scale would flatten the lines.
 #[derive(Debug, Clone, Copy)]
 struct Series {
     channel: Channel,
     hue: Hue,
     name: &'static str,
     drawn: bool,
+    pen: Pen,
+}
+
+/// How a line is drawn: a total beside its packs thinner
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pen {
+    Solid,
+    Thin,
 }
 
 const fn series(channel: Channel, hue: Hue, name: &'static str) -> Series {
@@ -66,7 +76,34 @@ const fn series(channel: Channel, hue: Hue, name: &'static str) -> Series {
         hue,
         name,
         drawn: true,
+        pen: Pen::Solid,
     }
+}
+
+/// A battery channel, of the whole battery, moved to a pack
+fn in_pack(channel: Channel, pack: u8) -> Channel {
+    match channel {
+        Channel::Battery(_, channel) => Channel::Battery(BatteryId::Pack(pack), channel),
+        channel => channel,
+    }
+}
+
+/// The colors of the packs, the same in every chart
+const PACKS: [(u8, Hue, &str); 2] = [(1, Hue::Blue, "Battery 1"), (2, Hue::Orange, "Battery 2")];
+
+/// The battery's line of each of two packs, in the pack's color
+fn per_pack(series: &[Series]) -> Vec<Series> {
+    series
+        .iter()
+        .flat_map(|s| {
+            PACKS.map(|(pack, hue, name)| Series {
+                channel: in_pack(s.channel, pack),
+                hue,
+                name,
+                ..*s
+            })
+        })
+        .collect()
 }
 
 const fn battery(channel: BatteryChannel) -> Channel {
@@ -192,7 +229,7 @@ impl Chart {
         Chart::Voltage,
         Chart::Current,
         Chart::Temperature,
-        Chart::Cells,
+        Chart::Cells(1),
         Chart::Attitude,
         Chart::Gimbal,
         Chart::Sticks,
@@ -211,7 +248,7 @@ impl Chart {
             Chart::Voltage => "Voltage",
             Chart::Current => "Current",
             Chart::Temperature => "Temperature",
-            Chart::Cells => "Cells",
+            Chart::Cells(_) => "Cells",
             // Apart from the attitude instrument
             Chart::Attitude => "Pitch, roll, yaw",
             Chart::Gimbal => "Gimbal",
@@ -235,7 +272,8 @@ impl Chart {
             Chart::Voltage => "voltage",
             Chart::Current => "current",
             Chart::Temperature => "temperature",
-            Chart::Cells => "cells",
+            Chart::Cells(2) => "cells_2",
+            Chart::Cells(_) => "cells",
             Chart::Attitude => "attitude",
             Chart::Gimbal => "gimbal",
             Chart::Sticks => "sticks",
@@ -247,9 +285,38 @@ impl Chart {
         }
     }
 
-    /// The lines drawn
-    fn series(self) -> &'static [Series] {
-        match self {
+    /// The lines drawn, on a flight with `two_packs` of batteries or one
+    fn series(self, two_packs: bool) -> Vec<Series> {
+        if two_packs {
+            match self {
+                // The total, which the pilot's app shows, thinner than its packs
+                Chart::Battery => {
+                    let total = Series {
+                        name: "Total",
+                        hue: Hue::Gray,
+                        pen: Pen::Thin,
+                        ..BATTERY[0]
+                    };
+                    return std::iter::once(total).chain(per_pack(BATTERY)).collect();
+                }
+                Chart::Voltage | Chart::Current | Chart::Temperature => {
+                    return per_pack(self.series(false).as_slice());
+                }
+                // The deviation of the whole battery means nothing for a pack
+                Chart::Cells(pack) => {
+                    return CELLS
+                        .iter()
+                        .filter(|s| s.drawn)
+                        .map(|s| Series {
+                            channel: in_pack(s.channel, pack),
+                            ..*s
+                        })
+                        .collect();
+                }
+                _ => {}
+            }
+        }
+        let series: &[Series] = match self {
             Chart::Height => HEIGHT,
             Chart::Speed => SPEED,
             Chart::Battery => BATTERY,
@@ -257,7 +324,7 @@ impl Chart {
             Chart::Voltage => VOLTAGE,
             Chart::Current => CURRENT,
             Chart::Temperature => TEMPERATURE,
-            Chart::Cells => CELLS,
+            Chart::Cells(_) => CELLS,
             Chart::Attitude => ATTITUDE,
             Chart::Gimbal => GIMBAL,
             Chart::Sticks => STICKS,
@@ -266,7 +333,8 @@ impl Chart {
             Chart::Rtk => RTK,
             Chart::Obstacles => OBSTACLES,
             Chart::States => &[],
-        }
+        };
+        series.to_vec()
     }
 
     /// Whether the flight has something to draw in it
@@ -274,7 +342,7 @@ impl Chart {
         match self {
             Chart::States => !states::lanes(flight).is_empty(),
             _ => self
-                .series()
+                .series(two_packs(flight))
                 .iter()
                 .any(|s| flight.series(s.channel).is_some_and(|s| s.has_values())),
         }
@@ -289,6 +357,11 @@ impl Chart {
             _ => channel.info().precision.into(),
         }
     }
+}
+
+/// Whether the battery is two packs, whose lines are drawn apart
+fn two_packs(flight: &FlightLog) -> bool {
+    flight.meta.batteries.len() > 1
 }
 
 /// A value as drawn: in the user's units, and the sticks in percent rather than from -1 to 1
@@ -332,9 +405,11 @@ impl ChartsView {
         if self.flight.as_ref().is_some_and(|f| Arc::ptr_eq(f, flight)) {
             return;
         }
+        let two = two_packs(flight);
         self.pyramids = Chart::LINES
             .iter()
-            .flat_map(|chart| chart.series())
+            .chain(&[Chart::Cells(2)])
+            .flat_map(|chart| chart.series(two))
             .map(|s| s.channel)
             .filter_map(|channel| {
                 let series = flight.series(channel).filter(|s| s.has_values())?;
@@ -366,18 +441,18 @@ pub fn ui(
     session: &Session,
     units: Units,
     calls: &mut Vec<Call>,
-    chart: Chart,
+    pane: &mut Chart,
 ) {
     let Some(flight) = session.flight() else {
         return;
     };
+    let chart = *pane;
     view.prepare(flight);
+    let two_packs = two_packs(flight);
+    let series = chart.series(two_packs);
     let has_data = match chart {
         Chart::States => !view.lanes.is_empty(),
-        _ => chart
-            .series()
-            .iter()
-            .any(|s| view.pyramid(s.channel).is_some()),
+        _ => series.iter().any(|s| view.pyramid(s.channel).is_some()),
     };
     if !has_data {
         let detail = format!("This log has no {}", lower_first(chart.title()));
@@ -399,15 +474,24 @@ pub fn ui(
 
     ui.spacing_mut().item_spacing.y = 0.0;
     if chart != Chart::States {
-        values(
+        let pack = match chart {
+            Chart::Cells(pack) if two_packs => Some(pack),
+            _ => None,
+        };
+        let chosen = values(
             ui,
             chart,
+            &series,
             flight,
             units,
             hover.unwrap_or(playhead),
             hover,
             start,
+            pack,
         );
+        if let Some(pack) = chosen {
+            *pane = Chart::Cells(pack);
+        }
     }
     // One group per flight, so that a new flight starts unzoomed
     let group = Id::unique(("charts", Arc::as_ptr(flight)));
@@ -464,7 +548,7 @@ pub fn ui(
         let (from, to) = (bounds.min()[0], bounds.max()[0]);
         let width = plot_ui.response().rect.width();
         let max = (width * POINTS_PER_PIXEL).max(64.0) as usize;
-        for line in chart.series().iter().filter(|s| s.drawn) {
+        for line in series.iter().filter(|s| s.drawn) {
             let channel = line.channel;
             let Some(pyramid) = view.pyramid(channel) else {
                 continue;
@@ -475,11 +559,15 @@ pub fn ui(
                 for point in &mut points {
                     point[1] = shown(channel, units, point[1]);
                 }
+                let width = match line.pen {
+                    Pen::Solid => 1.5,
+                    Pen::Thin => 1.0,
+                };
                 plot_ui.line(
                     Line::new(channel.label(), PlotPoints::new(points))
                         .id(("line", channel.id(), part))
                         .color(color)
-                        .width(1.5)
+                        .width(width)
                         // The pyramid already thins the points: egui_plot's own bands draw
                         // steep segments thinner than flat ones
                         .allow_band(false)
@@ -488,7 +576,7 @@ pub fn ui(
             }
         }
         if let Some(t) = hover {
-            for line in chart.series().iter().filter(|s| s.drawn) {
+            for line in series.iter().filter(|s| s.drawn) {
                 let channel = line.channel;
                 let Some(value) = flight.value_at(channel, t).filter(|v| v.is_finite()) else {
                     continue;
@@ -588,24 +676,40 @@ pub fn ui(
 }
 
 /// The value of each channel in its color at a time: the hovered one, shown after them, else the
-/// playhead. The chart's name is on its tab.
+/// playhead. The chart's name is on its tab. With the `pack` shown, the choice of the other,
+/// returned once made.
+#[expect(clippy::too_many_arguments, reason = "the parts of one row")]
 fn values(
     ui: &mut Ui,
     chart: Chart,
+    series: &[Series],
     flight: &FlightLog,
     units: Units,
     t: f64,
     hover: Option<f64>,
     start: f64,
-) {
+    pack: Option<u8>,
+) -> Option<u8> {
+    let mut chosen = None;
     // A row of text, not of controls: as high as the text, right under the tab
     let previous = ui.spacing().interact_size.y;
-    ui.spacing_mut().interact_size.y = VALUES_HEIGHT;
+    // Higher with the choice of the pack, a control
+    let height = if pack.is_some() {
+        PACK_CHOICE_HEIGHT
+    } else {
+        VALUES_HEIGHT
+    };
+    ui.spacing_mut().interact_size.y = height;
     ui.horizontal(|ui| {
-        ui.set_height(VALUES_HEIGHT);
+        ui.set_height(height);
         ui.spacing_mut().item_spacing.x = 8.0;
-        let several = chart.series().len() > 1;
-        for line in chart.series() {
+        if let Some(pack) = pack {
+            chosen = pack_choice(ui, pack);
+            // Apart from the values, which belong to the pack chosen
+            ui.add_space(8.0);
+        }
+        let several = series.len() > 1;
+        for line in series {
             let channel = line.channel;
             if !flight.series(channel).is_some_and(|s| s.has_values()) {
                 continue;
@@ -643,6 +747,18 @@ fn values(
         }
     });
     ui.spacing_mut().interact_size.y = previous;
+    chosen
+}
+
+/// The choice of the pack whose cells are drawn. Returns the other once chosen.
+fn pack_choice(ui: &mut Ui, shown: u8) -> Option<u8> {
+    let names = PACKS.map(|(_, _, name)| name);
+    let selected = PACKS
+        .iter()
+        .position(|(pack, ..)| *pack == shown)
+        .unwrap_or(0);
+    widgets::segmented_sized(ui, &names, selected, 11.0, PACK_CHOICE_HEIGHT)
+        .map(|index| PACKS[index].0)
 }
 
 /// The value under the pointer, with its times, on the lanes of the states
@@ -746,7 +862,32 @@ mod tests {
     #[test]
     fn every_line_chart_has_lines_and_an_id() {
         for chart in Chart::LINES {
-            assert!(!chart.series().is_empty(), "{chart:?}");
+            assert!(!chart.series(false).is_empty(), "{chart:?}");
+            assert!(!chart.series(true).is_empty(), "{chart:?}");
         }
+    }
+
+    #[test]
+    fn two_packs_draw_a_line_each() {
+        let pack = |series: &[Series], pack| {
+            series
+                .iter()
+                .filter(
+                    |s| matches!(s.channel, Channel::Battery(BatteryId::Pack(p), _) if p == pack),
+                )
+                .count()
+        };
+        let voltage = Chart::Voltage.series(true);
+        assert_eq!((pack(&voltage, 1), pack(&voltage, 2)), (1, 1));
+        assert_eq!(Chart::Battery.series(true).len(), 3);
+        let cells = Chart::Cells(2).series(true);
+        assert!(cells.len() > 1 && pack(&cells, 2) == cells.len());
+        assert_eq!(pack(&Chart::Voltage.series(false), 1), 0);
+    }
+
+    #[test]
+    fn the_cells_of_each_pack_are_saved_apart() {
+        assert_eq!(Chart::Cells(1).id(), "cells");
+        assert_eq!(Chart::Cells(2).id(), "cells_2");
     }
 }

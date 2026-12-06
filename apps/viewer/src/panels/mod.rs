@@ -50,7 +50,7 @@ pub const CATALOG: [(&str, &[Pane]); 4] = [
             Pane::Chart(charts::Chart::Voltage),
             Pane::Chart(charts::Chart::Current),
             Pane::Chart(charts::Chart::Temperature),
-            Pane::Chart(charts::Chart::Cells),
+            Pane::Chart(charts::Chart::Cells(1)),
             Pane::Chart(charts::Chart::Attitude),
             Pane::Chart(charts::Chart::Gimbal),
             Pane::Chart(charts::Chart::Sticks),
@@ -126,6 +126,8 @@ impl From<String> for Pane {
             .iter()
             .flat_map(|(_, panes)| panes.iter())
             .copied()
+            // The cells of the second pack, which the catalog lists as the cells
+            .chain([Pane::Chart(charts::Chart::Cells(2))])
             .find(|pane| pane.id() == id)
             .unwrap_or(Pane::Unknown)
     }
@@ -197,7 +199,7 @@ impl Template {
                         Chart::Voltage,
                         Chart::Current,
                         Chart::Temperature,
-                        Chart::Cells,
+                        Chart::Cells(1),
                     ],
                 );
                 let root = tiles.insert_vertical_tile(vec![charge, charts]);
@@ -469,14 +471,9 @@ impl Behavior<Pane> for Panels<'_> {
         egui::Frame::new().inner_margin(margin).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             match (pane, self.session.flight()) {
-                (Pane::Chart(chart), Some(_)) => charts::ui(
-                    ui,
-                    self.charts,
-                    self.session,
-                    self.units,
-                    self.calls,
-                    *chart,
-                ),
+                (Pane::Chart(chart), Some(_)) => {
+                    charts::ui(ui, self.charts, self.session, self.units, self.calls, chart)
+                }
                 (Pane::Attitude, Some(flight)) => attitude::ui(ui, flight, self.session.playhead()),
                 (Pane::Sticks, Some(flight)) => sticks::ui(ui, flight, self.session.playhead()),
                 (Pane::Telemetry, Some(flight)) => {
