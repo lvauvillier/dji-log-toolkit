@@ -1926,6 +1926,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "dji-log-viewer-js"
+version = "0.1.0"
+dependencies = [
+ "dji-log-viewer",
+ "eframe",
+ "egui",
+ "flight-import",
+ "flight-session",
+ "js-sys",
+ "serde",
+ "serde-wasm-bindgen",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "dlib"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

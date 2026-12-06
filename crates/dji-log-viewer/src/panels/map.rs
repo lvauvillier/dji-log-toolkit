@@ -57,15 +57,19 @@ impl ColorBy {
     }
 }
 
-/// What the map shows under the track
+/// What the map shows under the track. Named as in the commands; the names of the first saved
+/// states are read too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Basemap {
     /// Streets and places in the theme's colors
+    #[serde(rename = "map", alias = "Map")]
     Map,
     /// The map with the relief: hill shading and contour lines
     #[default]
+    #[serde(rename = "terrain", alias = "Terrain")]
     Terrain,
     /// Aerial imagery
+    #[serde(rename = "satellite", alias = "Satellite")]
     Satellite,
 }
 

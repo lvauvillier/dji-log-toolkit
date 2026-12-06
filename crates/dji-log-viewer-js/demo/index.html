@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>dji-log-viewer-js demo host</title>
+    <style>
+      :root { color-scheme: dark; font: 13px/1.4 system-ui, sans-serif; }
+      body { margin: 0; display: grid; grid-template-columns: 300px 1fr; height: 100vh; background: #0b0c0e; color: #eceef1; }
+      aside { padding: 14px; overflow: auto; border-right: 1px solid #222; display: flex; flex-direction: column; gap: 12px; }
+      h1 { font-size: 15px; margin: 0; }
+      fieldset { border: 1px solid #2a2c31; border-radius: 6px; padding: 8px 10px; display: flex; flex-wrap: wrap; gap: 6px; }
+      legend { color: #8b8f97; padding: 0 4px; }
+      button, select, input[type="file"] { font: inherit; }
+      button { background: #1f2125; color: inherit; border: 1px solid #33363c; border-radius: 5px; padding: 4px 8px; cursor: pointer; }
+      button:hover { background: #2a2d33; }
+      label { display: flex; gap: 6px; align-items: center; }
+      #log { font: 11px/1.45 ui-monospace, monospace; white-space: pre-wrap; background: #08090b; border-radius: 6px; padding: 8px; height: 260px; overflow: auto; margin: 0; }
+      main { position: relative; }
+      canvas { position: absolute; inset: 0; width: 100%; height: 100%; outline: none; }
+    </style>
+  </head>
+  <body>
+    <aside>
+      <h1>A host page</h1>
+      <fieldset>
+        <legend>Flight</legend>
+        <input type="file" id="file" accept=".txt" />
+        <button data-call="flight_close">Close</button>
+      </fieldset>
+      <fieldset>
+        <legend>Commands</legend>
+        <button data-call="playback_play">Play</button>
+        <button data-call="playback_pause">Pause</button>
+        <button data-call="playback_seek" data-params='{"t": 30}'>Seek 30 s</button>
+        <button data-call="theme_set" data-params='{"theme": "light"}'>Light</button>
+        <button data-call="theme_set" data-params='{"theme": "dark"}'>Dark</button>
+        <button data-call="units_set" data-params='{"units": "imperial"}'>Imperial</button>
+        <button data-call="units_set" data-params='{"units": "metric"}'>Metric</button>
+        <button data-call="layout_list">Layouts</button>
+        <button data-call="layout_add" data-params='{"name": "Host layout", "panels": {"row": ["map", {"column": ["telemetry", "chart_height"]}], "shares": [2, 1]}}'>Add a layout</button>
+        <button data-call="flight_summary">Summary</button>
+      </fieldset>
+      <fieldset>
+        <legend>Embedding</legend>
+        <label><input type="checkbox" id="fixed" /> Fixed layouts, no exports, no toasts</label>
+        <label><input type="checkbox" id="offline" /> No map requests</label>
+        <label>Accent <input type="color" id="accent" value="#3b82f6" /></label>
+        <button id="restart">Start again</button>
+        <button id="forget">Forget the state</button>
+      </fieldset>
+      <pre id="log"></pre>
+    </aside>
+    <main><canvas id="viewer"></canvas></main>
+    <script type="module">
+      import init, { createViewer } from "../pkg/dji_log_viewer_js.js";
+
+      const STATE = "dji-log-viewer-demo-state";
+      const log = document.getElementById("log");
+      const say = (line) => {
+        log.textContent = `${line}\n${log.textContent}`.slice(0, 20000);
+      };
+
+      await init();
+      let viewer;
+      let file;
+
+      async function start() {
+        viewer?.destroy();
+        const fixed = document.getElementById("fixed").checked;
+        const offline = document.getElementById("offline").checked;
+        const saved = localStorage.getItem(STATE);
+        viewer = await createViewer(document.getElementById("viewer"), {
+          state: saved ? JSON.parse(saved) : undefined,
+          disabledFeatures: fixed ? ["layout_edit", "export", "toasts"] : [],
+          layouts: fixed ? [{ template: "flight" }, { template: "battery" }] : undefined,
+          map: offline ? { vector: null, elevation: null, satellite: null } : undefined,
+          theme: { dark: { accent: document.getElementById("accent").value } },
+          // The host's own server would answer with the log's keychains
+          fetchKeychains: async () => {
+            throw new Error("this demo host has no DJI key");
+          },
+        });
+        viewer.on("*", ({ type, ...rest }) => {
+          if (type !== "playhead_changed") say(`event ${type} ${JSON.stringify(rest)}`);
+        });
+        // The host keeps the state where it wants
+        viewer.on("state_changed", () => {
+          localStorage.setItem(STATE, JSON.stringify(viewer.state()));
+        });
+        say(`viewer started, ${viewer.commands().length} commands`);
+        if (file) open(file);
+      }
+
+      async function open(chosen) {
+        file = chosen;
+        const bytes = new Uint8Array(await chosen.arrayBuffer());
+        try {
+          say(`opened ${JSON.stringify(await viewer.open(chosen.name, bytes))}`);
+        } catch (error) {
+          say(`open failed [${error.code}] ${error.message} ${error.fix ?? ""}`);
+        }
+      }
+
+      document.getElementById("file").addEventListener("change", (event) => {
+        const [chosen] = event.target.files;
+        if (chosen) open(chosen);
+      });
+      for (const button of document.querySelectorAll("[data-call]")) {
+        button.addEventListener("click", async () => {
+          const id = button.dataset.call;
+          const params = button.dataset.params ? JSON.parse(button.dataset.params) : {};
+          try {
+            const result = await viewer.execute(id, params);
+            say(`${id} → ${JSON.stringify(result).slice(0, 300)}`);
+          } catch (error) {
+            say(`${id} failed [${error.code}] ${error.message} ${error.fix ?? ""}`);
+          }
+        });
+      }
+      document.getElementById("restart").addEventListener("click", start);
+      document.getElementById("forget").addEventListener("click", () => {
+        localStorage.removeItem(STATE);
+        start();
+      });
+      await start();
+    </script>
+  </body>
+</html>

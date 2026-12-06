@@ -23,6 +23,7 @@ const LAYERS: &[(&str, Layer)] = &[
     ("dji-log-cli", Layer::App),
     ("dji-log-viewer", Layer::Widget),
     ("dji-log-viewer-app", Layer::App),
+    ("dji-log-viewer-js", Layer::App),
     ("xtask", Layer::Tool),
 ];
 
@@ -36,6 +37,7 @@ const WASM: &[&str] = &[
     "flight-session",
     "dji-log-viewer",
     "dji-log-viewer-app",
+    "dji-log-viewer-js",
 ];
 
 /// Crates that only the apps may use, matched by prefix

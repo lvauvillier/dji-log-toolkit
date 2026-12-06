@@ -9,14 +9,18 @@ const MPH_PER_METER_PER_SECOND: f64 = 2.236_94;
 const KMH_PER_METER_PER_SECOND: f64 = 3.6;
 const METERS_PER_MILE: f64 = 1_609.344;
 
+/// Named as in the commands; the names of the first saved states are read too
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Units {
     /// Meters, meters per second
     #[default]
+    #[serde(rename = "metric", alias = "Metric")]
     Metric,
     /// Meters, kilometers per hour
+    #[serde(rename = "kmh", alias = "MetricKmh")]
     MetricKmh,
     /// Feet, miles per hour, degrees Fahrenheit
+    #[serde(rename = "imperial", alias = "Imperial")]
     Imperial,
 }
 

@@ -8,6 +8,7 @@ members = [
     "crates/flight-session",
     "crates/flight-export",
     "crates/dji-log-viewer",
+    "crates/dji-log-viewer-js",
     "apps/cli",
     "apps/viewer",
     "xtask",

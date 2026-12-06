@@ -13,13 +13,17 @@ use egui::{
 use flight_model::{BatteryChannel, Channel, Flag, StateCategory, StateValue};
 use serde::{Deserialize, Serialize};
 
-/// The theme chosen in the settings, kept between launches
+/// The theme chosen in the settings, kept between launches. Named as in the commands; the names
+/// of the first saved states are read too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Choice {
+    #[serde(rename = "light", alias = "Light")]
     Light,
+    #[serde(rename = "dark", alias = "Dark")]
     Dark,
     /// The one of the system, followed when it changes
     #[default]
+    #[serde(rename = "system", alias = "System")]
     System,
 }
 

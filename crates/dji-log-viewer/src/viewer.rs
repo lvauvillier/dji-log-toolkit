@@ -692,6 +692,82 @@ impl Viewer {
         }
     }
 
+    /// The whole viewer in `ui`, for a host that gives it a canvas and no frame of its own: the
+    /// layouts' tabs and the flight's title above, the panels, the timeline below, the toasts
+    /// over them. A host with its own frame draws the parts instead: [`Viewer::layout_bar`],
+    /// [`Viewer::panels`], [`Viewer::timeline`], [`Viewer::toasts`].
+    pub fn ui(&mut self, ui: &mut Ui) {
+        use egui::{Frame, Margin};
+        let chrome = Frame::new().fill(theme::chrome());
+        let gap = theme::PANEL_GAP;
+        let flight = self.session.flight().cloned();
+        // The tabs reach down to the panels' frame: no margin below
+        if self.has(Feature::LayoutTabs) && flight.is_some() {
+            egui::Panel::top("viewer_top")
+                .frame(chrome.inner_margin(Margin {
+                    left: gap,
+                    right: gap,
+                    top: 6,
+                    bottom: 0,
+                }))
+                .show_separator_line(false)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.set_height(layouts::TAB_HEIGHT);
+                        let max_width = ui.available_width() - 16.0;
+                        self.layout_bar(ui, max_width);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if let Some(flight) = &flight {
+                                flight_title(ui, flight);
+                            }
+                        });
+                    });
+                });
+        } else {
+            self.layout_tab = None;
+        }
+        if self.has(Feature::Timeline) {
+            egui::Panel::bottom("viewer_timeline")
+                .frame(chrome.inner_margin(Margin::symmetric(gap, 8)))
+                .show_separator_line(false)
+                .show(ui, |ui| self.timeline(ui));
+        }
+        let top = if self.layout_tab.is_some() { 0 } else { gap };
+        egui::CentralPanel::no_frame()
+            .frame(chrome.inner_margin(Margin {
+                left: gap,
+                right: gap,
+                top,
+                bottom: if self.has(Feature::Timeline) { 0 } else { gap },
+            }))
+            .show(ui, |ui| {
+                Frame::new()
+                    .fill(theme::bg())
+                    .stroke(Stroke::new(1.0, theme::line()))
+                    .corner_radius(egui::CornerRadius::same(theme::PANEL_RADIUS))
+                    .show(ui, |ui| {
+                        ui.set_min_size(ui.available_size());
+                        if self.session.flight().is_some() {
+                            self.panels(ui);
+                        } else {
+                            let detail = if self.is_busy() {
+                                "Opening the flight…"
+                            } else {
+                                "The host opens one"
+                            };
+                            crate::ui::widgets::placeholder(
+                                ui,
+                                crate::ui::icons::Icon::Aircraft,
+                                "No flight open",
+                                detail,
+                            );
+                        }
+                    });
+            });
+        self.join_layout_tab(ui);
+        self.toasts(ui);
+    }
+
     /// The timeline: the playback controls and the time bar
     pub fn timeline(&mut self, ui: &mut Ui) {
         if !self.has(Feature::Timeline) {
