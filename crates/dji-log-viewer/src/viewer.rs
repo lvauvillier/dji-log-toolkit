@@ -8,10 +8,11 @@ use flight_session::{Apply, Call, CommandError, Dispatched, ErrorCode, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::features::{Feature, Features, Fixed};
 use crate::jobs::Jobs;
 use crate::layouts::{self, Layouts, Removed};
 use crate::panels::charts::ChartsView;
-use crate::panels::map::{Basemap, MapView};
+use crate::panels::map::{self, Basemap, MapView};
 use crate::panels::{self, Edit, Panels};
 use crate::shortcuts::NEW_LAYOUT;
 use crate::theme;
@@ -26,6 +27,10 @@ pub struct ViewerOptions {
     /// The colors of the host, one palette per theme: the viewer's own by default
     pub palettes: theme::Palettes,
     pub state: ViewerState,
+    /// What the host switched off
+    pub features: Features,
+    /// The settings the host chose for its users: they win over the state
+    pub fixed: Fixed,
 }
 
 /// What a user changes in a viewer and finds again next time: the host keeps it where it wants,
@@ -63,6 +68,8 @@ pub enum Event {
         id: String,
         result: Result<Value, CommandError>,
     },
+    /// A message for the user, when the host shows them itself ([`Feature::Toasts`] off)
+    Notified { message: String, tone: Tone },
 }
 
 /// The end of a command's work, with the command's id
@@ -82,6 +89,11 @@ pub struct Viewer {
     layout_tab: Option<Rect>,
     panel_tabs: Vec<Rect>,
     toasts: Vec<Toast>,
+    features: Features,
+    fixed: Fixed,
+    /// The state given at creation, whose settings the host fixed are kept for when it no
+    /// longer does
+    given: ViewerState,
     /// The work of the commands, off the UI thread
     jobs: Jobs<Ran>,
     /// What happened, until the host reads it
@@ -92,22 +104,27 @@ impl Viewer {
     /// A viewer of this session. The map's renderer must be installed before
     /// ([`crate::install_map_renderer`]).
     pub fn new(ctx: &egui::Context, session: Session, options: ViewerOptions) -> Self {
-        let state = options.state;
-        theme::apply(ctx, &options.palettes, state.theme);
+        let fixed = options.fixed;
+        let given = options.state;
+        let theme = fixed.theme.unwrap_or(given.theme);
+        theme::apply(ctx, &options.palettes, theme);
         let mut map = MapView::new(ctx);
-        map.basemap = state.basemap;
-        map.sticks = state.sticks;
+        map.basemap = fixed.basemap.unwrap_or(given.basemap);
+        map.sticks = fixed.sticks.unwrap_or(given.sticks);
         Viewer {
             session,
-            layouts: state.layouts.loaded(),
+            layouts: given.layouts.clone().loaded(),
             map,
-            units: state.units,
-            theme: state.theme,
+            units: fixed.units.unwrap_or(given.units),
+            theme,
             palettes: options.palettes,
             charts: ChartsView::default(),
             layout_tab: None,
             panel_tabs: Vec::new(),
             toasts: Vec::new(),
+            features: options.features,
+            fixed,
+            given,
             jobs: Jobs::new(ctx),
             events: Vec::new(),
         }
@@ -122,14 +139,22 @@ impl Viewer {
         theme::follow(ctx, &self.palettes);
     }
 
-    /// What to keep for next time
+    /// What to keep for next time: what the user chose, not what the host fixed
     pub fn state(&self) -> ViewerState {
+        fn mine<T>(fixed: bool, given: T, current: T) -> T {
+            if fixed {
+                given
+            } else {
+                current
+            }
+        }
+        let (fixed, given) = (&self.fixed, &self.given);
         ViewerState {
-            theme: self.theme,
-            units: self.units,
+            theme: mine(fixed.theme.is_some(), given.theme, self.theme),
+            units: mine(fixed.units.is_some(), given.units, self.units),
             layouts: self.layouts.clone(),
-            basemap: self.map.basemap,
-            sticks: self.map.sticks,
+            basemap: mine(fixed.basemap.is_some(), given.basemap, self.map.basemap),
+            sticks: mine(fixed.sticks.is_some(), given.sticks, self.map.sticks),
         }
     }
 
@@ -137,17 +162,41 @@ impl Viewer {
         self.theme
     }
 
-    /// Follows from the next frame on
+    /// Follows from the next frame on; nothing when the host fixed the theme
     pub fn set_theme(&mut self, theme: theme::Choice) {
-        self.theme = theme;
+        if self.fixed.theme.is_none() {
+            self.theme = theme;
+        }
     }
 
     pub fn units(&self) -> Units {
         self.units
     }
 
+    /// Nothing when the host fixed the units
     pub fn set_units(&mut self, units: Units) {
-        self.units = units;
+        if self.fixed.units.is_none() {
+            self.units = units;
+        }
+    }
+
+    pub fn features(&self) -> &Features {
+        &self.features
+    }
+
+    /// Whether a feature is on, for the host's own controls around the viewer
+    pub fn has(&self, feature: Feature) -> bool {
+        self.features.has(feature)
+    }
+
+    /// Switches features on and off from the next frame on
+    pub fn set_features(&mut self, features: Features) {
+        self.features = features;
+    }
+
+    /// The settings the host fixed, which its settings leave out
+    pub fn fixed(&self) -> &Fixed {
+        &self.fixed
     }
 
     /// Draws in other colors from the next frame on
@@ -178,6 +227,10 @@ impl Viewer {
     /// Runs a command for the host: its result when it ran at once, `None` when its work runs
     /// off the UI thread, whose result comes as [`Event::Finished`]
     pub fn execute(&mut self, call: Call) -> Option<Result<Value, CommandError>> {
+        if call.id == "flight_export" && !self.has(Feature::Export) {
+            let message = "Exports are switched off in this viewer.";
+            return Some(Err(CommandError::new(ErrorCode::Unavailable, message)));
+        }
         let id = call.id.clone();
         match self.session.dispatch(call) {
             Dispatched::Done(result) => Some(result),
@@ -207,7 +260,12 @@ impl Viewer {
         }
     }
 
+    /// A message for the user: a toast, or an event for the host to show it
     pub fn toast(&mut self, message: String, tone: Tone) {
+        if !self.has(Feature::Toasts) {
+            self.events.push(Event::Notified { message, tone });
+            return;
+        }
         self.toasts.push(Toast {
             message,
             tone,
@@ -230,6 +288,11 @@ impl Viewer {
 
     /// A layout was removed: a toast offers to put it back
     fn removed(&mut self, removed: Removed) {
+        if !self.has(Feature::Toasts) {
+            let message = format!("The layout {} was deleted.", removed.name());
+            self.toast(message, Tone::Neutral);
+            return;
+        }
         self.toasts.push(Toast {
             message: format!("The layout {} was deleted.", removed.name()),
             tone: Tone::Neutral,
@@ -239,7 +302,13 @@ impl Viewer {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.session.flight().is_some() && ctx.input_mut(|i| i.consume_shortcut(&NEW_LAYOUT)) {
+        if !self.has(Feature::Shortcuts) {
+            return;
+        }
+        if self.session.flight().is_some()
+            && self.has(Feature::LayoutEdit)
+            && ctx.input_mut(|i| i.consume_shortcut(&NEW_LAYOUT))
+        {
             self.layouts.add(None);
         }
         // ⌘1 to ⌘9 open a layout
@@ -293,10 +362,11 @@ impl Viewer {
     /// navigation. Nothing without a flight.
     pub fn layout_bar(&mut self, ui: &mut Ui, max_width: f32) {
         self.layout_tab = None;
-        if self.session.flight().is_none() {
+        if self.session.flight().is_none() || !self.has(Feature::LayoutTabs) {
             return;
         }
-        let bar = layouts::bar(ui, &mut self.layouts, max_width);
+        let editable = self.has(Feature::LayoutEdit);
+        let bar = layouts::bar(ui, &mut self.layouts, max_width, editable);
         self.layout_tab = bar.open;
         if let Some(removed) = bar.removed {
             self.removed(removed);
@@ -326,6 +396,9 @@ impl Viewer {
         let tree = &mut layout.tree;
         let present = panels::panes(tree);
         if present.is_empty() {
+            if !self.features.has(Feature::PanelAdd) {
+                return;
+            }
             if let Some(pane) = panels::catalog_grid(ui, self.session.flight().map(|f| &**f)) {
                 panels::add_pane(tree, None, pane);
             }
@@ -338,6 +411,11 @@ impl Viewer {
             map: &mut self.map,
             charts: &mut self.charts,
             units: self.units,
+            features: &self.features,
+            switches: map::Switches {
+                basemap: self.fixed.basemap.is_none() && self.features.has(Feature::BasemapSwitch),
+                sticks: self.fixed.sticks.is_none(),
+            },
             calls: &mut calls,
             present,
             others,
@@ -378,6 +456,9 @@ impl Viewer {
 
     /// The timeline: the playback controls and the time bar
     pub fn timeline(&mut self, ui: &mut Ui) {
+        if !self.has(Feature::Timeline) {
+            return;
+        }
         for call in timeline::ui(&self.session, ui) {
             self.run(call);
         }
@@ -522,5 +603,56 @@ mod tests {
         assert!(state.sticks);
         assert_eq!(state.basemap, Basemap::default());
         assert_eq!(state.layouts.tabs.len(), Layouts::default().tabs.len());
+    }
+
+    fn viewer(options: ViewerOptions) -> Viewer {
+        Viewer::new(&egui::Context::default(), Session::new(), options)
+    }
+
+    #[test]
+    fn what_the_host_fixed_wins_and_the_users_choice_is_kept() {
+        let mut viewer = viewer(ViewerOptions {
+            state: ViewerState {
+                units: Units::Imperial,
+                basemap: Basemap::Satellite,
+                ..ViewerState::default()
+            },
+            fixed: Fixed {
+                units: Some(Units::Metric),
+                ..Fixed::default()
+            },
+            ..ViewerOptions::default()
+        });
+        assert_eq!(viewer.units(), Units::Metric);
+        viewer.set_units(Units::Imperial);
+        assert_eq!(viewer.units(), Units::Metric);
+        let state = viewer.state();
+        assert_eq!(state.units, Units::Imperial);
+        assert_eq!(state.basemap, Basemap::Satellite);
+    }
+
+    #[test]
+    fn without_toasts_messages_go_to_the_host() {
+        let mut viewer = viewer(ViewerOptions {
+            features: Features::without([Feature::Toasts]),
+            ..ViewerOptions::default()
+        });
+        viewer.toast("Hello".into(), Tone::Neutral);
+        assert!(viewer.toasts.is_empty());
+        assert!(matches!(
+            viewer.events().as_slice(),
+            [Event::Notified { message, .. }] if message == "Hello"
+        ));
+    }
+
+    #[test]
+    fn without_exports_the_command_is_refused() {
+        let mut viewer = viewer(ViewerOptions {
+            features: Features::without([Feature::Export]),
+            ..ViewerOptions::default()
+        });
+        let call = Call::new("flight_export", json!({ "format": "gpx" }));
+        let error = viewer.execute(call).unwrap().unwrap_err();
+        assert_eq!(error.code, ErrorCode::Unavailable);
     }
 }

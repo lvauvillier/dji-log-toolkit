@@ -6,6 +6,7 @@ use egui_tiles::{Behavior, SimplificationOptions, TabState, TileId, Tiles, UiRes
 use flight_model::FlightLog;
 use flight_session::{Call, Session};
 
+use crate::features::{Feature, Features};
 use crate::theme;
 use crate::ui::icons::Icon;
 use crate::ui::widgets;
@@ -425,6 +426,8 @@ pub struct Panels<'a> {
     pub map: &'a mut map::MapView,
     pub charts: &'a mut charts::ChartsView,
     pub units: Units,
+    pub features: &'a Features,
+    pub switches: map::Switches,
     /// Commands the panels ask for, run once the frame is drawn
     pub calls: &'a mut Vec<Call>,
     /// The panels in this layout, checked in the catalog
@@ -455,7 +458,14 @@ const BAR_BUTTONS_PAD: f32 = 5.0;
 impl Behavior<Pane> for Panels<'_> {
     fn pane_ui(&mut self, ui: &mut Ui, _tile_id: TileId, pane: &mut Pane) -> UiResponse {
         if *pane == Pane::Map && self.session.flight().is_some() {
-            map::ui(ui, self.map, self.session, self.units, self.calls);
+            map::ui(
+                ui,
+                self.map,
+                self.session,
+                self.units,
+                self.switches,
+                self.calls,
+            );
             return UiResponse::None;
         }
         // A chart runs closer to its panel's edges: its axes have room of their own
@@ -504,7 +514,11 @@ impl Behavior<Pane> for Panels<'_> {
     }
 
     fn is_tab_closable(&self, _tiles: &Tiles<Pane>, _tile_id: TileId) -> bool {
-        true
+        self.features.has(Feature::PanelClose)
+    }
+
+    fn is_tile_draggable(&self, _tiles: &Tiles<Pane>, _tile_id: TileId) -> bool {
+        self.features.has(Feature::PanelMove)
     }
 
     fn tab_ui(
@@ -618,16 +632,20 @@ impl Behavior<Pane> for Panels<'_> {
         tile_id: TileId,
         response: egui::Response,
     ) -> egui::Response {
-        if !matches!(tiles.get(tile_id), Some(egui_tiles::Tile::Pane(_))) {
+        let close = self.features.has(Feature::PanelClose);
+        let others = self.features.has(Feature::PanelMove) && !self.others.is_empty();
+        if !matches!(tiles.get(tile_id), Some(egui_tiles::Tile::Pane(_))) || !(close || others) {
             return response;
         }
         widgets::context_menu(&response, 180.0, |ui| {
-            if widgets::menu_row(ui, None, "Close", None, false).clicked() {
+            if close && widgets::menu_row(ui, None, "Close", None, false).clicked() {
                 tiles.remove(tile_id);
                 ui.close();
             }
-            if !self.others.is_empty() {
-                widgets::menu_separator(ui);
+            if others {
+                if close {
+                    widgets::menu_separator(ui);
+                }
                 widgets::menu_heading(ui, "Move to");
                 for (index, name) in &self.others {
                     if widgets::menu_row(ui, None, name, None, false).clicked() {
@@ -669,12 +687,17 @@ impl Behavior<Pane> for Panels<'_> {
         } else {
             (Icon::Maximize, "Show this alone")
         };
-        if bar_button(ui, icon, tip, false).clicked() {
+        // A layout saved maximized can always show its other groups again
+        let can = maximized || self.features.has(Feature::PanelMaximize);
+        if can && bar_button(ui, icon, tip, false).clicked() {
             self.edits.push(if maximized {
                 Edit::Restore
             } else {
                 Edit::Maximize(tile_id)
             });
+        }
+        if !self.features.has(Feature::PanelAdd) {
+            return;
         }
         let open = egui::Popup::is_id_open(ui.ctx(), add_id);
         let response = bar_button(ui, Icon::Add, "Add a panel here", open);

@@ -144,6 +144,17 @@ fn launch_state(mut state: ViewerState) -> ViewerState {
     state
 }
 
+/// The features to switch off at launch, by name, to look at the viewer as a host would set it
+#[cfg(not(target_arch = "wasm32"))]
+fn launch_features() -> dji_log_viewer::Features {
+    let names = std::env::var("VIEWER_DISABLE").unwrap_or_default();
+    dji_log_viewer::Features::without(
+        names
+            .split(',')
+            .filter_map(|name| serde_json::from_value(json!(name.trim())).ok()),
+    )
+}
+
 impl ViewerApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         // What was chosen and kept between launches
@@ -152,6 +163,8 @@ impl ViewerApp {
         let state = launch_state(state);
         let options = ViewerOptions {
             state,
+            #[cfg(not(target_arch = "wasm32"))]
+            features: launch_features(),
             ..ViewerOptions::default()
         };
         // The vector map draws with wgpu, which eframe always uses here

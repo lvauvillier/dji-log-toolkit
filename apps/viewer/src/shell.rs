@@ -2,9 +2,9 @@
 //! with the viewer's panels or the empty state, the viewer's timeline at the bottom, and what
 //! floats over them (the settings, the about window, the drop target).
 
-use dji_log_viewer::theme;
 use dji_log_viewer::ui::icons::Icon;
 use dji_log_viewer::ui::widgets::{self, Kind};
+use dji_log_viewer::{theme, Feature};
 use egui::{
     Align, Align2, Color32, CornerRadius, Frame, Layout, Margin, Order, Rect, Sense, Stroke,
     StrokeKind, Ui, Vec2,
@@ -204,7 +204,7 @@ fn app_menu(app: &mut ViewerApp, ui: &mut Ui, flight: Option<&FlightLog>) {
             if widgets::menu_shortcut_row(ui, Some(Icon::Open), "Open…", &open_keys).clicked() {
                 action = Some(MenuAction::Open);
             }
-            if flight.is_some() {
+            if flight.is_some() && app.viewer.has(Feature::Export) {
                 let chosen = widgets::submenu_row(ui, Some(Icon::Export), "Export", |ui| {
                     ui.set_width(280.0);
                     Export::ALL.into_iter().find(|format| {

@@ -4,6 +4,7 @@
 //! reads what happened in it with [`Viewer::events`]. The work of its commands (opening a log, an
 //! export) runs off the UI thread by itself.
 
+pub mod features;
 pub mod jobs;
 pub mod layouts;
 pub mod panels;
@@ -15,6 +16,7 @@ pub mod ui;
 pub mod units;
 mod viewer;
 
+pub use features::{Feature, Features, Fixed};
 pub use shortcuts::{shortcut_keys, shortcut_tip, NEW_LAYOUT};
 pub use timeline::clock;
 pub use viewer::{flight_title, title, Event, Viewer, ViewerOptions, ViewerState};

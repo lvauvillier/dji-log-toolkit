@@ -286,8 +286,9 @@ pub struct Bar {
 }
 
 /// The tabs of the layouts, attached to the content's frame like the tabs of a folder, and the
-/// `+` that adds one, in `max_width` at most: tabs that don't fit get narrower, their names cut
-pub fn bar(ui: &mut Ui, layouts: &mut Layouts, max_width: f32) -> Bar {
+/// `+` that adds one, in `max_width` at most: tabs that don't fit get narrower, their names cut.
+/// Not `editable`, the tabs only open their layout.
+pub fn bar(ui: &mut Ui, layouts: &mut Layouts, max_width: f32, editable: bool) -> Bar {
     let mut action = None;
     let mut bar = Bar::default();
     let font = theme::medium(14.0);
@@ -310,7 +311,8 @@ pub fn bar(ui: &mut Ui, layouts: &mut Layouts, max_width: f32) -> Bar {
         })
         .collect();
     // The room of the tabs: the bar's, but the add button and the gaps
-    let room = max_width - ADD_ROOM - GAP * natural.len().saturating_sub(1) as f32;
+    let add_room = if editable { ADD_ROOM } else { 0.0 };
+    let room = max_width - add_room - GAP * natural.len().saturating_sub(1) as f32;
     let widths = fit(&natural, room, 2.0 * TAB_PAD + TAB_ICON);
     let galleys: Vec<_> = layouts
         .tabs
@@ -349,11 +351,12 @@ pub fn bar(ui: &mut Ui, layouts: &mut Layouts, max_width: f32) -> Bar {
         let response = if renaming {
             None
         } else {
-            let response = ui.interact(
-                cell,
-                ui.scope_id().with(("layout", layout.id)),
-                Sense::click_and_drag(),
-            );
+            let sense = if editable {
+                Sense::click_and_drag()
+            } else {
+                Sense::click()
+            };
+            let response = ui.interact(cell, ui.scope_id().with(("layout", layout.id)), sense);
             response.widget_info(|| {
                 egui::WidgetInfo::selected(egui::Role::Tab, true, is_active, &layout.name)
             });
@@ -445,7 +448,7 @@ pub fn bar(ui: &mut Ui, layouts: &mut Layouts, max_width: f32) -> Bar {
             continue;
         };
 
-        if response.double_clicked() {
+        if editable && response.double_clicked() {
             action = Some(Action::Rename(index));
         } else if response.clicked() {
             action = Some(Action::Open(index));
@@ -459,6 +462,9 @@ pub fn bar(ui: &mut Ui, layouts: &mut Layouts, max_width: f32) -> Bar {
             }
         }
         let response = response.on_hover_cursor(CursorIcon::PointingHand);
+        if !editable {
+            continue;
+        }
         widgets::context_menu(&response, 180.0, |ui| {
             let row = |ui: &mut Ui, label: &str| widgets::menu_row(ui, None, label, None, false);
             if row(ui, "Rename").clicked() {
@@ -505,49 +511,55 @@ pub fn bar(ui: &mut Ui, layouts: &mut Layouts, max_width: f32) -> Bar {
         }
     }
 
-    ui.add_space(ADD_GAP);
-    let add = widgets::compact_icon_button(
-        ui,
-        Icon::Add,
-        &crate::shortcuts::shortcut_tip(ui.ctx(), "Add a layout", &crate::shortcuts::NEW_LAYOUT),
-    );
-    egui::Popup::menu(&add)
-        .gap(2.0)
-        .width(260.0)
-        .align(egui::RectAlign::BOTTOM_START)
-        .frame(widgets::popup_frame())
-        .show(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(0.0, 2.0);
-            if widgets::menu_row(
-                ui,
-                Some(Icon::Layout),
-                "Empty layout",
-                Some("Add the panels yourself"),
-                false,
-            )
-            .clicked()
-            {
-                action = Some(Action::Add(None));
-            }
-            ui.add_space(4.0);
-            widgets::menu_heading(ui, "Templates");
-            for template in Template::ALL {
+    if editable {
+        ui.add_space(ADD_GAP);
+        let add = widgets::compact_icon_button(
+            ui,
+            Icon::Add,
+            &crate::shortcuts::shortcut_tip(
+                ui.ctx(),
+                "Add a layout",
+                &crate::shortcuts::NEW_LAYOUT,
+            ),
+        );
+        egui::Popup::menu(&add)
+            .gap(2.0)
+            .width(260.0)
+            .align(egui::RectAlign::BOTTOM_START)
+            .frame(widgets::popup_frame())
+            .show(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(0.0, 2.0);
                 if widgets::menu_row(
                     ui,
-                    Some(template.icon()),
-                    template.title(),
-                    Some(template.detail()),
+                    Some(Icon::Layout),
+                    "Empty layout",
+                    Some("Add the panels yourself"),
                     false,
                 )
                 .clicked()
                 {
-                    action = Some(Action::Add(Some(template)));
+                    action = Some(Action::Add(None));
                 }
-            }
-            if action.is_some() {
-                ui.close();
-            }
-        });
+                ui.add_space(4.0);
+                widgets::menu_heading(ui, "Templates");
+                for template in Template::ALL {
+                    if widgets::menu_row(
+                        ui,
+                        Some(template.icon()),
+                        template.title(),
+                        Some(template.detail()),
+                        false,
+                    )
+                    .clicked()
+                    {
+                        action = Some(Action::Add(Some(template)));
+                    }
+                }
+                if action.is_some() {
+                    ui.close();
+                }
+            });
+    }
 
     match action {
         Some(Action::Open(index)) => layouts.open(index),

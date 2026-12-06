@@ -383,7 +383,21 @@ fn lerp(a: Color32, b: Color32, f: f32) -> Color32 {
 }
 
 /// The map pane, edge to edge
-pub fn ui(ui: &mut Ui, view: &mut MapView, session: &Session, units: Units, calls: &mut Vec<Call>) {
+/// The choices over the map its user may change: the others are the host's
+#[derive(Debug, Clone, Copy)]
+pub struct Switches {
+    pub basemap: bool,
+    pub sticks: bool,
+}
+
+pub fn ui(
+    ui: &mut Ui,
+    view: &mut MapView,
+    session: &Session,
+    units: Units,
+    switches: Switches,
+    calls: &mut Vec<Call>,
+) {
     let Some(flight) = session.flight() else {
         return;
     };
@@ -486,11 +500,11 @@ pub fn ui(ui: &mut Ui, view: &mut MapView, session: &Session, units: Units, call
     if let Some(t) = seek {
         calls.push(Call::new("playback_seek", json!({ "t": t })));
     }
-    controls(ui, view, map);
+    controls(ui, view, map, switches);
 }
 
 /// The choices over the map's top-right corner
-fn controls(ui: &mut Ui, view: &mut MapView, map: Rect) {
+fn controls(ui: &mut Ui, view: &mut MapView, map: Rect, switches: Switches) {
     let area = map.shrink(10.0);
     let mut fit_clicked = false;
     ui.scope_builder(
@@ -504,13 +518,15 @@ fn controls(ui: &mut Ui, view: &mut MapView, map: Rect) {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     // From the right
-                    if let Some(index) = widgets::dropdown(
-                        ui,
-                        "map_sticks",
-                        &["Sticks", "No sticks"],
-                        usize::from(!view.sticks),
-                    ) {
-                        view.sticks = index == 0;
+                    if switches.sticks {
+                        if let Some(index) = widgets::dropdown(
+                            ui,
+                            "map_sticks",
+                            &["Sticks", "No sticks"],
+                            usize::from(!view.sticks),
+                        ) {
+                            view.sticks = index == 0;
+                        }
                     }
                     // The whole track, or only the part flown up to the playhead
                     if let Some(index) = widgets::dropdown(
@@ -529,13 +545,16 @@ fn controls(ui: &mut Ui, view: &mut MapView, map: Rect) {
                     if let Some(index) = widgets::dropdown(ui, "map_color", &labels, selected) {
                         view.color_by = ColorBy::ALL[index];
                     }
-                    let labels = Basemap::ALL.map(Basemap::label);
-                    let selected = Basemap::ALL
-                        .iter()
-                        .position(|&b| b == view.basemap)
-                        .unwrap_or(0);
-                    if let Some(index) = widgets::dropdown(ui, "map_basemap", &labels, selected) {
-                        view.basemap = Basemap::ALL[index];
+                    if switches.basemap {
+                        let labels = Basemap::ALL.map(Basemap::label);
+                        let selected = Basemap::ALL
+                            .iter()
+                            .position(|&b| b == view.basemap)
+                            .unwrap_or(0);
+                        if let Some(index) = widgets::dropdown(ui, "map_basemap", &labels, selected)
+                        {
+                            view.basemap = Basemap::ALL[index];
+                        }
                     }
                     if widgets::compact_icon_button(ui, Icon::Fit, "Fit the track").clicked() {
                         fit_clicked = true;
