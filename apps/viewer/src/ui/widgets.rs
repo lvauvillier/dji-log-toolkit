@@ -334,28 +334,26 @@ pub fn menu_row(
     }
 }
 
-/// A card with a large icon above its label, at `rect`
-pub fn card(ui: &mut Ui, rect: egui::Rect, icon: Icon, label: &str) -> Response {
+/// A card with a large icon above its label, at `rect`, faded when not `enabled`
+pub fn card(ui: &mut Ui, rect: egui::Rect, icon: Icon, label: &str, enabled: bool) -> Response {
     let id = ui.scope_id().with(("card", label));
-    let response = ui.interact(rect, id, Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let response = ui.interact(rect, id, sense);
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
+    let lit = response.hovered() && enabled;
     let painter = ui.painter();
     let radius = CornerRadius::same(theme::CONTROL_RADIUS + 2);
     painter.rect_filled(rect, radius, theme::panel());
-    if response.hovered() {
+    if lit {
         painter.rect_filled(rect, radius, theme::wash_hover());
     }
-    let stroke = if response.hovered() {
-        theme::ink_4()
-    } else {
-        theme::line()
-    };
+    let stroke = if lit { theme::ink_4() } else { theme::line() };
     painter.rect_stroke(rect, radius, Stroke::new(1.0, stroke), StrokeKind::Inside);
-    let ink = if response.hovered() {
-        theme::ink()
-    } else {
-        theme::ink_2()
-    };
+    let ink = faded(if lit { theme::ink() } else { theme::ink_2() }, enabled);
     icons::paint(
         painter,
         egui::Rect::from_center_size(rect.center() - Vec2::new(0.0, 12.0), Vec2::splat(26.0)),
@@ -369,7 +367,11 @@ pub fn card(ui: &mut Ui, rect: egui::Rect, icon: Icon, label: &str) -> Response 
         theme::body(13.0),
         ink,
     );
-    response.on_hover_cursor(CursorIcon::PointingHand)
+    if enabled {
+        response.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        response
+    }
 }
 
 /// A small check mark centered on a point, drawn like the chevron

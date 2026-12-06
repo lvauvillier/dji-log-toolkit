@@ -8,13 +8,15 @@ use std::sync::Arc;
 use egui::{Id, Stroke, Ui};
 use egui_plot::{AxisHints, GridMark, Line, Plot, PlotPoints, Points};
 use flight_commands::{Call, Session};
-use flight_model::{BatteryChannel, BatteryId, Channel, FlightLog};
+use flight_model::{
+    Angle, BatteryChannel, BatteryId, Channel, Direction, FlightLog, Link, RtkChannel, Stick,
+};
 use serde_json::json;
 
 use super::pyramid::Pyramid;
 use super::states::{self, Lane};
 use crate::shell::clock;
-use crate::theme;
+use crate::theme::{self, Hue};
 use crate::ui::icons::Icon;
 use crate::ui::widgets;
 use crate::units::Units;
@@ -33,16 +35,169 @@ pub enum Chart {
     Speed,
     Battery,
     DistanceToHome,
+    Voltage,
+    Current,
+    Temperature,
+    Cells,
+    Attitude,
+    Gimbal,
+    Sticks,
+    Signal,
+    Gps,
+    Rtk,
+    Obstacles,
     /// The states as lanes, on the same time axis
     States,
 }
 
+/// A line of a chart: its channel, its color, and its name beside the others
+#[derive(Debug, Clone, Copy)]
+struct Series {
+    channel: Channel,
+    hue: Hue,
+    name: &'static str,
+}
+
+const fn series(channel: Channel, hue: Hue, name: &'static str) -> Series {
+    Series { channel, hue, name }
+}
+
+const fn battery(channel: BatteryChannel) -> Channel {
+    Channel::Battery(BatteryId::Total, channel)
+}
+
+const fn cell(cell: u8, hue: Hue, name: &'static str) -> Series {
+    series(battery(BatteryChannel::CellVoltage(cell)), hue, name)
+}
+
+const HEIGHT: &[Series] = &[
+    series(Channel::HeightAboveTakeoff, Hue::Blue, "Height"),
+    series(Channel::VisionHeight, Hue::Orange, "VPS"),
+];
+const SPEED: &[Series] = &[
+    series(Channel::HorizontalSpeed, Hue::Green, "H"),
+    series(Channel::VerticalSpeed, Hue::Pink, "V"),
+    series(Channel::WindSpeed, Hue::Teal, "Wind"),
+];
+const BATTERY: &[Series] = &[series(
+    battery(BatteryChannel::ChargeLevel),
+    Hue::Amber,
+    "Charge",
+)];
+const DISTANCE: &[Series] = &[series(Channel::DistanceToHome, Hue::Purple, "Home")];
+const VOLTAGE: &[Series] = &[series(
+    battery(BatteryChannel::Voltage),
+    Hue::Amber,
+    "Voltage",
+)];
+const CURRENT: &[Series] = &[series(
+    battery(BatteryChannel::Current),
+    Hue::Orange,
+    "Current",
+)];
+const TEMPERATURE: &[Series] = &[series(
+    battery(BatteryChannel::Temperature),
+    Hue::Pink,
+    "Temperature",
+)];
+const CELLS: &[Series] = &[
+    cell(1, Hue::Blue, "1"),
+    cell(2, Hue::Green, "2"),
+    cell(3, Hue::Amber, "3"),
+    cell(4, Hue::Pink, "4"),
+    cell(5, Hue::Purple, "5"),
+    cell(6, Hue::Orange, "6"),
+    cell(7, Hue::Teal, "7"),
+    cell(8, Hue::Gray, "8"),
+    cell(9, Hue::Blue, "9"),
+    cell(10, Hue::Green, "10"),
+    cell(11, Hue::Amber, "11"),
+    cell(12, Hue::Pink, "12"),
+    cell(13, Hue::Purple, "13"),
+    cell(14, Hue::Orange, "14"),
+    series(
+        battery(BatteryChannel::CellDeviation),
+        Hue::Gray,
+        "Deviation",
+    ),
+];
+const ATTITUDE: &[Series] = &[
+    series(Channel::Attitude(Angle::Pitch), Hue::Orange, "Pitch"),
+    series(Channel::Attitude(Angle::Roll), Hue::Teal, "Roll"),
+    series(Channel::Attitude(Angle::Yaw), Hue::Purple, "Yaw"),
+];
+const GIMBAL: &[Series] = &[
+    series(Channel::Gimbal(Angle::Pitch), Hue::Orange, "Pitch"),
+    series(Channel::Gimbal(Angle::Roll), Hue::Teal, "Roll"),
+    series(Channel::Gimbal(Angle::Yaw), Hue::Purple, "Yaw"),
+];
+const STICKS: &[Series] = &[
+    series(Channel::Stick(Stick::Throttle), Hue::Amber, "Throttle"),
+    series(Channel::Stick(Stick::Yaw), Hue::Pink, "Yaw"),
+    series(Channel::Stick(Stick::Pitch), Hue::Green, "Pitch"),
+    series(Channel::Stick(Stick::Roll), Hue::Blue, "Roll"),
+];
+const SIGNAL: &[Series] = &[
+    series(Channel::Signal(Link::Uplink), Hue::Blue, "Up"),
+    series(Channel::Signal(Link::Downlink), Hue::Teal, "Down"),
+];
+const GPS: &[Series] = &[
+    series(Channel::Satellites, Hue::Blue, "Satellites"),
+    series(Channel::PositionQuality, Hue::Amber, "Level"),
+    series(Channel::Rtk(RtkChannel::Satellites), Hue::Teal, "RTK"),
+];
+const RTK: &[Series] = &[
+    series(
+        Channel::Rtk(RtkChannel::LatitudeDeviation),
+        Hue::Blue,
+        "Lat",
+    ),
+    series(
+        Channel::Rtk(RtkChannel::LongitudeDeviation),
+        Hue::Green,
+        "Lon",
+    ),
+    series(
+        Channel::Rtk(RtkChannel::AltitudeDeviation),
+        Hue::Teal,
+        "Alt",
+    ),
+];
+const OBSTACLES: &[Series] = &[
+    series(Channel::Obstacle(Direction::Front), Hue::Blue, "Front"),
+    series(Channel::Obstacle(Direction::Back), Hue::Green, "Back"),
+    series(Channel::Obstacle(Direction::Left), Hue::Amber, "Left"),
+    series(Channel::Obstacle(Direction::Right), Hue::Pink, "Right"),
+    series(Channel::Obstacle(Direction::Up), Hue::Purple, "Up"),
+    series(Channel::Obstacle(Direction::Down), Hue::Teal, "Down"),
+];
+
 impl Chart {
-    pub const ALL: [Chart; 4] = [
+    /// The charts of the templates' grids
+    pub const MAIN: [Chart; 4] = [
         Chart::Height,
         Chart::Speed,
         Chart::Battery,
         Chart::DistanceToHome,
+    ];
+
+    /// The charts drawn as lines, every one but the states
+    const LINES: [Chart; 15] = [
+        Chart::Height,
+        Chart::Speed,
+        Chart::Battery,
+        Chart::DistanceToHome,
+        Chart::Voltage,
+        Chart::Current,
+        Chart::Temperature,
+        Chart::Cells,
+        Chart::Attitude,
+        Chart::Gimbal,
+        Chart::Sticks,
+        Chart::Signal,
+        Chart::Gps,
+        Chart::Rtk,
+        Chart::Obstacles,
     ];
 
     pub fn title(self) -> &'static str {
@@ -51,30 +206,94 @@ impl Chart {
             Chart::Speed => "Speed",
             Chart::Battery => "Battery",
             Chart::DistanceToHome => "Distance to home",
+            Chart::Voltage => "Voltage",
+            Chart::Current => "Current",
+            Chart::Temperature => "Temperature",
+            Chart::Cells => "Cells",
+            // Apart from the attitude instrument
+            Chart::Attitude => "Pitch, roll, yaw",
+            Chart::Gimbal => "Gimbal",
+            Chart::Sticks => "Sticks",
+            Chart::Signal => "Signal",
+            Chart::Gps => "GPS",
+            Chart::Rtk => "RTK precision",
+            Chart::Obstacles => "Obstacles",
             Chart::States => "States",
         }
     }
 
-    /// The channels drawn, each in its color
-    fn channels(self) -> &'static [Channel] {
+    /// The id its panel is saved by, after `chart_`
+    pub fn id(self) -> &'static str {
         match self {
-            Chart::Height => &[Channel::HeightAboveTakeoff],
-            Chart::Speed => &[Channel::HorizontalSpeed, Channel::VerticalSpeed],
-            Chart::Battery => &[Channel::Battery(
-                BatteryId::Total,
-                BatteryChannel::ChargeLevel,
-            )],
-            Chart::DistanceToHome => &[Channel::DistanceToHome],
+            Chart::Height => "height",
+            Chart::Speed => "speed",
+            Chart::Battery => "battery",
+            Chart::DistanceToHome => "distance_to_home",
+            Chart::Voltage => "voltage",
+            Chart::Current => "current",
+            Chart::Temperature => "temperature",
+            Chart::Cells => "cells",
+            Chart::Attitude => "attitude",
+            Chart::Gimbal => "gimbal",
+            Chart::Sticks => "sticks",
+            Chart::Signal => "signal",
+            Chart::Gps => "gps",
+            Chart::Rtk => "rtk",
+            Chart::Obstacles => "obstacles",
+            Chart::States => "states",
+        }
+    }
+
+    /// The lines drawn
+    fn series(self) -> &'static [Series] {
+        match self {
+            Chart::Height => HEIGHT,
+            Chart::Speed => SPEED,
+            Chart::Battery => BATTERY,
+            Chart::DistanceToHome => DISTANCE,
+            Chart::Voltage => VOLTAGE,
+            Chart::Current => CURRENT,
+            Chart::Temperature => TEMPERATURE,
+            Chart::Cells => CELLS,
+            Chart::Attitude => ATTITUDE,
+            Chart::Gimbal => GIMBAL,
+            Chart::Sticks => STICKS,
+            Chart::Signal => SIGNAL,
+            Chart::Gps => GPS,
+            Chart::Rtk => RTK,
+            Chart::Obstacles => OBSTACLES,
             Chart::States => &[],
         }
     }
 
+    /// Whether the flight has something to draw in it
+    pub fn has_data(self, flight: &FlightLog) -> bool {
+        match self {
+            Chart::States => !states::lanes(flight).is_empty(),
+            _ => self
+                .series()
+                .iter()
+                .any(|s| flight.series(s.channel).is_some_and(|s| s.has_values())),
+        }
+    }
+
     /// Decimals of the values shown
-    fn precision(self) -> usize {
+    fn precision(self, channel: Channel) -> usize {
         match self {
             Chart::Height | Chart::Speed => 1,
-            Chart::Battery | Chart::DistanceToHome | Chart::States => 0,
+            // In percent, rather than from -1 to 1
+            Chart::Battery | Chart::DistanceToHome | Chart::Sticks => 0,
+            _ => channel.info().precision.into(),
         }
+    }
+}
+
+/// A value as drawn: in the user's units, and the sticks in percent rather than from -1 to 1
+fn shown(channel: Channel, units: Units, value: f64) -> f64 {
+    let value = units.convert(channel.info().quantity, value);
+    match channel {
+        Channel::Stick(_) => value * 100.0,
+        _ => value,
     }
 }
 
@@ -110,10 +329,11 @@ impl ChartsView {
         if self.flight.as_ref().is_some_and(|f| Arc::ptr_eq(f, flight)) {
             return;
         }
-        self.pyramids = Chart::ALL
+        self.pyramids = Chart::LINES
             .iter()
-            .flat_map(|chart| chart.channels())
-            .filter_map(|&channel| {
+            .flat_map(|chart| chart.series())
+            .map(|s| s.channel)
+            .filter_map(|channel| {
                 let series = flight.series(channel).filter(|s| s.has_values())?;
                 Some((channel, Pyramid::new(&flight.timeline, series)))
             })
@@ -151,10 +371,13 @@ pub fn ui(
     view.prepare(flight);
     let has_data = match chart {
         Chart::States => !view.lanes.is_empty(),
-        _ => chart.channels().iter().any(|&c| view.pyramid(c).is_some()),
+        _ => chart
+            .series()
+            .iter()
+            .any(|s| view.pyramid(s.channel).is_some()),
     };
     if !has_data {
-        let detail = format!("This log has no {}", chart.title().to_lowercase());
+        let detail = format!("This log has no {}", lower_first(chart.title()));
         widgets::placeholder(ui, Icon::Chart, chart.title(), &detail);
         return;
     }
@@ -236,15 +459,16 @@ pub fn ui(
         let (from, to) = (bounds.min()[0], bounds.max()[0]);
         let width = plot_ui.response().rect.width();
         let max = (width * POINTS_PER_PIXEL).max(64.0) as usize;
-        for &channel in chart.channels() {
+        for line in chart.series() {
+            let channel = line.channel;
             let Some(pyramid) = view.pyramid(channel) else {
                 continue;
             };
-            let color = theme::channel_color(channel);
-            let quantity = channel.info().quantity;
-            for (part, mut points) in runs(pyramid.visible(from, to, max)).enumerate() {
+            let color = theme::hue(line.hue);
+            let wraps = channel.info().wraps;
+            for (part, mut points) in runs(pyramid.visible(from, to, max), wraps).enumerate() {
                 for point in &mut points {
-                    point[1] = units.convert(quantity, point[1]);
+                    point[1] = shown(channel, units, point[1]);
                 }
                 plot_ui.line(
                     Line::new(channel.label(), PlotPoints::new(points))
@@ -259,15 +483,15 @@ pub fn ui(
             }
         }
         if let Some(t) = hover {
-            for &channel in chart.channels() {
+            for line in chart.series() {
+                let channel = line.channel;
                 let Some(value) = flight.value_at(channel, t).filter(|v| v.is_finite()) else {
                     continue;
                 };
-                let value = units.convert(channel.info().quantity, value);
                 plot_ui.points(
-                    Points::new(channel.label(), vec![[t, value]])
+                    Points::new(channel.label(), vec![[t, shown(channel, units, value)]])
                         .id(("hover", channel.id()))
-                        .color(theme::channel_color(channel))
+                        .color(theme::hue(line.hue))
                         .radius(3.5)
                         .allow_hover(false),
                 );
@@ -375,29 +599,34 @@ fn values(
     ui.horizontal(|ui| {
         ui.set_height(VALUES_HEIGHT);
         ui.spacing_mut().item_spacing.x = 8.0;
-        let several = chart.channels().len() > 1;
-        for &channel in chart.channels() {
+        let several = chart.series().len() > 1;
+        for line in chart.series() {
+            let channel = line.channel;
             if !flight.series(channel).is_some_and(|s| s.has_values()) {
                 continue;
             }
-            let quantity = channel.info().quantity;
             let value = flight
                 .value_at(channel, t)
                 .filter(|v| v.is_finite())
                 .map_or_else(
                     || "—".to_owned(),
-                    |v| widgets::number(units.convert(quantity, v), chart.precision()),
+                    |v| widgets::number(shown(channel, units, v), chart.precision(channel)),
                 );
-            let unit = units.unit(quantity);
+            // Degrees of an angle stick to the number; other units, °C included, after a space
+            let unit = match units.unit(channel.info().quantity) {
+                "°" => "°".to_owned(),
+                "" => String::new(),
+                unit => format!(" {unit}"),
+            };
             let text = if several {
-                format!("{} {value} {unit}", short_label(channel))
+                format!("{} {value}{unit}", line.name)
             } else {
-                format!("{value} {unit}")
+                format!("{value}{unit}")
             };
             ui.label(
                 egui::RichText::new(text)
                     .font(theme::mono(11.0))
-                    .color(theme::channel_color(channel)),
+                    .color(theme::hue(line.hue)),
             );
         }
         if let Some(t) = hover {
@@ -461,19 +690,58 @@ fn axis(hints: AxisHints<'_>) -> AxisHints<'_> {
         .tick_label_color(theme::ink_3())
 }
 
-/// How a channel is named next to another in a chart
-fn short_label(channel: Channel) -> &'static str {
-    match channel {
-        Channel::HorizontalSpeed => "H",
-        Channel::VerticalSpeed => "V",
-        _ => "",
+/// A title in a sentence: its first letter in lower case, unless it is an acronym (GPS, RTK)
+fn lower_first(title: &str) -> String {
+    let mut chars = title.chars();
+    match (chars.next(), chars.next()) {
+        (Some(first), Some(second)) if !second.is_uppercase() => {
+            first.to_lowercase().chain(title.chars().skip(1)).collect()
+        }
+        _ => title.to_owned(),
     }
 }
 
-/// The runs of known values, so that the line breaks where values are missing
-fn runs(points: &[[f64; 2]]) -> impl Iterator<Item = Vec<[f64; 2]>> + '_ {
+/// The runs of known values, so that the line breaks where values are missing, and where an
+/// angle that `wraps` goes round (from 359° to 0°)
+fn runs(points: &[[f64; 2]], wraps: bool) -> impl Iterator<Item = Vec<[f64; 2]>> + '_ {
     points
         .split(|p| p[1].is_nan())
         .filter(|run| !run.is_empty())
-        .map(<[_]>::to_vec)
+        .flat_map(move |run| {
+            run.chunk_by(move |a, b| !wraps || (b[1] - a[1]).abs() <= 180.0)
+                .map(<[_]>::to_vec)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lines_break_at_gaps_and_where_angles_go_round() {
+        let nan = f64::NAN;
+        let points = [
+            [0.0, 350.0],
+            [1.0, 355.0],
+            [2.0, 2.0],
+            [3.0, nan],
+            [4.0, 5.0],
+        ];
+        assert_eq!(runs(&points, true).count(), 3);
+        assert_eq!(runs(&points, false).count(), 2);
+    }
+
+    #[test]
+    fn titles_in_sentences_keep_acronyms() {
+        assert_eq!(lower_first("Pitch, roll, yaw"), "pitch, roll, yaw");
+        assert_eq!(lower_first("GPS"), "GPS");
+        assert_eq!(lower_first("RTK precision"), "RTK precision");
+    }
+
+    #[test]
+    fn every_line_chart_has_lines_and_an_id() {
+        for chart in Chart::LINES {
+            assert!(!chart.series().is_empty(), "{chart:?}");
+        }
+    }
 }

@@ -339,26 +339,64 @@ fn install_fonts(ctx: &egui::Context) {
 /// One color per channel, the same in the charts, the telemetry and the track. Channels with no
 /// color of their own are drawn in ink. The light theme takes deeper ones, readable on white.
 pub fn channel_color(channel: Channel) -> Color32 {
-    let dark = palette().dark;
-    let pick = |on_dark: [u8; 3], on_light: [u8; 3]| {
-        let [r, g, b] = if dark { on_dark } else { on_light };
-        Color32::from_rgb(r, g, b)
+    hue(match channel {
+        Channel::HeightAboveTakeoff | Channel::AltitudeMsl | Channel::VisionHeight => Hue::Blue,
+        Channel::HorizontalSpeed => Hue::Green,
+        Channel::VerticalSpeed => Hue::Pink,
+        Channel::Battery(_, BatteryChannel::ChargeLevel | BatteryChannel::Voltage) => Hue::Amber,
+        Channel::DistanceToHome | Channel::DistanceTraveled => Hue::Purple,
+        Channel::Signal(_) => Hue::Gray,
+        _ => return ink_2(),
+    })
+}
+
+/// The colors of the lines of the charts, readable on the panels of both themes
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hue {
+    Blue,
+    Green,
+    Pink,
+    Amber,
+    Purple,
+    Orange,
+    Teal,
+    Gray,
+}
+
+#[cfg(test)]
+impl Hue {
+    pub const ALL: [Hue; 8] = [
+        Hue::Blue,
+        Hue::Green,
+        Hue::Pink,
+        Hue::Amber,
+        Hue::Purple,
+        Hue::Orange,
+        Hue::Teal,
+        Hue::Gray,
+    ];
+}
+
+pub fn hue(hue: Hue) -> Color32 {
+    let [r, g, b] = match (hue, palette().dark) {
+        (Hue::Blue, true) => [0x59, 0xc3, 0xe8],
+        (Hue::Blue, false) => [0x15, 0x86, 0xb8],
+        (Hue::Green, true) => [0x5f, 0xd3, 0x8d],
+        (Hue::Green, false) => [0x1e, 0x95, 0x55],
+        (Hue::Pink, true) => [0xf0, 0x7f, 0xa8],
+        (Hue::Pink, false) => [0xd0, 0x3f, 0x76],
+        (Hue::Amber, true) => [0xf0, 0xb9, 0x4a],
+        (Hue::Amber, false) => [0xb3, 0x78, 0x05],
+        (Hue::Purple, true) => [0xb6, 0x8c, 0xf5],
+        (Hue::Purple, false) => [0x85, 0x55, 0xd8],
+        (Hue::Orange, true) => [0xf5, 0x93, 0x5a],
+        (Hue::Orange, false) => [0xc4, 0x58, 0x1a],
+        (Hue::Teal, true) => [0x3f, 0xd0, 0xc2],
+        (Hue::Teal, false) => [0x0f, 0x8f, 0x84],
+        (Hue::Gray, true) => [0x8f, 0xa3, 0xb8],
+        (Hue::Gray, false) => [0x5a, 0x6e, 0x84],
     };
-    match channel {
-        Channel::HeightAboveTakeoff | Channel::AltitudeMsl | Channel::VisionHeight => {
-            pick([0x59, 0xc3, 0xe8], [0x15, 0x86, 0xb8])
-        }
-        Channel::HorizontalSpeed => pick([0x5f, 0xd3, 0x8d], [0x1e, 0x95, 0x55]),
-        Channel::VerticalSpeed => pick([0xf0, 0x7f, 0xa8], [0xd0, 0x3f, 0x76]),
-        Channel::Battery(_, BatteryChannel::ChargeLevel | BatteryChannel::Voltage) => {
-            pick([0xf0, 0xb9, 0x4a], [0xb3, 0x78, 0x05])
-        }
-        Channel::DistanceToHome | Channel::DistanceTraveled => {
-            pick([0xb6, 0x8c, 0xf5], [0x85, 0x55, 0xd8])
-        }
-        Channel::Signal(_) => pick([0x8f, 0xa3, 0xb8], [0x5a, 0x6e, 0x84]),
-        _ => ink_2(),
-    }
+    Color32::from_rgb(r, g, b)
 }
 
 /// The colors of the states, each with one meaning, as in the Rerun export: blue the normal
@@ -545,21 +583,11 @@ mod tests {
     }
 
     #[test]
-    fn channel_colors_are_readable_on_the_panels() {
+    fn hues_are_readable_on_the_panels() {
         for (light, p) in [(false, DARK), (true, LIGHT)] {
             LIGHT_IN_USE.store(light, Ordering::Relaxed);
-            for channel in [
-                Channel::HeightAboveTakeoff,
-                Channel::HorizontalSpeed,
-                Channel::VerticalSpeed,
-                Channel::Battery(flight_model::BatteryId::Total, BatteryChannel::ChargeLevel),
-                Channel::DistanceToHome,
-                Channel::Signal(flight_model::Link::Uplink),
-            ] {
-                assert!(
-                    contrast(channel_color(channel), p.bg) >= 3.0,
-                    "{channel:?} {light}"
-                );
+            for h in Hue::ALL {
+                assert!(contrast(hue(h), p.bg) >= 3.0, "{h:?} {light}");
             }
         }
         LIGHT_IN_USE.store(false, Ordering::Relaxed);

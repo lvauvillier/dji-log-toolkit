@@ -4,6 +4,7 @@
 use egui::{Stroke, Ui, WidgetText};
 use egui_tiles::{Behavior, SimplificationOptions, TabState, TileId, Tiles, UiResponse};
 use flight_commands::{Call, Session};
+use flight_model::FlightLog;
 
 use crate::theme;
 use crate::ui::icons::Icon;
@@ -41,8 +42,19 @@ pub const CATALOG: [(&str, &[Pane]); 4] = [
         &[
             Pane::Chart(charts::Chart::Height),
             Pane::Chart(charts::Chart::Speed),
-            Pane::Chart(charts::Chart::Battery),
             Pane::Chart(charts::Chart::DistanceToHome),
+            Pane::Chart(charts::Chart::Battery),
+            Pane::Chart(charts::Chart::Voltage),
+            Pane::Chart(charts::Chart::Current),
+            Pane::Chart(charts::Chart::Temperature),
+            Pane::Chart(charts::Chart::Cells),
+            Pane::Chart(charts::Chart::Attitude),
+            Pane::Chart(charts::Chart::Gimbal),
+            Pane::Chart(charts::Chart::Sticks),
+            Pane::Chart(charts::Chart::Signal),
+            Pane::Chart(charts::Chart::Gps),
+            Pane::Chart(charts::Chart::Rtk),
+            Pane::Chart(charts::Chart::Obstacles),
             Pane::Chart(charts::Chart::States),
         ],
     ),
@@ -75,18 +87,22 @@ impl Pane {
     }
 
     /// The id it is saved by
-    pub fn id(self) -> &'static str {
+    pub fn id(self) -> String {
         match self {
-            Pane::Map => "map",
-            Pane::Chart(charts::Chart::Height) => "chart_height",
-            Pane::Chart(charts::Chart::Speed) => "chart_speed",
-            Pane::Chart(charts::Chart::Battery) => "chart_battery",
-            Pane::Chart(charts::Chart::DistanceToHome) => "chart_distance_to_home",
-            Pane::Chart(charts::Chart::States) => "chart_states",
-            Pane::Telemetry => "telemetry",
-            Pane::Attitude => "attitude",
-            Pane::Events => "events",
-            Pane::Unknown => "unknown",
+            Pane::Map => "map".into(),
+            Pane::Chart(chart) => format!("chart_{}", chart.id()),
+            Pane::Telemetry => "telemetry".into(),
+            Pane::Attitude => "attitude".into(),
+            Pane::Events => "events".into(),
+            Pane::Unknown => "unknown".into(),
+        }
+    }
+
+    /// Whether the flight has something to show in it: the catalog shows the others disabled
+    pub fn has_data(self, flight: Option<&FlightLog>) -> bool {
+        match (self, flight) {
+            (Pane::Chart(chart), Some(flight)) => chart.has_data(flight),
+            _ => true,
         }
     }
 }
@@ -104,7 +120,7 @@ impl From<String> for Pane {
 
 impl From<Pane> for String {
     fn from(pane: Pane) -> Self {
-        pane.id().to_owned()
+        pane.id()
     }
 }
 
@@ -175,7 +191,7 @@ impl Template {
 
 /// The charts in a grid, of two columns while two of them show (`grid_auto_column_count`)
 fn chart_grid(tiles: &mut Tiles<Pane>) -> TileId {
-    let charts = charts::Chart::ALL
+    let charts = charts::Chart::MAIN
         .map(|chart| tiles.insert_pane(Pane::Chart(chart)))
         .to_vec();
     tiles.insert_grid_tile(charts)
@@ -615,7 +631,9 @@ impl Behavior<Pane> for Panels<'_> {
             .align(egui::RectAlign::BOTTOM_END)
             .frame(widgets::popup_frame())
             .show(|ui| {
-                if let Some(pane) = catalog_menu(ui, &self.present) {
+                if let Some(pane) =
+                    catalog_menu(ui, &self.present, self.session.flight().map(|f| &**f))
+                {
                     self.edits.push(if self.present.contains(&pane) {
                         Edit::Show(pane)
                     } else {
@@ -657,31 +675,46 @@ impl Behavior<Pane> for Panels<'_> {
     }
 }
 
-/// The catalog as a menu, the panels already there checked. Returns the one chosen.
-pub fn catalog_menu(ui: &mut Ui, present: &[Pane]) -> Option<Pane> {
+/// The catalog as a menu, the panels already there checked, those without data in the flight
+/// disabled. Returns the one chosen.
+pub fn catalog_menu(ui: &mut Ui, present: &[Pane], flight: Option<&FlightLog>) -> Option<Pane> {
     let mut chosen = None;
     ui.set_width(220.0);
-    ui.spacing_mut().item_spacing = egui::Vec2::new(0.0, 2.0);
-    for (index, (group, panes)) in CATALOG.iter().enumerate() {
-        if index > 0 {
-            ui.add_space(4.0);
-        }
-        widgets::menu_heading(ui, group);
-        for &pane in *panes {
-            let checked = present.contains(&pane);
-            if widgets::menu_row(ui, Some(pane.icon()), pane.title(), None, checked).clicked() {
-                chosen = Some(pane);
+    // Taller than a small window: it scrolls
+    let max_height = (ui.ctx().content_rect().height() - 120.0).max(200.0);
+    egui::ScrollArea::vertical()
+        .max_height(max_height)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::new(0.0, 2.0);
+            for (index, (group, panes)) in CATALOG.iter().enumerate() {
+                if index > 0 {
+                    ui.add_space(4.0);
+                }
+                widgets::menu_heading(ui, group);
+                for &pane in *panes {
+                    let checked = present.contains(&pane);
+                    let enabled = pane.has_data(flight);
+                    let row = ui.add_enabled_ui(enabled, |ui| {
+                        widgets::menu_row(ui, Some(pane.icon()), pane.title(), None, checked)
+                    });
+                    let row = row.inner.on_disabled_hover_text(NO_DATA);
+                    if row.clicked() {
+                        chosen = Some(pane);
+                    }
+                }
             }
-        }
-    }
+        });
     if chosen.is_some() {
         ui.close();
     }
     chosen
 }
 
+/// Why a panel of the catalog is disabled
+const NO_DATA: &str = "No data in this flight";
+
 /// The catalog as a grid of cards, for an empty layout. Returns the panel chosen.
-pub fn catalog_grid(ui: &mut Ui) -> Option<Pane> {
+pub fn catalog_grid(ui: &mut Ui, flight: Option<&FlightLog>) -> Option<Pane> {
     let mut chosen = None;
     let rect = ui.available_rect_before_wrap();
     let card = egui::Vec2::new(132.0, 92.0);
@@ -720,7 +753,9 @@ pub fn catalog_grid(ui: &mut Ui) -> Option<Pane> {
             top + 56.0 + row as f32 * (card.y + gap),
         );
         let cell = egui::Rect::from_min_size(min, card);
-        if widgets::card(ui, cell, pane.icon(), pane.title()).clicked() {
+        let enabled = pane.has_data(flight);
+        let card = widgets::card(ui, cell, pane.icon(), pane.title(), enabled);
+        if card.on_disabled_hover_text(NO_DATA).clicked() {
             chosen = Some(pane);
         }
     }

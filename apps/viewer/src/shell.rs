@@ -96,7 +96,7 @@ fn layout(app: &mut ViewerApp, ui: &mut Ui) {
     let tree = &mut layout.tree;
     let present = panels::panes(tree);
     if present.is_empty() {
-        if let Some(pane) = panels::catalog_grid(ui) {
+        if let Some(pane) = panels::catalog_grid(ui, app.session.flight().map(|f| &**f)) {
             panels::add_pane(tree, None, pane);
         }
         return;
