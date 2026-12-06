@@ -9,6 +9,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+flight-export.workspace = true
 flight-model.workspace = true
 flight-store.workspace = true
 serde = { workspace = true, features = ["derive"] }

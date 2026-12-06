@@ -1,6 +1,7 @@
 //! The flight log viewer, on the desktop and in the browser from the same code.
 
 mod app;
+mod export;
 mod files;
 mod jobs;
 mod key;

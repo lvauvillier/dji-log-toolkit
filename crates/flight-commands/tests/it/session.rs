@@ -238,7 +238,30 @@ fn read_only_commands_change_nothing() {
         let reads = spec.id.ends_with("_list")
             || spec.id.ends_with("_summary")
             || spec.id.ends_with("_values")
-            || spec.id.ends_with("_at");
+            || spec.id.ends_with("_at")
+            // The content is returned: the caller writes the file
+            || spec.id.ends_with("_export");
         assert_eq!(spec.effects.is_read_only(), reads, "{}", spec.id);
     }
+}
+
+#[test]
+fn the_flight_exports_in_each_format() {
+    let mut session = open();
+    let content = |session: &mut Session, format: &str| {
+        let export = run(session, "flight_export", json!({ "format": format }));
+        assert_eq!(export["extension"], format);
+        export["content"].as_str().unwrap().to_owned()
+    };
+    assert!(content(&mut session, "gpx").contains("<trkpt"));
+    assert!(content(&mut session, "kml").contains("<LineString>"));
+    assert!(content(&mut session, "geojson").contains("\"LineString\""));
+    let csv = content(&mut session, "csv");
+    assert!(csv.starts_with("time_s,date_time,"));
+    // A header, then a row per frame
+    assert!(csv.lines().count() > 100);
+
+    let error = block_on(session.run(Call::new("flight_export", json!({ "format": "pdf" }))))
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidParams);
 }

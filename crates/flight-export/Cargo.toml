@@ -1,0 +1,17 @@
+[package]
+name = "flight-export"
+version = "0.1.0"
+description = "Exports of a flight of the model: GPX, KML, GeoJSON and CSV, with no log format"
+authors.workspace = true
+repository.workspace = true
+license.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+chrono.workspace = true
+csv.workspace = true
+flight-model.workspace = true
+geojson.workspace = true
+kml.workspace = true
+serde_json.workspace = true

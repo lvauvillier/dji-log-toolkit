@@ -4,7 +4,7 @@ use dji_log_parser::layout::details::Details;
 use dji_log_parser::record::Record;
 use dji_log_parser::DJILog;
 use flight_model::FlightLog;
-use geojson::{Feature, GeoJson, Geometry, GeometryValue, JsonObject, JsonValue, Position};
+use geojson::{GeoJson, JsonObject, JsonValue};
 
 use crate::{write_file, Cli, ExportResult, Exporter};
 
@@ -31,22 +31,6 @@ impl Exporter for GeoJsonExporter {
 }
 
 fn geojson(flight: &FlightLog, details: &Details) -> Result<GeoJson, serde_json::Error> {
-    let points = flight.track();
-
-    let coordinates: Vec<Position> = points
-        .iter()
-        .map(|point| {
-            Position::from([
-                point.longitude,
-                point.latitude,
-                point.altitude.unwrap_or(0.0),
-            ])
-        })
-        .collect();
-    // A line has two positions at least
-    let geometry =
-        (coordinates.len() >= 2).then(|| Geometry::new(GeometryValue::LineString { coordinates }));
-
     let mut properties = JsonObject::new();
     let mut insert = |key: &str, value: JsonValue| properties.insert(key.to_owned(), value);
     insert("subStreet", details.sub_street.clone().into());
@@ -81,27 +65,7 @@ fn geojson(flight: &FlightLog, details: &Details) -> Result<GeoJson, serde_json:
     insert("aircraftName", details.aircraft_name.clone().into());
     insert("aircraftSN", details.aircraft_sn.clone().into());
     insert("cameraSN", details.camera_sn.clone().into());
-    // Date and time of each position, the convention of the GPX and KML converters
-    let coord_times: Option<Vec<JsonValue>> = points
-        .iter()
-        .map(|point| {
-            flight
-                .timeline
-                .date_time(point.t)
-                .map(|time| time.to_rfc3339_opts(SecondsFormat::Millis, true).into())
-        })
-        .collect();
-    if let Some(coord_times) = coord_times.filter(|times| !times.is_empty()) {
-        insert("coordTimes", JsonValue::Array(coord_times));
-    }
-
-    Ok(GeoJson::Feature(Feature {
-        bbox: None,
-        geometry,
-        id: None,
-        properties: Some(properties),
-        foreign_members: None,
-    }))
+    Ok(flight_export::geojson(flight, properties))
 }
 
 /// A JSON number, null when it isn't finite
@@ -116,6 +80,7 @@ mod tests {
     use super::*;
     use crate::exporters::tests::flight;
     use dji_log_parser::layout::details::ProductType;
+    use geojson::{GeometryValue, Position};
 
     #[test]
     fn line_of_the_positions_with_their_times() {

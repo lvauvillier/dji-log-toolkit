@@ -7,6 +7,7 @@ members = [
     "crates/flight-import",
     "crates/flight-store",
     "crates/flight-commands",
+    "crates/flight-export",
     "apps/cli",
     "apps/viewer",
     "xtask",
@@ -20,6 +21,7 @@ default-members = [
     "crates/flight-import",
     "crates/flight-store",
     "crates/flight-commands",
+    "crates/flight-export",
     "apps/cli",
     "xtask",
 ]
@@ -43,6 +45,7 @@ flight-model = { path = "crates/flight-model" }
 flight-import = { path = "crates/flight-import" }
 flight-store = { path = "crates/flight-store" }
 flight-commands = { path = "crates/flight-commands" }
+flight-export = { path = "crates/flight-export" }
 aes = "0.9.4"
 async-channel = "2.5"
 base64 = "0.23"
@@ -62,7 +65,7 @@ img-parts = "0.4"
 insta = "1.49"
 js-sys = "0.3.107"
 kamadak-exif = "0.6"
-kml = "0.15"
+kml = { version = "0.15", default-features = false }
 rfd = "0.18"
 rerun = { version = "=0.43.2", default-features = false, features = ["sdk"] }
 num_enum = "0.7.6"

@@ -10,6 +10,7 @@ use flight_model::FlightLog;
 use serde_json::json;
 
 use crate::app::ViewerApp;
+use crate::export::Export;
 use crate::panels::{self, Edit, Panels};
 use crate::theme;
 use crate::ui::icons::{self, Icon};
@@ -211,8 +212,8 @@ fn top_bar(app: &mut ViewerApp, ui: &mut Ui) {
         // The layouts: the main navigation, first
         if flight.is_some() {
             ui.add_space(8.0);
-            // Room left on the right for the settings and an activity, at least
-            let max_width = ui.available_width() - 2.0 * theme::CONTROL_HEIGHT - 16.0;
+            // Room left on the right for the export, the settings and an activity, at least
+            let max_width = ui.available_width() - 3.0 * theme::CONTROL_HEIGHT - 16.0;
             let bar = crate::layouts::bar(ui, &mut app.layouts, max_width);
             app.layout_tab = bar.open;
             if let Some(removed) = bar.removed {
@@ -231,6 +232,7 @@ fn top_bar(app: &mut ViewerApp, ui: &mut Ui) {
                 app.open_settings();
             }
             if let Some(flight) = &flight {
+                export_menu(app, ui);
                 ui.add_space(8.0);
                 // Left of the layouts' tabs: what doesn't fit goes, the date first, then the title
                 let width = |text: &str, font: egui::FontId| {
@@ -291,6 +293,32 @@ fn top_bar(app: &mut ViewerApp, ui: &mut Ui) {
 }
 
 /// The aircraft's name, else its model
+/// The export button, and its menu of the formats
+fn export_menu(app: &mut ViewerApp, ui: &mut Ui) {
+    let button = widgets::icon_button(ui, Icon::Export, "Export the flight");
+    let mut chosen = None;
+    egui::Popup::menu(&button)
+        .gap(2.0)
+        .width(280.0)
+        .align(egui::RectAlign::BOTTOM_END)
+        .frame(widgets::popup_frame())
+        .show(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(0.0, 2.0);
+            widgets::menu_heading(ui, "Export the flight");
+            for format in Export::ALL {
+                if widgets::menu_row(ui, None, format.title(), Some(format.detail()), false)
+                    .clicked()
+                {
+                    chosen = Some(format);
+                    ui.close();
+                }
+            }
+        });
+    if let Some(format) = chosen {
+        app.export(format);
+    }
+}
+
 fn title(flight: &FlightLog) -> String {
     let aircraft = &flight.meta.aircraft;
     aircraft

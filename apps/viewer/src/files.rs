@@ -1,5 +1,5 @@
-//! Files in and out of the viewer: the file picker, dropped files and, natively, the paths given
-//! at launch and the screenshots. The rest of the viewer never touches the file system.
+//! Files in and out of the viewer: the file picker, dropped files, the exports and, natively, the
+//! paths given at launch and the screenshots. The rest of the viewer never touches the file system.
 
 use std::future::Future;
 
@@ -16,6 +16,29 @@ pub fn pick() -> impl Future<Output = Option<Source>> {
             name: file.file_name(),
             bytes: file.read().await,
         })
+    }
+}
+
+/// Asks where to save a file named `name`, then writes it: on the web, the browser downloads it.
+/// The name it was saved as, `None` when the dialog was closed.
+pub fn save(
+    name: String,
+    kind: &'static str,
+    extension: &'static str,
+    bytes: Vec<u8>,
+) -> impl Future<Output = Result<Option<String>, String>> {
+    let dialog = rfd::AsyncFileDialog::new()
+        .set_title("Export the flight")
+        .set_file_name(&name)
+        .add_filter(kind, &[extension]);
+    async move {
+        let Some(file) = dialog.save_file().await else {
+            return Ok(None);
+        };
+        file.write(&bytes)
+            .await
+            .map_err(|error| format!("could not write {}: {error}", file.file_name()))?;
+        Ok(Some(file.file_name()))
     }
 }
 

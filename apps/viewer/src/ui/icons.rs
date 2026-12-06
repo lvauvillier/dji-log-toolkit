@@ -37,6 +37,8 @@ pub enum Icon {
     Navigation,
     /// An i in a circle, for the details
     Info,
+    /// An arrow out of a tray, to export
+    Export,
 }
 
 /// Paints `icon` in the square `rect`. A translucent color is first made opaque over the panel
@@ -136,6 +138,11 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(2.5, 12.0), (7.0, 12.0)]),
             line(&[(17.0, 12.0), (21.5, 12.0)]),
             dot(12.0, 12.0, 1.5),
+        ],
+        Icon::Export => vec![
+            line(&[(12.0, 15.0), (12.0, 4.0)]),
+            line(&[(8.0, 8.0), (12.0, 4.0), (16.0, 8.0)]),
+            line(&[(4.0, 13.0), (4.0, 20.0), (20.0, 20.0), (20.0, 13.0)]),
         ],
         Icon::Info => vec![
             ring(12.0, 12.0, 9.0),

@@ -6,12 +6,12 @@ use flight_commands::{Apply, Call, CommandError, Dispatched, ErrorCode, Session,
 use flight_store::{DjiApi, MemoryBackend, NoKeychains};
 use serde_json::json;
 
+use crate::export::Export;
 use crate::jobs::{Ended, Jobs};
 use crate::key::{self, Key};
 use crate::layouts::{Layouts, Removed};
 use crate::panels::charts::ChartsView;
 use crate::panels::map::MapView;
-use crate::panels::Template;
 use crate::settings::{Action, KeyState, Settings};
 use crate::ui::widgets::Tone;
 use crate::units::Units;
@@ -35,6 +35,8 @@ pub enum Done {
     KeyLoaded(Result<Option<Key>, String>),
     KeySaved(Result<Key, String>),
     KeyRemoved(Result<(), String>),
+    /// An export was saved, under this name, or its dialog closed
+    Exported(Result<Option<String>, String>),
 }
 
 pub struct Toast {
@@ -106,6 +108,9 @@ pub struct ViewerApp {
     jobs: Jobs<Done>,
     /// Where to put the playhead once the flight is open
     open_at: Option<f64>,
+    /// The file name of the open flight's log, and of the one opening
+    flight_name: Option<String>,
+    opening: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
     screenshot: Option<Screenshot>,
 }
@@ -164,6 +169,8 @@ impl ViewerApp {
             waiting: false,
             jobs: Jobs::new(&cc.egui_ctx),
             open_at: None,
+            flight_name: None,
+            opening: None,
             #[cfg(not(target_arch = "wasm32"))]
             screenshot: None,
         };
@@ -241,7 +248,7 @@ impl ViewerApp {
             let templates: Vec<_> = names
                 .split(',')
                 .map(|name| {
-                    Template::ALL
+                    crate::panels::Template::ALL
                         .into_iter()
                         .find(|t| t.title().eq_ignore_ascii_case(name))
                 })
@@ -293,6 +300,12 @@ impl ViewerApp {
         }
     }
 
+    /// Exports the open flight, then asks where to save it
+    pub fn export(&mut self, format: Export) {
+        self.activity = Some(format!("Exporting {}", format.title()));
+        self.dispatch(Call::new("flight_export", json!({ "format": format.id() })));
+    }
+
     /// Asks the user for a log, then opens it
     pub fn pick(&mut self) {
         let pick = files::pick();
@@ -305,6 +318,7 @@ impl ViewerApp {
 
     fn open(&mut self, source: Source) {
         self.activity = Some(format!("Opening {}", source.name));
+        self.opening = Some(source.name.clone());
         self.dispatch(Call::new("flight_open", json!({})).with_source(source));
     }
 
@@ -341,14 +355,24 @@ impl ViewerApp {
                 }
                 Err(error) => self.toast(error, Tone::Error),
             },
+            Ok(Done::Exported(Ok(Some(name)))) => {
+                self.toast(format!("Exported to {name}."), Tone::Neutral);
+            }
+            Ok(Done::Exported(Ok(None))) => {}
+            Ok(Done::Exported(Err(error))) => self.toast(error, Tone::Error),
         }
     }
 
     fn finished(&mut self, id: &str, result: Result<serde_json::Value, CommandError>) {
         match (id, &result) {
-            ("flight_open" | "flight_select", Ok(_)) => {
+            ("flight_open" | "flight_select", Ok(opened)) => {
                 self.activity = None;
                 self.waiting = false;
+                // A waiting log is selected once its keys are there: its name is the one opened
+                self.flight_name = opened["name"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| self.opening.take());
                 if let Some(t) = self.open_at.take() {
                     self.dispatch(Call::new("playback_seek", json!({ "t": t })));
                 }
@@ -361,6 +385,22 @@ impl ViewerApp {
                 self.settings.note = Some(error.message.clone());
                 self.settings.open = true;
                 return;
+            }
+            ("flight_export", Ok(export)) => {
+                self.activity = None;
+                let format = Export::ALL
+                    .into_iter()
+                    .find(|format| export["format"] == format.id());
+                if let (Some(format), Some(content)) = (format, export["content"].as_str()) {
+                    let log = self.flight_name.as_deref().unwrap_or_default();
+                    let save = files::save(
+                        format.file_name(log),
+                        format.title(),
+                        format.id(),
+                        content.as_bytes().to_vec(),
+                    );
+                    self.jobs.spawn(async move { Done::Exported(save.await) });
+                }
             }
             ("flight_reimport", Ok(reimported)) => {
                 self.activity = None;

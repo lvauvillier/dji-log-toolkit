@@ -82,6 +82,24 @@ static COMMANDS: &[CommandSpec] = &[
         }),
     },
     CommandSpec {
+        id: "flight_export",
+        title: "Export the flight",
+        summary: "The open flight as a file for other tools: its track in GPX, KML or GeoJSON, or all its channels in CSV, one row per frame. Returns the file's content and extension, for the caller to save.",
+        effects: READ.union(Effects::LOG_CONTENT),
+        requires: Requires::OpenFlight,
+        params: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "format": { "type": "string", "enum": ["gpx", "kml", "geojson", "csv"] },
+                    "name": { "type": "string", "description": "Name of the track, in GPX and KML; the aircraft's by default" }
+                },
+                "required": ["format"]
+            })
+        },
+        run: Run::Later(flight_export),
+    },
+    CommandSpec {
         id: "flight_summary",
         title: "Summary of the flight",
         summary: "Totals, maxima, phases and metadata of the open flight.",
@@ -432,6 +450,38 @@ fn flight_select(session: &Session, call: Call) -> Result<Work, CommandError> {
         Ok(Box::new(move |session: &mut Session| {
             session.set_flight(id, log);
             Ok(json!({ "flight": id.0 }))
+        }) as crate::Apply)
+    }))
+}
+
+/// The content of an export, made off the UI thread: a long flight's CSV takes a while
+fn flight_export(session: &Session, call: Call) -> Result<Work, CommandError> {
+    let format = required_string(&call.params, "format")?.to_owned();
+    if !["gpx", "kml", "geojson", "csv"].contains(&format.as_str()) {
+        return Err(CommandError::new(
+            ErrorCode::InvalidParams,
+            "`format` must be gpx, kml, geojson or csv",
+        ));
+    }
+    let log = Arc::clone(flight(session));
+    let name = string(&call.params, "name")?
+        .map(str::to_owned)
+        .or_else(|| log.meta.aircraft.name.clone())
+        .unwrap_or_else(|| "Flight".to_owned());
+    Ok(work(async move {
+        let failed = |error: &dyn std::fmt::Display| {
+            CommandError::new(ErrorCode::Internal, format!("the export failed: {error}"))
+        };
+        let content = match format.as_str() {
+            "gpx" => flight_export::gpx(&log, &name),
+            "kml" => String::from_utf8(flight_export::kml(&log, &name).map_err(|e| failed(&e))?)
+                .map_err(|e| failed(&e))?,
+            "geojson" => flight_export::geojson(&log, flight_export::properties(&log)).to_string(),
+            _ => String::from_utf8(flight_export::csv(&log).map_err(|e| failed(&e))?)
+                .map_err(|e| failed(&e))?,
+        };
+        Ok(Box::new(move |_: &mut Session| {
+            Ok(json!({ "format": format, "extension": format, "content": content }))
         }) as crate::Apply)
     }))
 }
