@@ -13,6 +13,7 @@ use crate::units::Units;
 
 mod attitude;
 pub mod charts;
+mod details;
 mod events;
 pub use events::kind_label as event_label;
 pub mod map;
@@ -31,6 +32,7 @@ pub enum Pane {
     Attitude,
     Sticks,
     Events,
+    Details,
     /// Saved by a newer version, or no longer there: dropped from the layout
     Unknown,
 }
@@ -63,7 +65,7 @@ pub const CATALOG: [(&str, &[Pane]); 4] = [
         "Instruments",
         &[Pane::Attitude, Pane::Sticks, Pane::Telemetry],
     ),
-    ("Lists", &[Pane::Events]),
+    ("Lists", &[Pane::Events, Pane::Details]),
 ];
 
 impl Pane {
@@ -75,6 +77,7 @@ impl Pane {
             Pane::Attitude => "Attitude",
             Pane::Sticks => "Sticks",
             Pane::Events => "Events",
+            Pane::Details => "Details",
             Pane::Unknown => "Unknown",
         }
     }
@@ -88,6 +91,7 @@ impl Pane {
             Pane::Attitude => Icon::Aircraft,
             Pane::Sticks => Icon::Sticks,
             Pane::Events => Icon::List,
+            Pane::Details => Icon::Info,
             Pane::Unknown => Icon::Warning,
         }
     }
@@ -101,6 +105,7 @@ impl Pane {
             Pane::Attitude => "attitude".into(),
             Pane::Sticks => "sticks".into(),
             Pane::Events => "events".into(),
+            Pane::Details => "details".into(),
             Pane::Unknown => "unknown".into(),
         }
     }
@@ -162,10 +167,10 @@ impl Template {
 
     pub fn detail(self) -> &'static str {
         match self {
-            Template::Flight => "Map, main charts, states and events",
+            Template::Flight => "Map, states, telemetry, events, details",
             Template::Battery => "Charge, voltage, current and cells",
             Template::Controls => "Sticks, gimbal and attitude",
-            Template::Navigation => "GPS, signal and obstacles",
+            Template::Navigation => "Height, speed, GPS and obstacles",
         }
     }
 
@@ -217,7 +222,14 @@ impl Template {
             Template::Navigation => {
                 let charts = grid(
                     &mut tiles,
-                    &[Chart::Gps, Chart::Signal, Chart::Height, Chart::Obstacles],
+                    &[
+                        Chart::Height,
+                        Chart::Speed,
+                        Chart::DistanceToHome,
+                        Chart::Gps,
+                        Chart::Signal,
+                        Chart::Obstacles,
+                    ],
                 );
                 let map = tiles.insert_pane(Pane::Map);
                 let root = tiles.insert_horizontal_tile(vec![charts, map]);
@@ -242,28 +254,26 @@ fn grid(tiles: &mut Tiles<Pane>, charts: &[charts::Chart]) -> TileId {
 /// screen)
 const GRID_COLUMNS: usize = 2;
 
-/// The whole flight: the map, large, with the attitude and telemetry on its right; below, the main
-/// charts as tabs above the states, with the events on the right
+/// The whole flight: the map, large, above the states; on the right, the telemetry, the events
+/// and details as tabs, then the attitude. The charts are in the layouts of their subjects.
 fn flight(tiles: &mut Tiles<Pane>) -> TileId {
     let map = tiles.insert_pane(Pane::Map);
-    let attitude = tiles.insert_pane(Pane::Attitude);
-    let telemetry = tiles.insert_pane(Pane::Telemetry);
-    let right = tiles.insert_vertical_tile(vec![attitude, telemetry]);
-    let top = tiles.insert_horizontal_tile(vec![map, right]);
-    let charts = charts::Chart::MAIN
-        .map(|chart| tiles.insert_pane(Pane::Chart(chart)))
-        .to_vec();
-    let charts = tiles.insert_tab_tile(charts);
     let states = tiles.insert_pane(Pane::Chart(charts::Chart::States));
-    let time = tiles.insert_vertical_tile(vec![charts, states]);
+    let left = tiles.insert_vertical_tile(vec![map, states]);
+    let telemetry = tiles.insert_pane(Pane::Telemetry);
     let events = tiles.insert_pane(Pane::Events);
-    let bottom = tiles.insert_horizontal_tile(vec![time, events]);
-    let root = tiles.insert_vertical_tile(vec![top, bottom]);
-    set_shares(tiles, top, &[(map, 3.0), (right, 1.0)]);
-    set_shares(tiles, right, &[(attitude, 1.0), (telemetry, 1.0)]);
-    set_shares(tiles, time, &[(charts, 1.0), (states, 1.15)]);
-    set_shares(tiles, bottom, &[(time, 3.0), (events, 1.0)]);
-    set_shares(tiles, root, &[(top, 1.2), (bottom, 1.0)]);
+    let details = tiles.insert_pane(Pane::Details);
+    let lists = tiles.insert_tab_tile(vec![events, details]);
+    let attitude = tiles.insert_pane(Pane::Attitude);
+    let right = tiles.insert_vertical_tile(vec![telemetry, lists, attitude]);
+    let root = tiles.insert_horizontal_tile(vec![left, right]);
+    set_shares(tiles, left, &[(map, 3.0), (states, 1.0)]);
+    set_shares(
+        tiles,
+        right,
+        &[(telemetry, 1.4), (lists, 1.3), (attitude, 1.0)],
+    );
+    set_shares(tiles, root, &[(left, 3.0), (right, 1.0)]);
     root
 }
 
@@ -475,6 +485,7 @@ impl Behavior<Pane> for Panels<'_> {
                 (Pane::Events, Some(flight)) => {
                     events::ui(ui, flight, self.session.playhead(), self.calls)
                 }
+                (Pane::Details, Some(flight)) => details::ui(ui, flight, self.units),
                 (Pane::Unknown, _) => {}
                 (pane, Some(_)) => {
                     widgets::placeholder(ui, pane.icon(), pane.title(), "Coming in the viewer v0.1")

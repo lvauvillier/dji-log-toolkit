@@ -1,36 +1,27 @@
-//! Values at the playhead and the totals of the flight, flowing in as many columns as the panel's
-//! width holds, like a wrapping row
+//! Values at the playhead, flowing in as many columns as the panel's width holds, like a
+//! wrapping row. The totals of the flight are in the details.
 
 use egui::{Align, Layout, Ui, Vec2};
 use flight_commands::Session;
-use flight_model::{BatteryChannel, BatteryId, Channel, FlightLog, Quantity};
+use flight_model::{BatteryChannel, BatteryId, Channel, FlightLog};
 
 use crate::theme;
 use crate::ui::widgets;
 use crate::units::Units;
 
 /// Room between two columns, and between two rows
-const COLUMN_GAP: f32 = 24.0;
-const ROW_GAP: f32 = 14.0;
+const COLUMN_GAP: f32 = 16.0;
+const ROW_GAP: f32 = 8.0;
 
 pub fn ui(ui: &mut Ui, flight: &FlightLog, session: &Session, units: Units) {
     let t = session.playhead();
     let now = now(flight, t, units);
-    let totals = totals(flight, units);
-    // One width of column for both groups, so that their columns line up
     let column = now
         .iter()
-        .chain(&totals)
         .map(|r| widgets::readout_width(ui, r.color.is_some(), r.label, &r.text, r.unit))
         .fold(0.0, f32::max);
     egui::ScrollArea::vertical().show(ui, |ui| {
-        widgets::section_label(ui, "At the playhead");
-        ui.add_space(8.0);
         flow(ui, column, &now);
-        ui.add_space(20.0);
-        widgets::section_label(ui, "Flight");
-        ui.add_space(8.0);
-        flow(ui, column, &totals);
     });
 }
 
@@ -97,43 +88,6 @@ fn now(flight: &FlightLog, t: f64, units: Units) -> Vec<Readout> {
         )
     });
     mode.into_iter().chain(values).collect()
-}
-
-/// The totals of the flight
-fn totals(flight: &FlightLog, units: Units) -> Vec<Readout> {
-    let summary = &flight.summary;
-    let length = units.unit(Quantity::Length);
-    let speed = units.unit(Quantity::Speed);
-    [
-        ("Duration", Some(summary.duration / 60.0), 1, "min"),
-        ("Air time", summary.air_time.map(|s| s / 60.0), 1, "min"),
-        (
-            "Max height",
-            summary
-                .max_height
-                .map(|m| units.convert(Quantity::Length, m)),
-            0,
-            length,
-        ),
-        (
-            "Distance",
-            summary.distance_traveled.map(|m| units.distance(m).0),
-            2,
-            units.distance(0.0).1,
-        ),
-        (
-            "Max speed",
-            summary
-                .max_horizontal_speed
-                .map(|v| units.convert(Quantity::Speed, v)),
-            1,
-            speed,
-        ),
-        ("Charge used", summary.charge_used, 0, "%"),
-    ]
-    .into_iter()
-    .map(|(label, value, precision, unit)| Readout::number(None, label, value, precision, unit))
-    .collect()
 }
 
 /// The readouts in rows of as many columns of at least `column` as the width holds, the columns

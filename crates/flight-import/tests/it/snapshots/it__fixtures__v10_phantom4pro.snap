@@ -33,7 +33,7 @@ expression: digest(& import(stringify! (v10_phantom4pro)))
       }
     ],
     "camera_serial": null,
-    "location": "Map Loading, Map Loading",
+    "location": null,
     "remote_serial": "0CKJ2026ZD",
     "reported": {
       "distance": 3.737940788269043,

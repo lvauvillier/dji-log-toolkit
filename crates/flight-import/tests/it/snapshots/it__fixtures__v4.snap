@@ -33,7 +33,7 @@ expression: digest(& import(stringify! (v4)))
       }
     ],
     "camera_serial": "048LA08500",
-    "location": "Map Loading, Map Loading, Map Loading, Map Loading",
+    "location": null,
     "remote_serial": "04DJA64612",
     "reported": {
       "distance": 22.441694259643555,

@@ -183,14 +183,6 @@ const OBSTACLES: &[Series] = &[
 ];
 
 impl Chart {
-    /// The charts of the templates' grids
-    pub const MAIN: [Chart; 4] = [
-        Chart::Height,
-        Chart::Speed,
-        Chart::Battery,
-        Chart::DistanceToHome,
-    ];
-
     /// The charts drawn as lines, every one but the states
     const LINES: [Chart; 15] = [
         Chart::Height,

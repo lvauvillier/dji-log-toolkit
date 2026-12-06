@@ -33,7 +33,7 @@ expression: digest(& import(stringify! (v9_inspire1)))
       }
     ],
     "camera_serial": null,
-    "location": "Map Loading, Map Loading",
+    "location": null,
     "remote_serial": "03LD015147",
     "reported": {
       "distance": null,

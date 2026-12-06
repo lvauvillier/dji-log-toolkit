@@ -35,6 +35,8 @@ pub enum Icon {
     Sticks,
     /// A crosshair, for the position and the signals
     Navigation,
+    /// An i in a circle, for the details
+    Info,
 }
 
 /// Paints `icon` in the square `rect`. A translucent color is first made opaque over the panel
@@ -134,6 +136,11 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(2.5, 12.0), (7.0, 12.0)]),
             line(&[(17.0, 12.0), (21.5, 12.0)]),
             dot(12.0, 12.0, 1.5),
+        ],
+        Icon::Info => vec![
+            ring(12.0, 12.0, 9.0),
+            line(&[(12.0, 11.0), (12.0, 16.5)]),
+            dot(12.0, 7.8, 1.3),
         ],
         Icon::Gauge => vec![
             Shape::line(arc(p(12.0, 14.0), 9.0 * scale, 200.0, 340.0), stroke),

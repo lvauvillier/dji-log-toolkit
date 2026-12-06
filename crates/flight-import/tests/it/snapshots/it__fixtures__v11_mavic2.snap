@@ -33,7 +33,7 @@ expression: digest(& import(stringify! (v11_mavic2)))
       }
     ],
     "camera_serial": "0K8HFBD01100LV",
-    "location": "Map Loading, Map Loading",
+    "location": null,
     "remote_serial": "13RLFC820601F1",
     "reported": {
       "distance": 7.163148880004883,

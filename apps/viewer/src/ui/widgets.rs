@@ -589,13 +589,13 @@ fn readout_value(text: &str, unit: &str) -> LayoutJob {
     job.append(
         text,
         0.0,
-        TextFormat::simple(theme::mono(20.0), theme::ink()),
+        TextFormat::simple(theme::mono(16.0), theme::ink()),
     );
     if !unit.is_empty() {
         job.append(
             unit,
-            4.0,
-            TextFormat::simple(theme::mono(12.0), theme::ink_3()),
+            3.0,
+            TextFormat::simple(theme::mono(11.0), theme::ink_3()),
         );
     }
     job

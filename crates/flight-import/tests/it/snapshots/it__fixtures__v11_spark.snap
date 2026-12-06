@@ -33,7 +33,7 @@ expression: digest(& import(stringify! (v11_spark)))
       }
     ],
     "camera_serial": null,
-    "location": "Map Loading, Map Loading",
+    "location": null,
     "remote_serial": null,
     "reported": {
       "distance": 449.17498779296875,

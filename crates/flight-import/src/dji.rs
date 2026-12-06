@@ -628,7 +628,14 @@ fn meta(log: &DJILog, frames: &[Frame]) -> LogMeta {
     ]
     .into_iter()
     .filter_map(|part| text(part))
-    .collect::<Vec<_>>()
+    // Without address, the app writes its loading message
+    .filter(|part| part != "Map Loading")
+    .fold(Vec::<String>::new(), |mut parts, part| {
+        if !parts.contains(&part) {
+            parts.push(part);
+        }
+        parts
+    })
     .join(", ");
     let positive = |value: f64| (value > 0.0).then_some(value);
 
