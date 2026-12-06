@@ -459,8 +459,7 @@ pub fn bar(ui: &mut Ui, layouts: &mut Layouts, max_width: f32) -> Bar {
             }
         }
         let response = response.on_hover_cursor(CursorIcon::PointingHand);
-        response.context_menu(|ui| {
-            ui.set_width(180.0);
+        widgets::context_menu(&response, 180.0, |ui| {
             let row = |ui: &mut Ui, label: &str| widgets::menu_row(ui, None, label, None, false);
             if row(ui, "Rename").clicked() {
                 action = Some(Action::Rename(index));
@@ -473,7 +472,7 @@ pub fn bar(ui: &mut Ui, layouts: &mut Layouts, max_width: f32) -> Bar {
                     action = Some(Action::Reset(index));
                 }
             }
-            ui.separator();
+            widgets::menu_separator(ui);
             if ui
                 .add_enabled_ui(count > 1, |ui| row(ui, "Delete"))
                 .inner

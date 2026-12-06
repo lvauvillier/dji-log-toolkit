@@ -248,6 +248,28 @@ pub fn popup_frame() -> egui::Frame {
         .shadow(theme::shadow())
 }
 
+/// A menu on a secondary click on `response`, in the frame and spacing of the app's other menus
+pub fn context_menu(response: &Response, width: f32, add_contents: impl FnOnce(&mut Ui)) {
+    egui::Popup::context_menu(response)
+        .frame(popup_frame())
+        .show(|ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing = Vec2::new(0.0, 2.0);
+            add_contents(ui);
+        });
+}
+
+/// A line between two groups of rows of a menu
+pub fn menu_separator(ui: &mut Ui) {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 7.0), Sense::hover());
+    ui.painter().hline(
+        rect.x_range().shrink(4.0),
+        rect.center().y,
+        Stroke::new(1.0, theme::line()),
+    );
+}
+
 /// A heading over a group of rows of a menu
 pub fn menu_heading(ui: &mut Ui, text: &str) {
     let job = caps(text, theme::mono(10.0), theme::ink_3());

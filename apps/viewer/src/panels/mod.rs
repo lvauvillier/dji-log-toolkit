@@ -613,25 +613,23 @@ impl Behavior<Pane> for Panels<'_> {
         if !matches!(tiles.get(tile_id), Some(egui_tiles::Tile::Pane(_))) {
             return response;
         }
-        response.context_menu(|ui| {
-            ui.set_width(160.0);
-            if widgets::menu_row(ui, Some(Icon::Close), "Close", None, false).clicked() {
+        widgets::context_menu(&response, 180.0, |ui| {
+            if widgets::menu_row(ui, None, "Close", None, false).clicked() {
                 tiles.remove(tile_id);
                 ui.close();
             }
             if !self.others.is_empty() {
-                ui.menu_button("Move to", |ui| {
-                    ui.set_width(180.0);
-                    for (index, name) in &self.others {
-                        if widgets::menu_row(ui, None, name, None, false).clicked() {
-                            self.edits.push(Edit::Move {
-                                tile: tile_id,
-                                to: *index,
-                            });
-                            ui.close();
-                        }
+                widgets::menu_separator(ui);
+                widgets::menu_heading(ui, "Move to");
+                for (index, name) in &self.others {
+                    if widgets::menu_row(ui, None, name, None, false).clicked() {
+                        self.edits.push(Edit::Move {
+                            tile: tile_id,
+                            to: *index,
+                        });
+                        ui.close();
                     }
-                });
+                }
             }
         });
         response
