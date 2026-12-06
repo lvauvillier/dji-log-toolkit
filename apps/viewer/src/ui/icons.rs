@@ -30,6 +30,11 @@ pub enum Icon {
     Lanes,
     /// Sliders, for the settings
     Settings,
+    Battery,
+    /// Two sticks in their gates
+    Sticks,
+    /// A crosshair, for the position and the signals
+    Navigation,
 }
 
 /// Paints `icon` in the square `rect`. A translucent color is first made opaque over the panel
@@ -110,6 +115,25 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(18.0, 12.0), (21.0, 12.0)]),
             line(&[(3.0, 18.0), (6.0, 18.0)]),
             line(&[(9.0, 18.0), (21.0, 18.0)]),
+        ],
+        Icon::Battery => vec![
+            closed(&[(3.0, 7.5), (19.0, 7.5), (19.0, 16.5), (3.0, 16.5)]),
+            line(&[(21.5, 10.5), (21.5, 13.5)]),
+            filled(&[(6.0, 10.5), (12.0, 10.5), (12.0, 13.5), (6.0, 13.5)]),
+        ],
+        Icon::Sticks => vec![
+            ring(7.0, 12.0, 5.0),
+            ring(17.0, 12.0, 5.0),
+            dot(7.0, 10.0, 1.6),
+            dot(18.5, 12.5, 1.6),
+        ],
+        Icon::Navigation => vec![
+            ring(12.0, 12.0, 6.5),
+            line(&[(12.0, 2.5), (12.0, 7.0)]),
+            line(&[(12.0, 17.0), (12.0, 21.5)]),
+            line(&[(2.5, 12.0), (7.0, 12.0)]),
+            line(&[(17.0, 12.0), (21.5, 12.0)]),
+            dot(12.0, 12.0, 1.5),
         ],
         Icon::Gauge => vec![
             Shape::line(arc(p(12.0, 14.0), 9.0 * scale, 200.0, 340.0), stroke),

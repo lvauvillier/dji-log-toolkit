@@ -38,9 +38,11 @@ pub struct Layouts {
 }
 
 impl Default for Layouts {
-    /// The Flight layout only
+    /// Every template, the first one open
     fn default() -> Self {
-        Layouts::of(&[Some(Template::Flight)])
+        let mut layouts = Layouts::of(&Template::ALL.map(Some));
+        layouts.active = 0;
+        layouts
     }
 }
 
@@ -246,6 +248,34 @@ const TAB_ICON_GAP: f32 = 7.0;
 /// The radius of a tab's top corners
 const TAB_RADIUS: u8 = 7;
 
+/// The space before the add button, and the room it takes with it
+const ADD_GAP: f32 = 4.0;
+const ADD_ROOM: f32 = ADD_GAP + widgets::COMPACT_HEIGHT;
+
+/// The widths of tabs whose `natural` widths may not fit in `room`: the widest are narrowed to one
+/// width, so that short names stay whole, and never below `min`
+fn fit(natural: &[f32], room: f32, min: f32) -> Vec<f32> {
+    if natural.iter().sum::<f32>() <= room {
+        return natural.to_vec();
+    }
+    let mut sorted = natural.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    // The cap that spends the room: the tabs under it keep their width, the others take it
+    let mut left = room;
+    let mut cap = min;
+    for (index, width) in sorted.iter().enumerate() {
+        let share = left / (sorted.len() - index) as f32;
+        if *width > share {
+            cap = share;
+            break;
+        }
+        left -= width;
+        cap = *width;
+    }
+    let cap = cap.max(min);
+    natural.iter().map(|width| width.min(cap)).collect()
+}
+
 /// What the bar gives back once drawn
 #[derive(Default)]
 pub struct Bar {
@@ -256,31 +286,46 @@ pub struct Bar {
 }
 
 /// The tabs of the layouts, attached to the content's frame like the tabs of a folder, and the
-/// `+` that adds one
-pub fn bar(ui: &mut Ui, layouts: &mut Layouts) -> Bar {
+/// `+` that adds one, in `max_width` at most: tabs that don't fit get narrower, their names cut
+pub fn bar(ui: &mut Ui, layouts: &mut Layouts, max_width: f32) -> Bar {
     let mut action = None;
     let mut bar = Bar::default();
     let font = theme::medium(14.0);
-    let galleys: Vec<_> = layouts
+    const GAP: f32 = 2.0;
+    let chrome = 2.0 * TAB_PAD + TAB_ICON + TAB_ICON_GAP;
+    let natural: Vec<f32> = layouts
         .tabs
         .iter()
-        .map(|layout| {
-            ui.painter()
-                .layout_no_wrap(layout.name.clone(), font.clone(), Color32::PLACEHOLDER)
-        })
-        .collect();
-    let widths: Vec<f32> = galleys
-        .iter()
         .enumerate()
-        .map(|(index, galley)| {
-            let width = 2.0 * TAB_PAD + TAB_ICON + TAB_ICON_GAP + galley.size().x;
+        .map(|(index, layout)| {
+            let text = ui
+                .painter()
+                .layout_no_wrap(layout.name.clone(), font.clone(), Color32::PLACEHOLDER)
+                .size()
+                .x;
             match &layouts.renaming {
-                Some((renaming, _)) if *renaming == index => width.max(160.0),
-                _ => width,
+                Some((renaming, _)) if *renaming == index => (chrome + text).max(160.0),
+                _ => chrome + text,
             }
         })
         .collect();
-    const GAP: f32 = 2.0;
+    // The room of the tabs: the bar's, but the add button and the gaps
+    let room = max_width - ADD_ROOM - GAP * natural.len().saturating_sub(1) as f32;
+    let widths = fit(&natural, room, 2.0 * TAB_PAD + TAB_ICON);
+    let galleys: Vec<_> = layouts
+        .tabs
+        .iter()
+        .zip(&widths)
+        .map(|(layout, width)| {
+            let mut job = egui::text::LayoutJob::simple_singleline(
+                layout.name.clone(),
+                font.clone(),
+                Color32::PLACEHOLDER,
+            );
+            job.wrap = egui::text::TextWrapping::truncate_at_width((width - chrome).max(0.0));
+            ui.painter().layout_job(job)
+        })
+        .collect();
     let total = widths.iter().sum::<f32>() + GAP * widths.len().saturating_sub(1) as f32;
     let (row, _) = ui.allocate_exact_size(Vec2::new(total, TAB_HEIGHT), Sense::hover());
 
@@ -312,7 +357,12 @@ pub fn bar(ui: &mut Ui, layouts: &mut Layouts) -> Bar {
             response.widget_info(|| {
                 egui::WidgetInfo::selected(egui::Role::Tab, true, is_active, &layout.name)
             });
-            Some(response)
+            // A name cut to fit, whole on hover
+            Some(if galley.elided {
+                response.on_hover_text(&layout.name)
+            } else {
+                response
+            })
         };
         let hovered = response
             .as_ref()
@@ -456,7 +506,7 @@ pub fn bar(ui: &mut Ui, layouts: &mut Layouts) -> Bar {
         }
     }
 
-    ui.add_space(4.0);
+    ui.add_space(ADD_GAP);
     let add = widgets::compact_icon_button(ui, Icon::Add, "Add a layout (⌘T)");
     egui::Popup::menu(&add)
         .gap(2.0)
@@ -591,31 +641,38 @@ mod tests {
     }
 
     #[test]
+    fn tabs_that_dont_fit_get_narrower() {
+        assert_eq!(fit(&[50.0, 80.0], 200.0, 40.0), [50.0, 80.0]);
+        assert_eq!(fit(&[50.0, 100.0, 120.0], 210.0, 40.0), [50.0, 80.0, 80.0]);
+        assert_eq!(fit(&[100.0, 100.0], 20.0, 40.0), [40.0, 40.0]);
+    }
+
+    #[test]
     fn the_last_layout_stays() {
-        let mut layouts = Layouts::default();
+        let mut layouts = Layouts::of(&[Some(Template::Flight)]);
         assert!(layouts.remove(0).is_none());
         assert_eq!(layouts.tabs.len(), 1);
     }
 
     #[test]
     fn removing_then_undoing_puts_it_back() {
-        let mut layouts = Layouts::of(&[Some(Template::Flight), Some(Template::Charts), None]);
+        let mut layouts = Layouts::of(&[Some(Template::Flight), Some(Template::Battery), None]);
         layouts.open(1);
         let removed = layouts.remove(1).unwrap();
         assert_eq!(names(&layouts), ["Flight", "Layout"]);
         // The next one opens
         assert_eq!(layouts.active, 1);
         layouts.restore(removed);
-        assert_eq!(names(&layouts), ["Flight", "Charts", "Layout"]);
+        assert_eq!(names(&layouts), ["Flight", "Battery", "Layout"]);
         assert_eq!(layouts.active, 1);
     }
 
     #[test]
     fn reordering_keeps_the_open_layout() {
-        let mut layouts = Layouts::of(&[Some(Template::Flight), Some(Template::Charts), None]);
+        let mut layouts = Layouts::of(&[Some(Template::Flight), Some(Template::Battery), None]);
         layouts.open(0);
         layouts.reorder(0, 2);
-        assert_eq!(names(&layouts), ["Charts", "Layout", "Flight"]);
+        assert_eq!(names(&layouts), ["Battery", "Layout", "Flight"]);
         assert_eq!(layouts.active, 2);
     }
 
@@ -631,12 +688,12 @@ mod tests {
 
     #[test]
     fn layouts_survive_a_round_trip_and_unknown_panels_are_dropped() {
-        let layouts = Layouts::of(&[Some(Template::Map), Some(Template::Charts)]);
+        let layouts = Layouts::of(&[Some(Template::Flight), Some(Template::Battery)]);
         let json = serde_json::to_string(&layouts).unwrap();
         assert!(json.contains("\"chart_states\""));
         let back: Layouts = serde_json::from_str(&json).unwrap();
         let back = back.loaded();
-        assert_eq!(names(&back), ["Map", "Charts"]);
+        assert_eq!(names(&back), ["Flight", "Battery"]);
         assert_eq!(back.active, 1);
 
         let json = json.replace("\"events\"", "\"from_the_future\"");
@@ -650,6 +707,11 @@ mod tests {
     fn a_group_shows_alone_then_among_the_others() {
         let mut layouts = Layouts::of(&[Some(Template::Flight)]);
         let tree = &mut layouts.tabs[0].tree;
+        // Each panel in its group of tabs, as once drawn
+        tree.simplify(&egui_tiles::SimplificationOptions {
+            all_panes_must_have_tabs: true,
+            ..Default::default()
+        });
         let map = tree.tiles.find_pane(&Pane::Map).unwrap();
         let group = tree.tiles.parent_of(map).unwrap();
         let attitude = tree.tiles.find_pane(&Pane::Attitude).unwrap();
@@ -669,6 +731,11 @@ mod tests {
     fn another_version_starts_again() {
         let mut layouts = Layouts::of(&[None, None]);
         layouts.version = VERSION + 1;
-        assert_eq!(names(&layouts.loaded()), ["Flight"]);
+        let loaded = layouts.loaded();
+        assert_eq!(
+            names(&loaded),
+            ["Flight", "Battery", "Controls", "Navigation"]
+        );
+        assert_eq!(loaded.active, 0);
     }
 }

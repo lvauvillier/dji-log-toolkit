@@ -26,7 +26,10 @@ const MOTORS: [[f32; 2]; 4] = [[0.62, 0.62], [-0.62, 0.62], [-0.62, -0.62], [0.6
 const PROPELLER: f32 = 0.34;
 const RING: f32 = 1.3;
 /// Room kept under the drawing for its values, on two rows at most
-const READOUT_HEIGHT: f32 = 48.0;
+/// The narrowest drawing, when the panel is low
+const MIN_WIDTH: f32 = 60.0;
+/// Room between two rows of values
+const ROW_GAP: f32 = 4.0;
 /// Room between the drawing and its values
 const VALUES_GAP: f32 = 8.0;
 /// The height of the drawing for its width
@@ -44,20 +47,24 @@ type Point = [f32; 3];
 /// The panel: the drawing as large as the panel lets it, the values under it
 pub fn ui(ui: &mut Ui, flight: &FlightLog, t: f64) {
     let attitude = attitude_at(flight, t);
-    let readout = if attitude.is_some() {
-        READOUT_HEIGHT
-    } else {
+    // The values across the panel's width, and the drawing in the height they leave
+    let rows = attitude
+        .as_ref()
+        .map(|a| rows(ui, a, ui.available_width()))
+        .unwrap_or_default();
+    let row_height = ui.fonts_mut(|f| f.row_height(&theme::mono(11.0)));
+    let readout = if rows.is_empty() {
         0.0
+    } else {
+        VALUES_GAP + rows.len() as f32 * (row_height + ROW_GAP)
     };
     let width = ui
         .available_width()
         .min((ui.available_height() - readout) / HEIGHT)
-        .max(120.0);
+        .max(MIN_WIDTH);
     ui.vertical_centered(|ui| {
         drawing(ui, attitude, width);
-        if let Some(attitude) = &attitude {
-            values(ui, attitude, width);
-        }
+        values(ui, &rows);
     });
 }
 
@@ -295,7 +302,8 @@ impl Tilt {
 }
 
 /// The values under the drawing: pitch, roll, heading and the gimbal's pitch
-fn values(ui: &mut Ui, attitude: &Attitude, width: f32) {
+/// The values in rows of `width` at most: each value whole, as many on a row as fit
+fn rows(ui: &Ui, attitude: &Attitude, width: f32) -> Vec<String> {
     // Signed, except 0: a small angle reads 0°, not -0° or +0°
     let signed = |v: f64| match v.round() {
         0.0 => "0°".to_owned(),
@@ -309,7 +317,6 @@ fn values(ui: &mut Ui, attitude: &Attitude, width: f32) {
     if let Some((pitch, _)) = attitude.gimbal {
         items.push(format!("Gimbal {}", signed(pitch)));
     }
-    // Each value whole, as many on a row as fit, each row centered
     let font = theme::mono(11.0);
     let gap = "   ";
     let fits = |row: &str| {
@@ -328,11 +335,19 @@ fn values(ui: &mut Ui, attitude: &Attitude, width: f32) {
             _ => rows.push(item),
         }
     }
+    rows
+}
+
+/// The rows of values under the drawing, each centered
+fn values(ui: &mut Ui, rows: &[String]) {
+    if rows.is_empty() {
+        return;
+    }
     ui.add_space(VALUES_GAP);
-    ui.spacing_mut().item_spacing.y = 4.0;
+    ui.spacing_mut().item_spacing.y = ROW_GAP;
     for row in rows {
         let text = egui::RichText::new(row)
-            .font(font.clone())
+            .font(theme::mono(11.0))
             .color(theme::ink_2());
         ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend));
     }

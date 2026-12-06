@@ -205,7 +205,9 @@ fn top_bar(app: &mut ViewerApp, ui: &mut Ui) {
         // The layouts: the main navigation, first
         if flight.is_some() {
             ui.add_space(8.0);
-            let bar = crate::layouts::bar(ui, &mut app.layouts);
+            // Room left on the right for the settings and an activity, at least
+            let max_width = ui.available_width() - 2.0 * theme::CONTROL_HEIGHT - 16.0;
+            let bar = crate::layouts::bar(ui, &mut app.layouts, max_width);
             app.layout_tab = bar.open;
             if let Some(removed) = bar.removed {
                 app.removed(removed);
@@ -218,21 +220,47 @@ fn top_bar(app: &mut ViewerApp, ui: &mut Ui) {
             }
             if let Some(flight) = &flight {
                 ui.add_space(8.0);
-                if flight.summary.warnings > 0 {
-                    let text = format!("{} warnings", flight.summary.warnings);
-                    widgets::badge(ui, &text, Tone::Warning);
+                // Left of the layouts' tabs: what doesn't fit goes, the date first, then the title
+                let width = |text: &str, font: egui::FontId| {
+                    ui.painter()
+                        .layout_no_wrap(text.to_owned(), font, theme::ink())
+                        .size()
+                        .x
+                        + ui.spacing().item_spacing.x
+                };
+                let warnings = (flight.summary.warnings > 0)
+                    .then(|| format!("{} warnings", flight.summary.warnings));
+                let date = flight
+                    .summary
+                    .start
+                    .map(|start| start.format("%Y-%m-%d %H:%M UTC").to_string());
+                let name = title(flight);
+                let mut room = ui.available_width() - 16.0;
+                let warnings = warnings.filter(|text| {
+                    room -= width(text, theme::mono(11.0)) + 12.0;
+                    room >= 0.0
+                });
+                let name = Some(name).filter(|text| {
+                    room -= width(text, theme::semibold(14.0));
+                    room >= 0.0
+                });
+                let date = date.filter(|text| {
+                    room -= width(text, egui::TextStyle::Body.resolve(ui.style()));
+                    room >= 0.0
+                });
+                if let Some(text) = &warnings {
+                    widgets::badge(ui, text, Tone::Warning);
                 }
-                if let Some(start) = flight.summary.start {
+                if let Some(date) = date {
+                    ui.label(egui::RichText::new(date).color(theme::ink_3()));
+                }
+                if let Some(name) = name {
                     ui.label(
-                        egui::RichText::new(start.format("%Y-%m-%d %H:%M UTC").to_string())
-                            .color(theme::ink_3()),
+                        egui::RichText::new(name)
+                            .font(theme::semibold(14.0))
+                            .color(theme::ink()),
                     );
                 }
-                ui.label(
-                    egui::RichText::new(title(flight))
-                        .font(theme::semibold(14.0))
-                        .color(theme::ink()),
-                );
             }
             if let Some(activity) = &app.activity {
                 ui.add_space(8.0);

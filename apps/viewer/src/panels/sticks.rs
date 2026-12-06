@@ -1,10 +1,13 @@
-//! The sticks of the remote controller at the playhead, over the bottom of the map: the left
-//! one (yaw, throttle) and the right one (roll, pitch), as in the usual mode 2
+//! The sticks of the remote controller at the playhead, over the bottom of the map or as a panel
+//! of their own: the left one (yaw, throttle) and the right one (roll, pitch), as in the usual
+//! mode 2
 
 use egui::{vec2, Color32, CornerRadius, Frame, Margin, Pos2, Rect, Sense, Stroke, Ui, UiBuilder};
 use flight_model::{Channel, FlightLog, Stick};
 
 use crate::theme;
+use crate::ui::icons::Icon;
+use crate::ui::widgets;
 
 /// The side of the square of a stick, in points
 const SIZE: f32 = 56.0;
@@ -15,23 +18,36 @@ const HEAD: f32 = 5.0;
 const MARGIN: i8 = 8;
 const GAP: f32 = 10.0;
 
-/// Draws both sticks centered at the bottom of `map`, when the flight has them. A stick the log
-/// leaves out stays in the middle.
-pub fn overlay(ui: &mut Ui, map: Rect, flight: &FlightLog, t: f64) {
+/// The four axes at `t`, from -1 to 1: yaw, throttle, roll, pitch. A stick the log leaves out
+/// stays in the middle; None when the log has no sticks.
+fn axes(flight: &FlightLog, t: f64) -> Option<[f32; 4]> {
     let sticks = [Stick::Yaw, Stick::Throttle, Stick::Roll, Stick::Pitch];
-    if !sticks.iter().any(|&s| {
-        flight
-            .series(Channel::Stick(s))
-            .is_some_and(|s| s.has_values())
-    }) {
-        return;
+    if !has_sticks(flight) {
+        return None;
     }
-    let [yaw, throttle, roll, pitch] = sticks.map(|stick| {
+    Some(sticks.map(|stick| {
         flight
             .value_at(Channel::Stick(stick), t)
             .filter(|v| !v.is_nan())
             .map_or(0.0, |v| v.clamp(-1.0, 1.0) as f32)
-    });
+    }))
+}
+
+pub fn has_sticks(flight: &FlightLog) -> bool {
+    [Stick::Yaw, Stick::Throttle, Stick::Roll, Stick::Pitch]
+        .iter()
+        .any(|&s| {
+            flight
+                .series(Channel::Stick(s))
+                .is_some_and(|s| s.has_values())
+        })
+}
+
+/// Draws both sticks centered at the bottom of `map`, when the flight has them
+pub fn overlay(ui: &mut Ui, map: Rect, flight: &FlightLog, t: f64) {
+    let Some([yaw, throttle, roll, pitch]) = axes(flight, t) else {
+        return;
+    };
     let margin = f32::from(MARGIN);
     let size = vec2(2.0 * SIZE + GAP + 2.0 * margin, SIZE + 2.0 * margin);
     let area = map.shrink(10.0);
@@ -49,21 +65,62 @@ pub fn overlay(ui: &mut Ui, map: Rect, flight: &FlightLog, t: f64) {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = GAP;
-                    stick(ui, yaw, throttle, "Left stick: yaw and throttle");
-                    stick(ui, roll, pitch, "Right stick: roll and pitch");
+                    stick(ui, SIZE, yaw, throttle, LEFT);
+                    stick(ui, SIZE, roll, pitch, RIGHT);
                 });
             });
     });
 }
 
+const LEFT: &str = "Left stick: yaw and throttle";
+const RIGHT: &str = "Right stick: roll and pitch";
+
+/// Both sticks as a panel, as large as it allows, with their names below
+pub fn ui(ui: &mut Ui, flight: &FlightLog, t: f64) {
+    let Some([yaw, throttle, roll, pitch]) = axes(flight, t) else {
+        widgets::placeholder(ui, Icon::Sticks, "Sticks", "This log has no sticks");
+        return;
+    };
+    let area = ui.available_rect_before_wrap();
+    let label = 18.0;
+    let gap = 2.0 * GAP;
+    let size = ((area.width() - gap) / 2.0)
+        .min(area.height() - label)
+        .clamp(32.0, 220.0);
+    let width = 2.0 * size + gap;
+    let top = area.center().y - (size + label) / 2.0;
+    let left = area.center().x - width / 2.0;
+    for (index, (x, y, name, short)) in
+        [(yaw, throttle, LEFT, "Left"), (roll, pitch, RIGHT, "Right")]
+            .into_iter()
+            .enumerate()
+    {
+        let min = Pos2::new(left + index as f32 * (size + gap), top);
+        let rect = Rect::from_min_size(min, vec2(size, size));
+        ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+            stick(ui, size, x, y, name)
+        });
+        ui.painter().text(
+            Pos2::new(rect.center().x, rect.bottom() + label / 2.0 + 2.0),
+            egui::Align2::CENTER_CENTER,
+            short,
+            theme::body(12.0),
+            theme::ink_3(),
+        );
+    }
+    ui.allocate_rect(area, Sense::hover());
+}
+
 /// One stick: its gate, rings at half and full travel, a cross through the middle, and the
 /// head where it is, `x` to the right and `y` up from -1 to 1
-fn stick(ui: &mut Ui, x: f32, y: f32, name: &str) {
-    let (rect, response) = ui.allocate_exact_size(vec2(SIZE, SIZE), Sense::hover());
+fn stick(ui: &mut Ui, size: f32, x: f32, y: f32, name: &str) {
+    let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
     response.on_hover_text(name);
     let painter = ui.painter();
     let center = rect.center();
-    let radius = SIZE / 2.0;
+    let radius = size / 2.0;
+    // Larger in a panel than over the map
+    let head_radius = (HEAD * size / SIZE).clamp(HEAD, 9.0);
     let faint = Stroke::new(1.0, theme::line());
 
     // The gate: a dark well with a soft edge
@@ -78,7 +135,7 @@ fn stick(ui: &mut Ui, x: f32, y: f32, name: &str) {
     painter.line_segment([center - vec2(0.0, arm), center + vec2(0.0, arm)], faint);
 
     // The head, kept in the gate: full travel on both axes reaches its edge
-    let reach = radius - HEAD - 3.0;
+    let reach = radius - head_radius - 3.0;
     let mut offset = vec2(x, -y);
     if offset.length() > 1.0 {
         offset = offset.normalized();
@@ -98,8 +155,13 @@ fn stick(ui: &mut Ui, x: f32, y: f32, name: &str) {
     );
     painter.circle_filled(
         head + vec2(0.0, 1.0),
-        HEAD + 1.5,
+        head_radius + 1.5,
         Color32::from_black_alpha(140),
     );
-    painter.circle(head, HEAD, theme::ink(), Stroke::new(1.5, theme::ACCENT));
+    painter.circle(
+        head,
+        head_radius,
+        theme::ink(),
+        Stroke::new(1.5, theme::ACCENT),
+    );
 }

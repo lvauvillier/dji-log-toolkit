@@ -504,24 +504,6 @@ pub fn caps(text: &str, font: FontId, color: Color32) -> LayoutJob {
     job
 }
 
-/// A value with its label and unit, in digits of equal width so that it doesn't jitter while it
-/// updates. `None` shows a dash. `color` marks the channel, as in the charts.
-pub fn value_readout(
-    ui: &mut Ui,
-    color: Option<Color32>,
-    label: &str,
-    value: Option<f64>,
-    precision: usize,
-    unit: &str,
-) -> Response {
-    // A missing value (NaN, a battery not read yet) shows as a dash
-    let text = value
-        .filter(|v| v.is_finite())
-        .map_or_else(|| "—".to_owned(), |v| number(v, precision));
-    let unit = if value.is_some() { unit } else { "" };
-    text_readout(ui, color, label, &text, unit)
-}
-
 /// A label above a value in text, with its unit when it has one
 pub fn text_readout(
     ui: &mut Ui,
@@ -533,33 +515,57 @@ pub fn text_readout(
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.spacing_mut().item_spacing.x = READOUT_SWATCH_GAP;
             if let Some(color) = color {
-                let (swatch, _) = ui.allocate_exact_size(Vec2::new(3.0, 10.0), Sense::hover());
+                let (swatch, _) =
+                    ui.allocate_exact_size(Vec2::new(READOUT_SWATCH, 10.0), Sense::hover());
                 ui.painter().rect_filled(swatch, 1.0, color);
             }
             section_label(ui, label);
         });
-        let mut job = LayoutJob::default();
-        job.append(
-            text,
-            0.0,
-            TextFormat::simple(theme::mono(20.0), theme::ink()),
-        );
-        if !unit.is_empty() {
-            job.append(
-                unit,
-                4.0,
-                TextFormat::simple(theme::mono(12.0), theme::ink_3()),
-            );
-        }
-        let galley = ui.painter().layout_job(job);
+        let galley = ui.painter().layout_job(readout_value(text, unit));
         let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
         let spoken = format!("{label}: {text} {unit}");
         response.widget_info(|| WidgetInfo::labeled(Role::Label, true, &spoken));
         ui.painter().galley(rect.min, galley, theme::ink());
     })
     .response
+}
+
+/// The width a readout takes: its label or its value, the wider
+pub fn readout_width(ui: &Ui, colored: bool, label: &str, text: &str, unit: &str) -> f32 {
+    let painter = ui.painter();
+    let label = painter
+        .layout_job(caps(label, theme::mono(11.0), theme::ink_3()))
+        .size()
+        .x
+        + if colored {
+            READOUT_SWATCH + READOUT_SWATCH_GAP
+        } else {
+            0.0
+        };
+    let value = painter.layout_job(readout_value(text, unit)).size().x;
+    label.max(value)
+}
+
+const READOUT_SWATCH: f32 = 3.0;
+const READOUT_SWATCH_GAP: f32 = 6.0;
+
+fn readout_value(text: &str, unit: &str) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    job.append(
+        text,
+        0.0,
+        TextFormat::simple(theme::mono(20.0), theme::ink()),
+    );
+    if !unit.is_empty() {
+        job.append(
+            unit,
+            4.0,
+            TextFormat::simple(theme::mono(12.0), theme::ink_3()),
+        );
+    }
+    job
 }
 
 /// A centered message with an icon, for empty panels

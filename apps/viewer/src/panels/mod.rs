@@ -29,6 +29,7 @@ pub enum Pane {
     Chart(charts::Chart),
     Telemetry,
     Attitude,
+    Sticks,
     Events,
     /// Saved by a newer version, or no longer there: dropped from the layout
     Unknown,
@@ -58,7 +59,10 @@ pub const CATALOG: [(&str, &[Pane]); 4] = [
             Pane::Chart(charts::Chart::States),
         ],
     ),
-    ("Instruments", &[Pane::Attitude, Pane::Telemetry]),
+    (
+        "Instruments",
+        &[Pane::Attitude, Pane::Sticks, Pane::Telemetry],
+    ),
     ("Lists", &[Pane::Events]),
 ];
 
@@ -69,6 +73,7 @@ impl Pane {
             Pane::Chart(chart) => chart.title(),
             Pane::Telemetry => "Telemetry",
             Pane::Attitude => "Attitude",
+            Pane::Sticks => "Sticks",
             Pane::Events => "Events",
             Pane::Unknown => "Unknown",
         }
@@ -81,6 +86,7 @@ impl Pane {
             Pane::Chart(_) => Icon::Chart,
             Pane::Telemetry => Icon::Gauge,
             Pane::Attitude => Icon::Aircraft,
+            Pane::Sticks => Icon::Sticks,
             Pane::Events => Icon::List,
             Pane::Unknown => Icon::Warning,
         }
@@ -93,6 +99,7 @@ impl Pane {
             Pane::Chart(chart) => format!("chart_{}", chart.id()),
             Pane::Telemetry => "telemetry".into(),
             Pane::Attitude => "attitude".into(),
+            Pane::Sticks => "sticks".into(),
             Pane::Events => "events".into(),
             Pane::Unknown => "unknown".into(),
         }
@@ -102,6 +109,7 @@ impl Pane {
     pub fn has_data(self, flight: Option<&FlightLog>) -> bool {
         match (self, flight) {
             (Pane::Chart(chart), Some(flight)) => chart.has_data(flight),
+            (Pane::Sticks, Some(flight)) => sticks::has_sticks(flight),
             _ => true,
         }
     }
@@ -129,59 +137,91 @@ impl From<Pane> for String {
 #[serde(rename_all = "snake_case")]
 pub enum Template {
     Flight,
-    Charts,
-    Map,
+    Battery,
+    Controls,
+    Navigation,
 }
 
 impl Template {
-    pub const ALL: [Template; 3] = [Template::Flight, Template::Charts, Template::Map];
+    /// In the order of the default layouts: the whole flight first, then by subject
+    pub const ALL: [Template; 4] = [
+        Template::Flight,
+        Template::Battery,
+        Template::Controls,
+        Template::Navigation,
+    ];
 
     pub fn title(self) -> &'static str {
         match self {
             Template::Flight => "Flight",
-            Template::Charts => "Charts",
-            Template::Map => "Map",
+            Template::Battery => "Battery",
+            Template::Controls => "Controls",
+            Template::Navigation => "Navigation",
         }
     }
 
     pub fn detail(self) -> &'static str {
         match self {
-            Template::Flight => "Map, charts, attitude and telemetry",
-            Template::Charts => "Every chart, with the states below",
-            Template::Map => "A large map, with telemetry and events",
+            Template::Flight => "Map, attitude, telemetry, the main charts, states and events",
+            Template::Battery => "Charge, voltage, current, temperature, cells",
+            Template::Controls => "Sticks and attitude, and their charts",
+            Template::Navigation => "GPS, signal, height and obstacles, by the map",
         }
     }
 
     pub fn icon(self) -> Icon {
         match self {
             Template::Flight => Icon::Aircraft,
-            Template::Charts => Icon::Chart,
-            Template::Map => Icon::Map,
+            Template::Battery => Icon::Battery,
+            Template::Controls => Icon::Sticks,
+            Template::Navigation => Icon::Navigation,
         }
     }
 
     /// The tree of tiles, under `id`
     pub fn tree(self, id: egui::Id) -> egui_tiles::Tree<Pane> {
+        use charts::Chart;
         let mut tiles = Tiles::default();
         let root = match self {
             Template::Flight => flight(&mut tiles),
-            Template::Charts => {
-                let charts = chart_grid(&mut tiles);
-                let states = tiles.insert_pane(Pane::Chart(charts::Chart::States));
-                let root = tiles.insert_vertical_tile(vec![charts, states]);
-                set_shares(&mut tiles, root, &[(charts, 3.0), (states, 1.0)]);
+            Template::Battery => {
+                let charge = tiles.insert_pane(Pane::Chart(Chart::Battery));
+                let charts = grid(
+                    &mut tiles,
+                    &[
+                        Chart::Voltage,
+                        Chart::Current,
+                        Chart::Temperature,
+                        Chart::Cells,
+                    ],
+                );
+                let root = tiles.insert_vertical_tile(vec![charge, charts]);
+                set_shares(&mut tiles, root, &[(charge, 1.0), (charts, 2.0)]);
                 root
             }
-            Template::Map => {
+            Template::Controls => {
+                let sticks = tiles.insert_pane(Pane::Sticks);
+                let attitude = tiles.insert_pane(Pane::Attitude);
+                let top = tiles.insert_horizontal_tile(vec![sticks, attitude]);
+                let inputs = tiles.insert_pane(Pane::Chart(Chart::Sticks));
+                let gimbal = tiles.insert_pane(Pane::Chart(Chart::Gimbal));
+                let angles = tiles.insert_pane(Pane::Chart(Chart::Attitude));
+                let root = tiles.insert_vertical_tile(vec![top, inputs, gimbal, angles]);
+                set_shares(
+                    &mut tiles,
+                    root,
+                    &[(top, 1.6), (inputs, 1.0), (gimbal, 1.0), (angles, 1.0)],
+                );
+                root
+            }
+            Template::Navigation => {
+                let charts = grid(
+                    &mut tiles,
+                    &[Chart::Gps, Chart::Signal, Chart::Height, Chart::Obstacles],
+                );
                 let map = tiles.insert_pane(Pane::Map);
-                let telemetry = tiles.insert_pane(Pane::Telemetry);
-                let events = tiles.insert_pane(Pane::Events);
-                let right = tiles.insert_vertical_tile(vec![telemetry, events]);
-                let top = tiles.insert_horizontal_tile(vec![map, right]);
-                set_shares(&mut tiles, top, &[(map, 3.0), (right, 1.0)]);
-                let states = tiles.insert_pane(Pane::Chart(charts::Chart::States));
-                let root = tiles.insert_vertical_tile(vec![top, states]);
-                set_shares(&mut tiles, root, &[(top, 4.0), (states, 1.0)]);
+                let root = tiles.insert_horizontal_tile(vec![charts, map]);
+                set_shares(&mut tiles, root, &[(charts, 2.0), (map, 1.0)]);
                 root
             }
         };
@@ -189,11 +229,12 @@ impl Template {
     }
 }
 
-/// The charts in a grid, of two columns while two of them show (`grid_auto_column_count`)
-fn chart_grid(tiles: &mut Tiles<Pane>) -> TileId {
-    let charts = charts::Chart::MAIN
-        .map(|chart| tiles.insert_pane(Pane::Chart(chart)))
-        .to_vec();
+/// Charts in a grid, of two columns while two of them show (`grid_auto_column_count`)
+fn grid(tiles: &mut Tiles<Pane>, charts: &[charts::Chart]) -> TileId {
+    let charts = charts
+        .iter()
+        .map(|&chart| tiles.insert_pane(Pane::Chart(chart)))
+        .collect();
     tiles.insert_grid_tile(charts)
 }
 
@@ -201,22 +242,28 @@ fn chart_grid(tiles: &mut Tiles<Pane>) -> TileId {
 /// screen)
 const GRID_COLUMNS: usize = 2;
 
-/// The map above the charts, in a grid of two columns, and the states on the left; the attitude
-/// above telemetry and events on the right
+/// The whole flight: the map, large, with the attitude and telemetry on its right; below, the main
+/// charts as tabs above the states, with the events on the right
 fn flight(tiles: &mut Tiles<Pane>) -> TileId {
     let map = tiles.insert_pane(Pane::Map);
-    let charts = chart_grid(tiles);
-    let telemetry = tiles.insert_pane(Pane::Telemetry);
-    let events = tiles.insert_pane(Pane::Events);
-    let states = tiles.insert_pane(Pane::Chart(charts::Chart::States));
-    let left = tiles.insert_vertical_tile(vec![map, charts, states]);
     let attitude = tiles.insert_pane(Pane::Attitude);
-    let tabs = tiles.insert_tab_tile(vec![telemetry, events]);
-    let right = tiles.insert_vertical_tile(vec![attitude, tabs]);
-    let root = tiles.insert_horizontal_tile(vec![left, right]);
-    set_shares(tiles, left, &[(map, 1.4), (charts, 1.0), (states, 0.5)]);
-    set_shares(tiles, root, &[(left, 3.0), (right, 1.0)]);
-    set_shares(tiles, right, &[(attitude, 1.0), (tabs, 2.2)]);
+    let telemetry = tiles.insert_pane(Pane::Telemetry);
+    let right = tiles.insert_vertical_tile(vec![attitude, telemetry]);
+    let top = tiles.insert_horizontal_tile(vec![map, right]);
+    let charts = charts::Chart::MAIN
+        .map(|chart| tiles.insert_pane(Pane::Chart(chart)))
+        .to_vec();
+    let charts = tiles.insert_tab_tile(charts);
+    let states = tiles.insert_pane(Pane::Chart(charts::Chart::States));
+    let time = tiles.insert_vertical_tile(vec![charts, states]);
+    let events = tiles.insert_pane(Pane::Events);
+    let bottom = tiles.insert_horizontal_tile(vec![time, events]);
+    let root = tiles.insert_vertical_tile(vec![top, bottom]);
+    set_shares(tiles, top, &[(map, 3.0), (right, 1.0)]);
+    set_shares(tiles, right, &[(attitude, 1.0), (telemetry, 1.0)]);
+    set_shares(tiles, time, &[(charts, 1.1), (states, 1.0)]);
+    set_shares(tiles, bottom, &[(time, 3.0), (events, 1.0)]);
+    set_shares(tiles, root, &[(top, 1.3), (bottom, 1.0)]);
     root
 }
 
@@ -421,6 +468,7 @@ impl Behavior<Pane> for Panels<'_> {
                     *chart,
                 ),
                 (Pane::Attitude, Some(flight)) => attitude::ui(ui, flight, self.session.playhead()),
+                (Pane::Sticks, Some(flight)) => sticks::ui(ui, flight, self.session.playhead()),
                 (Pane::Telemetry, Some(flight)) => {
                     telemetry::ui(ui, flight, self.session, self.units)
                 }

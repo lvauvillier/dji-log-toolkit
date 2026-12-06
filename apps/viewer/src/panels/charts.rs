@@ -50,16 +50,23 @@ pub enum Chart {
     States,
 }
 
-/// A line of a chart: its channel, its color, and its name beside the others
+/// A line of a chart: its channel, its color, and its name beside the others. A value that is
+/// not `drawn` is only shown above the chart: its scale would flatten the lines.
 #[derive(Debug, Clone, Copy)]
 struct Series {
     channel: Channel,
     hue: Hue,
     name: &'static str,
+    drawn: bool,
 }
 
 const fn series(channel: Channel, hue: Hue, name: &'static str) -> Series {
-    Series { channel, hue, name }
+    Series {
+        channel,
+        hue,
+        name,
+        drawn: true,
+    }
 }
 
 const fn battery(channel: BatteryChannel) -> Channel {
@@ -115,11 +122,14 @@ const CELLS: &[Series] = &[
     cell(12, Hue::Pink, "12"),
     cell(13, Hue::Purple, "13"),
     cell(14, Hue::Orange, "14"),
-    series(
-        battery(BatteryChannel::CellDeviation),
-        Hue::Gray,
-        "Deviation",
-    ),
+    Series {
+        drawn: false,
+        ..series(
+            battery(BatteryChannel::CellDeviation),
+            Hue::Gray,
+            "Deviation",
+        )
+    },
 ];
 const ATTITUDE: &[Series] = &[
     series(Channel::Attitude(Angle::Pitch), Hue::Orange, "Pitch"),
@@ -213,7 +223,8 @@ impl Chart {
             // Apart from the attitude instrument
             Chart::Attitude => "Pitch, roll, yaw",
             Chart::Gimbal => "Gimbal",
-            Chart::Sticks => "Sticks",
+            // Apart from the sticks instrument
+            Chart::Sticks => "Stick inputs",
             Chart::Signal => "Signal",
             Chart::Gps => "GPS",
             Chart::Rtk => "RTK precision",
@@ -459,7 +470,7 @@ pub fn ui(
         let (from, to) = (bounds.min()[0], bounds.max()[0]);
         let width = plot_ui.response().rect.width();
         let max = (width * POINTS_PER_PIXEL).max(64.0) as usize;
-        for line in chart.series() {
+        for line in chart.series().iter().filter(|s| s.drawn) {
             let channel = line.channel;
             let Some(pyramid) = view.pyramid(channel) else {
                 continue;
@@ -483,7 +494,7 @@ pub fn ui(
             }
         }
         if let Some(t) = hover {
-            for line in chart.series() {
+            for line in chart.series().iter().filter(|s| s.drawn) {
                 let channel = line.channel;
                 let Some(value) = flight.value_at(channel, t).filter(|v| v.is_finite()) else {
                     continue;
