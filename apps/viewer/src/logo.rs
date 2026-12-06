@@ -176,7 +176,8 @@ fn inside(polygon: &[Pos2], point: Pos2) -> bool {
     odd
 }
 
-#[cfg(test)]
+// The icon is drawn natively only
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
 

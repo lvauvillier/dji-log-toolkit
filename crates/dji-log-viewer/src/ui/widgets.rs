@@ -567,24 +567,12 @@ pub fn segmented_sized(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
     Neutral,
-    #[expect(
-        dead_code,
-        reason = "part of the design system, used by the panels of v0.1"
-    )]
     Accent,
-    #[expect(
-        dead_code,
-        reason = "part of the design system, used by the panels of v0.1"
-    )]
     Warning,
     Error,
 }
 
 /// A small label in a pill
-#[expect(
-    dead_code,
-    reason = "part of the design system, used by the panels of v0.1"
-)]
 pub fn badge(ui: &mut Ui, text: &str, tone: Tone) -> Response {
     let color = match tone {
         Tone::Neutral => theme::ink_2(),

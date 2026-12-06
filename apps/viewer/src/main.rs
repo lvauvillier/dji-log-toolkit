@@ -2,17 +2,12 @@
 
 mod about;
 mod app;
-mod export;
 mod files;
 mod jobs;
 mod key;
-mod layouts;
-mod panels;
+mod logo;
 mod settings;
 mod shell;
-mod theme;
-mod ui;
-mod units;
 mod window;
 
 /// The app's name: the window's title without a flight, and the brand of the web page
@@ -23,7 +18,7 @@ const TITLE: &str = "DJI Log Viewer";
 fn icon() -> egui::IconData {
     const SIZE: u32 = 256;
     egui::IconData {
-        rgba: ui::logo::icon_rgba(SIZE),
+        rgba: logo::icon_rgba(SIZE),
         width: SIZE,
         height: SIZE,
     }

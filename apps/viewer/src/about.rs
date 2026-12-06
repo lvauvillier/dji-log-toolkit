@@ -2,9 +2,9 @@
 
 use egui::{Align, CornerRadius, Layout, RichText, Sense, Stroke, Ui, Vec2};
 
-use crate::theme;
-use crate::ui::icons::Icon;
-use crate::ui::widgets;
+use dji_log_viewer::theme;
+use dji_log_viewer::ui::icons::Icon;
+use dji_log_viewer::ui::widgets;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
@@ -46,8 +46,8 @@ pub fn ui(open: &mut bool, renderer: &str, ctx: &egui::Context) {
                 ui.spacing_mut().item_spacing.x = 16.0;
                 let (tile, _) = ui.allocate_exact_size(Vec2::splat(72.0), Sense::hover());
                 ui.painter()
-                    .rect_filled(tile, CornerRadius::same(16), crate::ui::logo::ICON_FILL);
-                crate::ui::logo::paint(ui.painter(), tile.shrink(10.0), crate::ui::logo::ICON_INK);
+                    .rect_filled(tile, CornerRadius::same(16), crate::logo::ICON_FILL);
+                crate::logo::paint(ui.painter(), tile.shrink(10.0), crate::logo::ICON_INK);
                 ui.vertical(|ui| {
                     ui.label(
                         RichText::new(TAGLINE)

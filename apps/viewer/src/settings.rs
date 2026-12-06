@@ -3,10 +3,10 @@
 use egui::{CornerRadius, Frame, Margin, Ui};
 
 use crate::key::{self, Stored};
-use crate::theme;
-use crate::ui::icons::Icon;
-use crate::ui::widgets::{self, Kind};
-use crate::units::Units;
+use dji_log_viewer::theme;
+use dji_log_viewer::ui::icons::Icon;
+use dji_log_viewer::ui::widgets::{self, Kind};
+use dji_log_viewer::units::Units;
 
 /// Where the key stands
 #[derive(Debug, Clone, PartialEq, Eq)]

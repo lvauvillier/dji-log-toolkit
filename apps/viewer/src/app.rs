@@ -1,21 +1,19 @@
-//! The app: the session, the jobs and what happens between frames. Drawing is in `shell.rs`.
+//! The app around the viewer: the backend and the DJI key, the files, the jobs and what happens
+//! between frames. Drawing is in `shell.rs`.
 
 use std::sync::Arc;
 
-use flight_commands::{Apply, Call, CommandError, Dispatched, ErrorCode, Session, Source};
+use dji_log_viewer::export::Export;
+use dji_log_viewer::ui::widgets::Tone;
+use dji_log_viewer::{Viewer, ViewerOptions};
+use flight_commands::{Apply, Call, CommandError, ErrorCode, Session, Source};
 use flight_store::{DjiApi, MemoryBackend, NoKeychains};
 use serde_json::json;
 
-use crate::export::Export;
 use crate::jobs::{Ended, Jobs};
 use crate::key::{self, Key};
-use crate::layouts::{Layouts, Removed};
-use crate::panels::charts::ChartsView;
-use crate::panels::map::MapView;
 use crate::settings::{Action, KeyState, Settings};
-use crate::ui::widgets::Tone;
-use crate::units::Units;
-use crate::{files, shell, theme};
+use crate::{files, shell};
 
 /// Where the web build asks for keychains: a proxy to the DJI API on the page's own server
 #[cfg(target_arch = "wasm32")]
@@ -39,15 +37,6 @@ pub enum Done {
     Exported(Result<Option<String>, String>),
 }
 
-pub struct Toast {
-    pub message: String,
-    pub tone: Tone,
-    /// `egui` time when it goes away
-    pub until: f64,
-    /// What its Undo button puts back
-    pub undo: Option<Removed>,
-}
-
 /// Where the units are saved
 const UNITS_KEY: &str = "units";
 /// Where the map's basemap is saved
@@ -66,39 +55,10 @@ pub const OPEN: egui::KeyboardShortcut =
 /// The usual shortcut of an app's settings
 pub const SETTINGS: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Comma);
-pub const NEW_LAYOUT: egui::KeyboardShortcut =
-    egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::T);
-
-/// A tooltip with its shortcut: "Settings (⌘,)" on macOS, "Settings (Ctrl+,)" elsewhere, keys
-/// by their symbol. egui's `format_shortcut` would write `Ctrl+Comma`.
-pub fn shortcut_tip(ctx: &egui::Context, text: &str, shortcut: &egui::KeyboardShortcut) -> String {
-    format!("{text} ({})", shortcut_keys(ctx, shortcut))
-}
-
-/// A shortcut's keys, in the way of the system: "⌘O" on macOS, "Ctrl+O" elsewhere
-pub fn shortcut_keys(ctx: &egui::Context, shortcut: &egui::KeyboardShortcut) -> String {
-    let is_mac = ctx.os().is_mac();
-    let names = if is_mac {
-        egui::ModifierNames::SYMBOLS
-    } else {
-        egui::ModifierNames {
-            is_short: true,
-            ..egui::ModifierNames::NAMES
-        }
-    };
-    shortcut.format(&names, is_mac)
-}
 
 pub struct ViewerApp {
-    pub session: Session,
-    pub layouts: Layouts,
-    /// The open layout's tab, and the panels' open tabs, drawn this frame: joined once the
-    /// frame is drawn
-    pub layout_tab: Option<egui::Rect>,
-    pub panel_tabs: Vec<egui::Rect>,
-    pub map: MapView,
-    pub charts: ChartsView,
-    pub toasts: Vec<Toast>,
+    /// The viewer of the open flight: the app is its host
+    pub viewer: Viewer,
     /// What runs now, shown in the top bar
     pub activity: Option<String>,
     pub key: KeyState,
@@ -107,9 +67,6 @@ pub struct ViewerApp {
     pub about: bool,
     /// What draws the app, for the about window
     pub renderer: String,
-    /// Chosen in the settings, kept between launches
-    pub units: Units,
-    pub theme: theme::Choice,
     /// The backend itself, to give it the key: the session only knows the trait
     backend: Arc<MemoryBackend>,
     /// A log was opened and waits for its keys: it opens once they are fetched
@@ -126,15 +83,27 @@ pub struct ViewerApp {
     screenshot: Option<Screenshot>,
 }
 
+/// What the app kept under `key` between launches
+fn stored<T: serde::de::DeserializeOwned>(
+    cc: &eframe::CreationContext<'_>,
+    key: &str,
+) -> Option<T> {
+    cc.storage
+        .and_then(|storage| eframe::get_value(storage, key))
+}
+
 impl ViewerApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let choice: theme::Choice = cc
-            .storage
-            .and_then(|storage| eframe::get_value(storage, THEME_KEY))
-            .unwrap_or_default();
-        theme::apply(&cc.egui_ctx, choice);
+        // What was chosen and kept between launches
+        let options = ViewerOptions {
+            theme: stored(cc, THEME_KEY).unwrap_or_default(),
+            units: stored(cc, UNITS_KEY).unwrap_or_default(),
+            layouts: stored(cc, LAYOUTS_KEY),
+            basemap: stored(cc, BASEMAP_KEY),
+            sticks: stored(cc, STICKS_KEY),
+        };
         // The vector map draws with wgpu, which eframe always uses here
-        walkers::install_renderer(cc.wgpu_render_state.as_ref());
+        dji_log_viewer::install_map_renderer(cc.wgpu_render_state.as_ref());
         // The page has one thread: the backend is shared without being Send there
         #[cfg_attr(
             target_arch = "wasm32",
@@ -142,42 +111,12 @@ impl ViewerApp {
         )]
         let backend = Arc::new(MemoryBackend::new(NoKeychains));
         let mut app = ViewerApp {
-            session: Session::new(backend.clone()),
-            layouts: cc
-                .storage
-                .and_then(|storage| eframe::get_value::<Layouts>(storage, LAYOUTS_KEY))
-                .map(Layouts::loaded)
-                .unwrap_or_default(),
-            layout_tab: None,
-            panel_tabs: Vec::new(),
-            map: {
-                let mut map = MapView::new(&cc.egui_ctx);
-                if let Some(basemap) = cc
-                    .storage
-                    .and_then(|storage| eframe::get_value(storage, BASEMAP_KEY))
-                {
-                    map.basemap = basemap;
-                }
-                if let Some(sticks) = cc
-                    .storage
-                    .and_then(|storage| eframe::get_value(storage, STICKS_KEY))
-                {
-                    map.sticks = sticks;
-                }
-                map
-            },
-            charts: ChartsView::default(),
-            toasts: Vec::new(),
+            viewer: Viewer::new(&cc.egui_ctx, Session::new(backend.clone()), options),
             activity: None,
             key: KeyState::Loading,
             settings: Settings::default(),
             about: false,
             renderer: crate::about::renderer(cc.wgpu_render_state.as_ref()),
-            units: cc
-                .storage
-                .and_then(|storage| eframe::get_value(storage, UNITS_KEY))
-                .unwrap_or_default(),
-            theme: choice,
             backend,
             waiting: false,
             jobs: Jobs::new(&cc.egui_ctx),
@@ -214,10 +153,7 @@ impl ViewerApp {
             Action::Remove => self
                 .jobs
                 .spawn(async { Done::KeyRemoved(key::remove().await) }),
-            Action::ResetLayouts => {
-                self.layouts = Layouts::default();
-                self.toast("The default layouts are back.".into(), Tone::Neutral);
-            }
+            Action::ResetLayouts => self.viewer.reset_layouts(),
         }
     }
 
@@ -249,49 +185,51 @@ impl ViewerApp {
             self.jobs.spawn(async move { Done::Read(read.await) });
         }
         self.open_at = var_os("VIEWER_AT").and_then(|t| t.to_str()?.parse().ok());
-        if let Some(units) = var_os("VIEWER_UNITS").and_then(|u| Units::from_name(u.to_str()?)) {
-            self.units = units;
+        if let Some(units) = var_os("VIEWER_UNITS")
+            .and_then(|u| dji_log_viewer::units::Units::from_name(u.to_str()?))
+        {
+            self.viewer.units = units;
         }
         if let Some(basemap) = var_os("VIEWER_BASEMAP")
-            .and_then(|b| crate::panels::map::Basemap::from_name(b.to_str()?))
+            .and_then(|b| dji_log_viewer::panels::map::Basemap::from_name(b.to_str()?))
         {
-            self.map.basemap = basemap;
+            self.viewer.map.basemap = basemap;
         }
         // Layouts by template name, `empty` for an empty one, the last one open
         if let Some(names) = var_os("VIEWER_LAYOUTS").and_then(|n| n.into_string().ok()) {
             let templates: Vec<_> = names
                 .split(',')
                 .map(|name| {
-                    crate::panels::Template::ALL
+                    dji_log_viewer::panels::Template::ALL
                         .into_iter()
                         .find(|t| t.title().eq_ignore_ascii_case(name))
                 })
                 .collect();
-            self.layouts = Layouts::of(&templates);
+            self.viewer.layouts = dji_log_viewer::layouts::Layouts::of(&templates);
         }
         // The group of a panel shown alone, in the open layout
         if let Some(pane) = var_os("VIEWER_MAXIMIZE").and_then(|p| p.into_string().ok()) {
-            let layout = self.layouts.active_mut();
+            let layout = self.viewer.layouts.active_mut();
             // Each panel in its group of tabs, as once drawn
             layout.tree.simplify(&egui_tiles::SimplificationOptions {
                 all_panes_must_have_tabs: true,
                 ..Default::default()
             });
-            let pane = crate::panels::Pane::from(pane);
+            let pane = dji_log_viewer::panels::Pane::from(pane);
             if let Some(group) = layout
                 .tree
                 .tiles
                 .find_pane(&pane)
                 .and_then(|tile| layout.tree.tiles.parent_of(tile))
             {
-                crate::panels::maximize(&mut layout.tree, group);
+                dji_log_viewer::panels::maximize(&mut layout.tree, group);
                 layout.maximized = Some(group);
             }
         }
-        if let Some(choice) =
-            var_os("VIEWER_THEME").and_then(|t| theme::Choice::from_name(t.to_str()?))
+        if let Some(choice) = var_os("VIEWER_THEME")
+            .and_then(|t| dji_log_viewer::theme::Choice::from_name(t.to_str()?))
         {
-            self.theme = choice;
+            self.viewer.theme = choice;
         }
         self.screenshot = var_os("VIEWER_SCREENSHOT").map(|path| Screenshot {
             path: path.into(),
@@ -303,22 +241,29 @@ impl ViewerApp {
     /// Runs a command: at once, or as a job whose result is applied when it ends
     pub fn dispatch(&mut self, call: Call) {
         let id = call.id.clone();
-        match self.session.dispatch(call) {
-            Dispatched::Done(result) => self.finished(&id, result),
-            Dispatched::Work(work) => self.jobs.spawn(async move {
+        if let Some(result) = self.viewer.execute(call) {
+            self.finished(&id, result);
+        }
+        self.run_started();
+    }
+
+    /// Runs as jobs the work the viewer's commands started
+    pub fn run_started(&mut self) {
+        for started in self.viewer.take_started() {
+            self.jobs.spawn(async move {
                 Done::Ran {
-                    id,
-                    done: work.await,
+                    id: started.id,
+                    done: started.work.await,
                 }
-            }),
+            });
         }
     }
 
     /// Names the window after the open flight, else after the app
     fn name_window(&mut self, ctx: &egui::Context) {
-        let title = match self.session.flight() {
+        let title = match self.viewer.session.flight() {
             Some(flight) => {
-                let name = shell::title(flight);
+                let name = dji_log_viewer::title(flight);
                 match flight.summary.start {
                     Some(start) => format!("{name} — {}", start.format("%Y-%m-%d %H:%M")),
                     None => name,
@@ -360,10 +305,10 @@ impl ViewerApp {
             Ok(Done::Picked(None)) => {}
             Ok(Done::Read(Err(error))) | Err(error) => {
                 self.activity = None;
-                self.toast(error, Tone::Error);
+                self.viewer.toast(error, Tone::Error);
             }
             Ok(Done::Ran { id, done }) => {
-                let result = self.session.apply(done);
+                let result = self.viewer.session.apply(done);
                 self.finished(&id, result);
             }
             Ok(Done::KeyLoaded(loaded)) => match loaded {
@@ -373,25 +318,27 @@ impl ViewerApp {
             },
             Ok(Done::KeySaved(saved)) => match saved {
                 Ok(key) => {
-                    self.toast(format!("The key is kept in {}.", key.stored), Tone::Neutral);
+                    self.viewer
+                        .toast(format!("The key is kept in {}.", key.stored), Tone::Neutral);
                     self.settings.open = false;
                     self.settings.note = None;
                     self.use_key(key);
                 }
-                Err(error) => self.toast(error, Tone::Error),
+                Err(error) => self.viewer.toast(error, Tone::Error),
             },
             Ok(Done::KeyRemoved(removed)) => match removed {
                 Ok(()) => {
                     self.backend.set_keychains(NoKeychains);
                     self.key = KeyState::Missing;
                 }
-                Err(error) => self.toast(error, Tone::Error),
+                Err(error) => self.viewer.toast(error, Tone::Error),
             },
             Ok(Done::Exported(Ok(Some(name)))) => {
-                self.toast(format!("Exported to {name}."), Tone::Neutral);
+                self.viewer
+                    .toast(format!("Exported to {name}."), Tone::Neutral);
             }
             Ok(Done::Exported(Ok(None))) => {}
-            Ok(Done::Exported(Err(error))) => self.toast(error, Tone::Error),
+            Ok(Done::Exported(Err(error))) => self.viewer.toast(error, Tone::Error),
         }
     }
 
@@ -458,35 +405,7 @@ impl ViewerApp {
         }
         if let Err(error) = result {
             self.activity = None;
-            self.toast(error.for_people(), Tone::Error);
-        }
-    }
-
-    pub fn toast(&mut self, message: String, tone: Tone) {
-        self.toasts.push(Toast {
-            message,
-            tone,
-            // Set on the next frame, which knows the time
-            until: f64::NAN,
-            undo: None,
-        });
-    }
-
-    /// A layout was removed: a toast offers to put it back
-    pub fn removed(&mut self, removed: Removed) {
-        self.toasts.push(Toast {
-            message: format!("The layout {} was deleted.", removed.name()),
-            tone: Tone::Neutral,
-            until: f64::NAN,
-            undo: Some(removed),
-        });
-    }
-
-    /// The Undo of a toast
-    pub fn undo(&mut self, index: usize) {
-        let toast = self.toasts.remove(index);
-        if let Some(removed) = toast.undo {
-            self.layouts.restore(removed);
+            self.viewer.toast(error.for_people(), Tone::Error);
         }
     }
 
@@ -500,7 +419,7 @@ impl ViewerApp {
             self.jobs.spawn(async move { Done::Read(read.await) });
         }
         if dropped.next().is_some() {
-            self.toast(
+            self.viewer.toast(
                 "One flight at a time: the first file is opened.".into(),
                 Tone::Neutral,
             );
@@ -513,68 +432,6 @@ impl ViewerApp {
         }
         if ctx.input_mut(|i| i.consume_shortcut(&SETTINGS)) {
             self.open_settings();
-        }
-        if self.session.flight().is_some() && ctx.input_mut(|i| i.consume_shortcut(&NEW_LAYOUT)) {
-            self.layouts.add(None);
-        }
-        // ⌘1 to ⌘9 open a layout
-        const DIGITS: [egui::Key; 9] = [
-            egui::Key::Num1,
-            egui::Key::Num2,
-            egui::Key::Num3,
-            egui::Key::Num4,
-            egui::Key::Num5,
-            egui::Key::Num6,
-            egui::Key::Num7,
-            egui::Key::Num8,
-            egui::Key::Num9,
-        ];
-        for (index, key) in DIGITS.into_iter().enumerate() {
-            let shortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, key);
-            if ctx.input_mut(|i| i.consume_shortcut(&shortcut)) {
-                self.layouts.open(index);
-            }
-        }
-        let typing = ctx.egui_wants_keyboard_input();
-        if !typing
-            && self.session.flight().is_some()
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space))
-        {
-            let id = if self.session.is_playing() {
-                "playback_pause"
-            } else {
-                "playback_play"
-            };
-            self.dispatch(Call::new(id, json!({})));
-        }
-        // The arrows step through the events, and with Shift through the flight modes
-        if typing || self.session.flight().is_none() {
-            return;
-        }
-        for (key, direction) in [
-            (egui::Key::ArrowLeft, "previous"),
-            (egui::Key::ArrowRight, "next"),
-        ] {
-            let params = json!({ "direction": direction });
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key)) {
-                self.dispatch(Call::new("playback_step_event", params));
-            } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, key)) {
-                self.dispatch(Call::new("playback_step_flight_mode", params));
-            }
-        }
-    }
-
-    fn expire_toasts(&mut self, ctx: &egui::Context) {
-        let now = ctx.input(|i| i.time);
-        for toast in &mut self.toasts {
-            if toast.until.is_nan() {
-                let seconds = if toast.tone == Tone::Error { 10.0 } else { 5.0 };
-                toast.until = now + seconds;
-            }
-        }
-        self.toasts.retain(|toast| toast.until > now);
-        if let Some(next) = self.toasts.iter().map(|t| t.until).reduce(f64::min) {
-            ctx.request_repaint_after_secs((next - now) as f32);
         }
     }
 
@@ -589,7 +446,7 @@ impl ViewerApp {
         // Waits until the jobs end and the map's tiles are drawn, then for the layout and the
         // animations to settle
         let now = ctx.input(|i| i.time);
-        if self.jobs.is_busy() || self.map.is_loading() {
+        if self.jobs.is_busy() || self.viewer.is_loading() {
             screenshot.settled_since = None;
             return;
         }
@@ -622,24 +479,13 @@ struct Screenshot {
 
 impl eframe::App for ViewerApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // The choice of the settings, then the palette of the theme egui resolved from it and
-        // from the system, for everything drawn in this frame
-        if ctx.options(|o| o.theme_preference) != self.theme.into() {
-            ctx.set_theme(self.theme);
-        }
-        theme::follow(ctx);
+        self.viewer.begin_frame(ctx);
         for ended in self.jobs.poll() {
             self.ended(ended);
         }
         self.dropped_files(ctx);
         self.shortcuts(ctx);
-        if self.session.is_playing() {
-            // A long frame (the window was hidden) doesn't jump the playhead
-            let dt = ctx.input(|i| i.stable_dt).min(0.1);
-            self.session.tick(f64::from(dt));
-            ctx.request_repaint();
-        }
-        self.expire_toasts(ctx);
+        self.viewer.logic(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.take_screenshot(ctx);
     }
@@ -656,36 +502,15 @@ impl eframe::App for ViewerApp {
         if self.screenshot.is_some() {
             return;
         }
-        eframe::set_value(storage, UNITS_KEY, &self.units);
-        eframe::set_value(storage, BASEMAP_KEY, &self.map.basemap);
-        eframe::set_value(storage, STICKS_KEY, &self.map.sticks);
-        eframe::set_value(storage, THEME_KEY, &self.theme);
-        eframe::set_value(storage, LAYOUTS_KEY, &self.layouts);
+        eframe::set_value(storage, UNITS_KEY, &self.viewer.units);
+        eframe::set_value(storage, BASEMAP_KEY, &self.viewer.map.basemap);
+        eframe::set_value(storage, STICKS_KEY, &self.viewer.map.sticks);
+        eframe::set_value(storage, THEME_KEY, &self.viewer.theme);
+        eframe::set_value(storage, LAYOUTS_KEY, &self.viewer.layouts);
     }
 
     /// Only what the app saves itself: egui's memory holds the zoom of charts of past flights
     fn persist_egui_memory(&self) -> bool {
         false
-    }
-}
-
-#[cfg(test)]
-mod shortcut_tests {
-    use super::*;
-
-    #[test]
-    fn tooltips_name_shortcuts_in_the_way_of_the_system() {
-        let ctx = egui::Context::default();
-        ctx.set_os(egui::os::OperatingSystem::Mac);
-        assert_eq!(shortcut_tip(&ctx, "Settings", &SETTINGS), "Settings (⌘,)");
-        ctx.set_os(egui::os::OperatingSystem::Windows);
-        assert_eq!(
-            shortcut_tip(&ctx, "Settings", &SETTINGS),
-            "Settings (Ctrl+,)"
-        );
-        assert_eq!(
-            shortcut_tip(&ctx, "Add a layout", &NEW_LAYOUT),
-            "Add a layout (Ctrl+T)"
-        );
     }
 }

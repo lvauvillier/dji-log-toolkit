@@ -15,8 +15,8 @@ use serde_json::json;
 
 use super::pyramid::Pyramid;
 use super::states::{self, Lane};
-use crate::shell::clock;
 use crate::theme::{self, Hue};
+use crate::timeline::clock;
 use crate::ui::icons::Icon;
 use crate::ui::widgets;
 use crate::units::Units;

@@ -8,6 +8,7 @@ on:
   pull_request:
     paths:
       - apps/viewer/**
+      - crates/dji-log-viewer/**
       - crates/flight-*/**
       - crates/dji-log-parser/**
       - .cargo/**
@@ -41,8 +42,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: viewer-clippy
-      - run: cargo clippy -p dji-log-viewer --all-targets -- -D warnings
-      - run: cargo clippy -p dji-log-viewer --all-targets --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo clippy -p dji-log-viewer -p dji-log-viewer-app --all-targets -- -D warnings
+      - run: cargo clippy -p dji-log-viewer -p dji-log-viewer-app --all-targets --target wasm32-unknown-unknown -- -D warnings
 
   test:
     name: Test (${{ matrix.os }})
@@ -60,7 +61,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: viewer-test
-      - run: cargo test -p dji-log-viewer
+      - run: cargo test -p dji-log-viewer -p dji-log-viewer-app
 
   # The build served on the web, as it will be deployed
   web:

@@ -1,0 +1,19 @@
+[package]
+name = "dji-log-viewer"
+version = "0.1.0"
+description = "The flight log viewer as a widget that an app embeds: panels, layouts, timeline and theme, on egui"
+authors.workspace = true
+repository.workspace = true
+license.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+egui.workspace = true
+egui_tiles.workspace = true
+egui_plot.workspace = true
+flight-commands.workspace = true
+flight-model.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+walkers = { workspace = true, features = ["mvt"] }

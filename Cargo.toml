@@ -8,6 +8,7 @@ members = [
     "crates/flight-store",
     "crates/flight-commands",
     "crates/flight-export",
+    "crates/dji-log-viewer",
     "apps/cli",
     "apps/viewer",
     "xtask",
@@ -46,6 +47,7 @@ flight-import = { path = "crates/flight-import" }
 flight-store = { path = "crates/flight-store" }
 flight-commands = { path = "crates/flight-commands" }
 flight-export = { path = "crates/flight-export" }
+dji-log-viewer = { path = "crates/dji-log-viewer" }
 aes = "0.9.4"
 async-channel = "2.5"
 base64 = "0.23"

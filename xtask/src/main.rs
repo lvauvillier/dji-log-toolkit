@@ -22,7 +22,8 @@ const LAYERS: &[(&str, Layer)] = &[
     ("flight-commands", Layer::Core(3)),
     ("dji-log-parser-js", Layer::App),
     ("dji-log-cli", Layer::App),
-    ("dji-log-viewer", Layer::App),
+    ("dji-log-viewer", Layer::Widget),
+    ("dji-log-viewer-app", Layer::App),
     ("xtask", Layer::Tool),
 ];
 
@@ -36,6 +37,7 @@ const WASM: &[&str] = &[
     "flight-store",
     "flight-commands",
     "dji-log-viewer",
+    "dji-log-viewer-app",
 ];
 
 /// Crates that only the apps may use, matched by prefix
@@ -43,10 +45,17 @@ const UI: &[&str] = &[
     "egui", "eframe", "winit", "walkers", "epaint", "emath", "ecolor",
 ];
 
+/// Crates that only the apps may use, and no widget: a widget is drawn in its host's window,
+/// reads no file and keeps no key
+const HOST: &[&str] = &["eframe", "winit", "rfd", "keyring"];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Layer {
     /// Libraries with no UI: may depend on lower layers only
     Core(u8),
+    /// UI libraries that apps embed: may depend on any core library and on UI crates, but on
+    /// nothing that belongs to a host (a window, file dialogs, the key storage)
+    Widget,
     /// Binaries and bindings: may depend on any library and on UI crates
     App,
     /// Development tools, outside the layers
@@ -164,6 +173,10 @@ fn is_ui(package: &str) -> bool {
     UI.iter().any(|prefix| package.starts_with(prefix))
 }
 
+fn is_host(package: &str) -> bool {
+    HOST.iter().any(|prefix| package.starts_with(prefix))
+}
+
 /// The violations of the layers in a graph
 fn violations(graph: &Graph) -> Vec<String> {
     let mut errors = Vec::new();
@@ -174,6 +187,14 @@ fn violations(graph: &Graph) -> Vec<String> {
             ));
             continue;
         };
+        if layer == Layer::Widget {
+            for dep in graph.dependencies.get(member).into_iter().flatten() {
+                if matches!(layer_of(dep), Some(Layer::App | Layer::Tool)) {
+                    errors.push(format!("{member} (a widget) depends on {dep}"));
+                }
+            }
+            continue;
+        }
         let Layer::Core(level) = layer else {
             continue;
         };
@@ -187,6 +208,7 @@ fn violations(graph: &Graph) -> Vec<String> {
                     "{member} (layer {level}) depends on {dep} ({})",
                     match other {
                         Layer::Core(l) => format!("layer {l}"),
+                        Layer::Widget => "a widget".into(),
                         Layer::App => "an app".into(),
                         Layer::Tool => "a tool".into(),
                     }
@@ -205,9 +227,42 @@ fn violations(graph: &Graph) -> Vec<String> {
     errors
 }
 
+/// The crates a widget depends on that belong to a host. Asked to `cargo tree` for the widget
+/// alone: the graph of `cargo metadata` has the features of the whole workspace, where the app
+/// gives egui its window.
+fn host_dependencies(widget: &str) -> Result<Vec<String>, String> {
+    let output = Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+        .args(["tree", "-p", widget, "--edges", "normal", "--target", "all"])
+        .args(["--prefix", "none", "--format", "{p}"])
+        .output()
+        .map_err(|error| format!("cargo tree: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "cargo tree: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let names: BTreeSet<String> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .filter(|name| is_host(name))
+        .map(str::to_owned)
+        .collect();
+    Ok(names.into_iter().collect())
+}
+
 fn layers() -> Result<(), String> {
     let graph = Graph::load()?;
-    let errors = violations(&graph);
+    let mut errors = violations(&graph);
+    for (widget, layer) in LAYERS {
+        if *layer == Layer::Widget {
+            for dep in host_dependencies(widget)? {
+                errors.push(format!(
+                    "{widget} (a widget) depends on {dep}, which belongs to a host"
+                ));
+            }
+        }
+    }
     if errors.is_empty() {
         println!("layers: {} crates checked", graph.members.len());
         Ok(())

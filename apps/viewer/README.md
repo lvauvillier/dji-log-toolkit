@@ -2,12 +2,14 @@
 
 The viewer of DJI flight logs, on the desktop and in the browser from the same code (egui).
 
+This is the standalone app: the window, the app's menu, the files and the DJI key. The viewer itself (the panels, the layouts, the timeline and the theme) is the library `crates/dji-log-viewer`, which this app hosts.
+
 ## Run
 
 On the desktop:
 
 ```sh
-cargo run -p dji-log-viewer --release
+cargo run -p dji-log-viewer-app --release
 ```
 
 The DJI API key set in the settings goes to the system keychain. A debug build (`cargo run` without `--release`) keeps it instead in `dji-api-key.debug`, readable by the user only, in the app's settings folder (`~/Library/Application Support/dji-log-viewer` on macOS): each build is a new binary, which the macOS keychain would ask to allow on every run.
@@ -36,7 +38,7 @@ On the desktop, three variables open a log and save a screenshot, then quit:
 
 ```sh
 VIEWER_OPEN=crates/dji-log-parser/tests/fixtures/v11_mavic2.txt VIEWER_AT=10 \
-VIEWER_SCREENSHOT=viewer.png cargo run -p dji-log-viewer
+VIEWER_SCREENSHOT=viewer.png cargo run -p dji-log-viewer-app
 ```
 
 The screenshot is taken once the log is open, the map drawn and the layout settled. It never reads the system keychain, which would ask to allow each new build: an encrypted log needs `DJI_API_KEY`.

@@ -35,7 +35,6 @@ impl Choice {
     }
 
     /// From the name given at launch, for screenshots: light, dark or system
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn from_name(name: &str) -> Option<Choice> {
         match name {
             "light" => Some(Choice::Light),

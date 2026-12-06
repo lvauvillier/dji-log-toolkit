@@ -1886,9 +1886,23 @@ dependencies = [
 name = "dji-log-viewer"
 version = "0.1.0"
 dependencies = [
- "eframe",
  "egui",
  "egui_plot",
+ "egui_tiles",
+ "flight-commands",
+ "flight-model",
+ "serde",
+ "serde_json",
+ "walkers",
+]
+
+[[package]]
+name = "dji-log-viewer-app"
+version = "0.1.0"
+dependencies = [
+ "dji-log-viewer",
+ "eframe",
+ "egui",
  "egui_tiles",
  "flight-commands",
  "flight-model",
@@ -1903,7 +1917,6 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
- "walkers",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

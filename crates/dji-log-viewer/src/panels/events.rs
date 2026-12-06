@@ -57,7 +57,7 @@ fn row(ui: &mut Ui, event: &Event, since_start: f64, current: bool) -> bool {
     painter.text(
         egui::pos2(rect.left() + 16.0, y),
         Align2::LEFT_CENTER,
-        crate::shell::clock(since_start),
+        crate::timeline::clock(since_start),
         theme::mono(12.0),
         theme::ink_3(),
     );

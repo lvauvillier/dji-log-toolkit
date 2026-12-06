@@ -81,10 +81,6 @@ impl Basemap {
     }
 
     /// From the name given at launch, for screenshots: map, terrain or satellite
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "no launch options on the web")
-    )]
     pub fn from_name(name: &str) -> Option<Basemap> {
         match name {
             "map" => Some(Basemap::Map),
@@ -162,10 +158,6 @@ impl MapView {
     }
 
     /// Whether tiles are being fetched or drawn
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "screenshots are native only")
-    )]
     pub fn is_loading(&self) -> bool {
         match self.basemap {
             Basemap::Map | Basemap::Terrain => self.tiles.stats().in_progress > 0,

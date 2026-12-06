@@ -1,5 +1,5 @@
 [package]
-name = "dji-log-viewer"
+name = "dji-log-viewer-app"
 version = "0.1.0"
 description = "DJI Log Viewer: advanced flight log analysis and forensics, on the desktop and in the browser"
 authors.workspace = true
@@ -16,14 +16,13 @@ path = "src/main.rs"
 eframe = { workspace = true, features = ["persistence"] }
 egui.workspace = true
 egui_tiles.workspace = true
-egui_plot.workspace = true
+dji-log-viewer.workspace = true
 flight-commands.workspace = true
 flight-model.workspace = true
 flight-store.workspace = true
 rfd.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-walkers = { workspace = true, features = ["mvt"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 keyring.workspace = true

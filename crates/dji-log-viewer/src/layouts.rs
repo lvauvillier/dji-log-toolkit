@@ -509,7 +509,7 @@ pub fn bar(ui: &mut Ui, layouts: &mut Layouts, max_width: f32) -> Bar {
     let add = widgets::compact_icon_button(
         ui,
         Icon::Add,
-        &crate::app::shortcut_tip(ui.ctx(), "Add a layout", &crate::app::NEW_LAYOUT),
+        &crate::shortcuts::shortcut_tip(ui.ctx(), "Add a layout", &crate::shortcuts::NEW_LAYOUT),
     );
     egui::Popup::menu(&add)
         .gap(2.0)

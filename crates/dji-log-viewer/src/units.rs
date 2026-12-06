@@ -62,10 +62,6 @@ impl Units {
     }
 
     /// From the name given at launch, for screenshots: metric, kmh or imperial
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "no launch options on the web")
-    )]
     pub fn from_name(name: &str) -> Option<Units> {
         match name {
             "metric" => Some(Units::Metric),

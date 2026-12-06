@@ -48,7 +48,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: native
-      - run: cargo clippy --workspace --exclude dji-log-viewer --all-targets -- -D warnings
+      - run: cargo clippy --workspace --exclude dji-log-viewer --exclude dji-log-viewer-app --all-targets -- -D warnings
 
   # The crates that must run in the browser; wasm-only code paths (keychain fetch, JS bindings)
   # are only checked here
@@ -64,7 +64,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: wasm
-      - run: cargo xtask wasm --exclude dji-log-viewer
+      - run: cargo xtask wasm --exclude dji-log-viewer --exclude dji-log-viewer-app
 
   # Each crate depends only on lower layers, and nothing below the apps depends on egui
   layers:
@@ -86,7 +86,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --exclude dji-log-viewer
+      - run: cargo test --workspace --exclude dji-log-viewer --exclude dji-log-viewer-app
 
   js:
     name: JS package

@@ -4,8 +4,8 @@
 use egui::{Align2, Sense, Stroke, Ui, Vec2};
 use flight_model::{BatteryId, FlightLog, Quantity};
 
-use crate::shell::clock;
 use crate::theme;
+use crate::timeline::clock;
 use crate::ui::widgets;
 use crate::units::Units;
 
