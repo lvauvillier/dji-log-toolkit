@@ -63,8 +63,6 @@ pub fn ui(app: &mut ViewerApp, ui: &mut Ui) {
     crate::about::ui(&mut app.about, &app.renderer, ui.ctx());
     drop_target(ui);
     app.viewer.toasts(ui);
-    // What the viewer's own controls started
-    app.run_started();
 }
 
 /// Where the top bar's controls are centered, from the window's top: the system's window buttons

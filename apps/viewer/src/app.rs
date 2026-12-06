@@ -1,16 +1,16 @@
-//! The app around the viewer: the DJI key, the files, the jobs and what happens
+//! The app around the viewer: the DJI key, the files, its jobs and what happens
 //! between frames. Drawing is in `shell.rs`.
 
 use std::sync::Arc;
 
+use dji_log_viewer::jobs::{Ended, Jobs};
 use dji_log_viewer::ui::widgets::Tone;
-use dji_log_viewer::{Viewer, ViewerOptions};
+use dji_log_viewer::{Event, Viewer, ViewerOptions};
 use flight_export::Format as Export;
 use flight_import::{DjiApi, NoKeychains};
-use flight_session::{Apply, Call, CommandError, ErrorCode, Session, Source};
+use flight_session::{Call, CommandError, ErrorCode, Session, Source};
 use serde_json::json;
 
-use crate::jobs::{Ended, Jobs};
 use crate::key::{self, Key};
 use crate::settings::{Action, KeyState, Settings};
 use crate::{files, shell};
@@ -25,11 +25,6 @@ pub enum Done {
     Picked(Option<Source>),
     /// A dropped file, or one given at launch, was read
     Read(Result<Source, String>),
-    /// The work of a command ended: to apply to the session
-    Ran {
-        id: String,
-        done: Result<Apply, CommandError>,
-    },
     KeyLoaded(Result<Option<Key>, String>),
     KeySaved(Result<Key, String>),
     KeyRemoved(Result<(), String>),
@@ -230,24 +225,11 @@ impl ViewerApp {
         });
     }
 
-    /// Runs a command: at once, or as a job whose result is applied when it ends
+    /// Runs a command: its result at once, or once its work ends (`Event::Finished`)
     pub fn dispatch(&mut self, call: Call) {
         let id = call.id.clone();
         if let Some(result) = self.viewer.execute(call) {
             self.finished(&id, result);
-        }
-        self.run_started();
-    }
-
-    /// Runs as jobs the work the viewer's commands started
-    pub fn run_started(&mut self) {
-        for started in self.viewer.take_started() {
-            self.jobs.spawn(async move {
-                Done::Ran {
-                    id: started.id,
-                    done: started.work.await,
-                }
-            });
         }
     }
 
@@ -282,7 +264,7 @@ impl ViewerApp {
     }
 
     pub fn is_busy(&self) -> bool {
-        self.jobs.is_busy()
+        self.jobs.is_busy() || self.viewer.is_busy()
     }
 
     fn open(&mut self, source: Source) {
@@ -298,10 +280,6 @@ impl ViewerApp {
             Ok(Done::Read(Err(error))) | Err(error) => {
                 self.activity = None;
                 self.viewer.toast(error, Tone::Error);
-            }
-            Ok(Done::Ran { id, done }) => {
-                let result = self.viewer.session.apply(done);
-                self.finished(&id, result);
             }
             Ok(Done::KeyLoaded(loaded)) => match loaded {
                 Ok(Some(key)) => self.use_key(key),
@@ -415,7 +393,7 @@ impl ViewerApp {
         // Waits until the jobs end and the map's tiles are drawn, then for the layout and the
         // animations to settle
         let now = ctx.input(|i| i.time);
-        if self.jobs.is_busy() || self.viewer.is_loading() {
+        if self.jobs.is_busy() || self.viewer.is_busy() {
             screenshot.settled_since = None;
             return;
         }
@@ -455,6 +433,14 @@ impl eframe::App for ViewerApp {
         self.dropped_files(ctx);
         self.shortcuts(ctx);
         self.viewer.logic(ctx);
+        for event in self.viewer.events() {
+            // More kinds of events come with the host API: the app reads those it needs
+            #[expect(clippy::single_match, reason = "the events will have more kinds")]
+            match event {
+                Event::Finished { id, result } => self.finished(&id, result),
+                _ => {}
+            }
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.take_screenshot(ctx);
     }

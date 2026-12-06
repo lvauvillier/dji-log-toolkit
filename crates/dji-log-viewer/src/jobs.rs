@@ -1,5 +1,6 @@
 //! Work off the UI thread: on a thread natively, on the page's event loop on the web, where there
-//! are no threads. The rest of the viewer never starts a thread itself.
+//! are no threads. The rest of the viewer never starts a thread itself, and its host may use the
+//! same jobs for its own work (reading files, the key).
 //!
 //! Each job ends with one result, polled by the UI once per frame; a job that panics ends with an
 //! error instead (natively: on the web a panic stops the app).
@@ -35,10 +36,32 @@ impl<T: MaybeSend + 'static> Jobs<T> {
         self.running > 0
     }
 
-    /// Runs `future` off the UI thread; its output comes back through [`Jobs::poll`]
+    /// Runs `future` off the UI thread; its output comes back through [`Jobs::poll`], or an
+    /// error if it panics
     pub fn spawn<F>(&mut self, future: F)
     where
         F: Future<Output = T> + MaybeSend + 'static,
+    {
+        self.start(future, Err);
+    }
+
+    /// Like [`Jobs::spawn`], but a panic ends the job with what `failed` makes of its message
+    pub fn spawn_or<F, E>(&mut self, future: F, failed: E)
+    where
+        F: Future<Output = T> + MaybeSend + 'static,
+        E: FnOnce(String) -> T + MaybeSend + 'static,
+    {
+        self.start(future, move |message| Ok(failed(message)));
+    }
+
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(unused_variables, reason = "a panic stops the app on the web")
+    )]
+    fn start<F, E>(&mut self, future: F, failed: E)
+    where
+        F: Future<Output = T> + MaybeSend + 'static,
+        E: FnOnce(String) -> Ended<T> + MaybeSend + 'static,
     {
         self.running += 1;
         let sender = self.sender.clone();
@@ -54,6 +77,7 @@ impl<T: MaybeSend + 'static> Jobs<T> {
             use std::panic::{catch_unwind, AssertUnwindSafe};
 
             let end_on_error = end.clone();
+            let failed = Box::new(failed);
             #[expect(
                 clippy::disallowed_methods,
                 reason = "the one place that starts threads"
@@ -61,8 +85,11 @@ impl<T: MaybeSend + 'static> Jobs<T> {
             let started = std::thread::Builder::new()
                 .name("viewer-job".into())
                 .spawn(move || {
-                    let ended = catch_unwind(AssertUnwindSafe(|| pollster::block_on(future)))
-                        .map_err(|panic| panic_message(panic.as_ref()));
+                    let ended = match catch_unwind(AssertUnwindSafe(|| pollster::block_on(future)))
+                    {
+                        Ok(output) => Ok(output),
+                        Err(panic) => failed(panic_message(panic.as_ref())),
+                    };
                     end(ended);
                 });
             if let Err(error) = started {
@@ -114,6 +141,16 @@ mod tests {
         jobs.spawn(async { 40 + 2 });
         assert_eq!(wait(&mut jobs), vec![Ok(42)]);
         assert!(!jobs.is_busy());
+    }
+
+    #[test]
+    fn a_panic_ends_the_job_with_its_failure_value() {
+        let mut jobs: Jobs<String> = Jobs::new(&egui::Context::default());
+        jobs.spawn_or(async { panic!("boom") }, |message| {
+            format!("failed: {message}")
+        });
+        let ended = wait(&mut jobs);
+        assert!(ended[0].as_ref().unwrap().contains("boom"));
     }
 
     #[test]

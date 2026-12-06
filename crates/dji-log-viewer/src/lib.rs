@@ -1,8 +1,10 @@
 //! The flight log viewer as a widget that an app embeds: the panels, the layouts, the timeline
 //! and the theme, drawn with egui. It opens no window and no file, keeps no key and saves nothing:
-//! its host gives it a session and options, draws its parts where it wants them, and runs the
-//! work its commands start.
+//! its host gives it a session and options, draws its parts where it wants them, commands it, and
+//! reads what happened in it with [`Viewer::events`]. The work of its commands (opening a log, an
+//! export) runs off the UI thread by itself.
 
+pub mod jobs;
 pub mod layouts;
 pub mod panels;
 mod shortcuts;
@@ -15,7 +17,7 @@ mod viewer;
 
 pub use shortcuts::{shortcut_keys, shortcut_tip, NEW_LAYOUT};
 pub use timeline::clock;
-pub use viewer::{flight_title, title, Started, Viewer, ViewerOptions};
+pub use viewer::{flight_title, title, Event, Viewer, ViewerOptions};
 /// Gives the map its renderer: once, before the first viewer, with the render state of egui's
 /// wgpu backend
 pub use walkers::install_renderer as install_map_renderer;

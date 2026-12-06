@@ -1891,9 +1891,11 @@ dependencies = [
  "egui_tiles",
  "flight-model",
  "flight-session",
+ "pollster 0.4.0",
  "serde",
  "serde_json",
  "walkers",
+ "wasm-bindgen-futures",
 ]
 
 [[package]]

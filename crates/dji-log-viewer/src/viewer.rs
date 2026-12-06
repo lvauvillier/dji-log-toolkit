@@ -1,12 +1,13 @@
 //! The viewer: the session it shows, its layouts and its panels, and what happens to them
 //! between frames. Its host draws its parts (the layouts' tabs, the panels, the timeline, the
-//! toasts) where it wants them, and runs the work its commands start.
+//! toasts) where it wants them, commands it, and reads its events.
 
 use egui::{Rect, Stroke, Ui};
 use flight_model::FlightLog;
-use flight_session::{Call, CommandError, Dispatched, Session, Work};
+use flight_session::{Apply, Call, CommandError, Dispatched, ErrorCode, Session};
 use serde_json::{json, Value};
 
+use crate::jobs::Jobs;
 use crate::layouts::{self, Layouts, Removed};
 use crate::panels::charts::ChartsView;
 use crate::panels::map::{Basemap, MapView};
@@ -30,13 +31,19 @@ pub struct ViewerOptions {
     pub sticks: Option<bool>,
 }
 
-/// The work of a command, started by the viewer and run by its host off the UI thread: its
-/// result goes back to the session with `Session::apply`
-pub struct Started {
-    /// The id of the command
-    pub id: String,
-    pub work: Work,
+/// What happened in the viewer, for its host: drained once per frame with [`Viewer::events`]
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Event {
+    /// A command whose work ran off the UI thread (opening a log, an export) ended
+    Finished {
+        id: String,
+        result: Result<Value, CommandError>,
+    },
 }
+
+/// The end of a command's work, with the command's id
+type Ran = (String, Result<Apply, CommandError>);
 
 pub struct Viewer {
     pub session: Session,
@@ -51,8 +58,10 @@ pub struct Viewer {
     layout_tab: Option<Rect>,
     panel_tabs: Vec<Rect>,
     toasts: Vec<Toast>,
-    /// Work to run, until the host takes it
-    started: Vec<Started>,
+    /// The work of the commands, off the UI thread
+    jobs: Jobs<Ran>,
+    /// What happened, until the host reads it
+    events: Vec<Event>,
 }
 
 impl Viewer {
@@ -77,7 +86,8 @@ impl Viewer {
             layout_tab: None,
             panel_tabs: Vec::new(),
             toasts: Vec::new(),
-            started: Vec::new(),
+            jobs: Jobs::new(ctx),
+            events: Vec::new(),
         }
     }
 
@@ -90,8 +100,15 @@ impl Viewer {
         theme::follow(ctx);
     }
 
-    /// Between frames, before drawing: the shortcuts, the playback, the toasts
+    /// Between frames, before drawing: the work that ended, the shortcuts, the playback, the
+    /// toasts
     pub fn logic(&mut self, ctx: &egui::Context) {
+        for ended in self.jobs.poll() {
+            // A job that panics ends with an error of its command: `spawn_or` below
+            let Ok((id, done)) = ended else { continue };
+            let result = self.session.apply(done);
+            self.events.push(Event::Finished { id, result });
+        }
         self.shortcuts(ctx);
         if self.session.is_playing() {
             // A long frame (the window was hidden) doesn't jump the playhead
@@ -102,22 +119,29 @@ impl Viewer {
         toasts::expire(&mut self.toasts, ctx);
     }
 
-    /// Runs a command for the host: its result when it ran at once, `None` when it started work,
-    /// to take with [`Viewer::take_started`]
+    /// Runs a command for the host: its result when it ran at once, `None` when its work runs
+    /// off the UI thread, whose result comes as [`Event::Finished`]
     pub fn execute(&mut self, call: Call) -> Option<Result<Value, CommandError>> {
         let id = call.id.clone();
         match self.session.dispatch(call) {
             Dispatched::Done(result) => Some(result),
             Dispatched::Work(work) => {
-                self.started.push(Started { id, work });
+                let failed_id = id.clone();
+                self.jobs
+                    .spawn_or(async move { (id, work.await) }, move |message| {
+                        (
+                            failed_id,
+                            Err(CommandError::new(ErrorCode::Internal, message)),
+                        )
+                    });
                 None
             }
         }
     }
 
-    /// The work the commands started since the last time: the host runs it
-    pub fn take_started(&mut self) -> Vec<Started> {
-        std::mem::take(&mut self.started)
+    /// What happened since the last time: the host reads it once per frame
+    pub fn events(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.events)
     }
 
     /// Runs a command the viewer's own controls asked for: an error is a toast
@@ -143,9 +167,9 @@ impl Viewer {
         self.toast("The default layouts are back.".into(), Tone::Neutral);
     }
 
-    /// Whether the map still loads what it shows
-    pub fn is_loading(&self) -> bool {
-        self.map.is_loading()
+    /// Whether work of a command runs, or the map still loads what it shows
+    pub fn is_busy(&self) -> bool {
+        self.jobs.is_busy() || self.map.is_loading()
     }
 
     /// A layout was removed: a toast offers to put it back
