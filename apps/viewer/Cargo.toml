@@ -17,9 +17,10 @@ eframe = { workspace = true, features = ["persistence"] }
 egui.workspace = true
 egui_tiles.workspace = true
 dji-log-viewer.workspace = true
-flight-commands.workspace = true
+flight-export.workspace = true
+flight-import = { workspace = true, features = ["dji-api"] }
+flight-session.workspace = true
 flight-model.workspace = true
-flight-store.workspace = true
 rfd.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -2,12 +2,37 @@
 //!
 //! Importers do no network and hold no secret: what a file needs from outside, such as the
 //! keychains of a DJI log of version 13 or later, is asked with [`Importer::needs`] and given back
-//! in the [`ImportContext`].
+//! in the [`ImportContext`]. [`open`] does the whole of it for one file, with a
+//! [`KeychainProvider`] for what the file needs.
 
 use flight_model::FlightLog;
 
 #[cfg(feature = "dji")]
 pub mod dji;
+#[cfg(feature = "dji")]
+pub mod keychains;
+
+#[cfg(feature = "dji-api")]
+pub use keychains::DjiApi;
+#[cfg(feature = "dji")]
+pub use keychains::{BoxFuture, KeychainError, KeychainProvider, NoKeychains, Shared};
+
+/// A file to import
+#[derive(Clone)]
+pub struct Source {
+    /// File name: it helps to recognize the format
+    pub name: String,
+    pub bytes: Vec<u8>,
+}
+
+impl std::fmt::Debug for Source {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Source")
+            .field("name", &self.name)
+            .field("bytes", &self.bytes.len())
+            .finish()
+    }
+}
 
 /// Name and version of the importers: a flight is imported again when it changes
 pub const IMPORTER: &str = concat!("flight-import ", env!("CARGO_PKG_VERSION"));
@@ -76,4 +101,47 @@ pub fn importer_for(name: &str, head: &[u8]) -> Option<&'static dyn Importer> {
         .filter(|(confidence, _)| *confidence > Confidence::No)
         .max_by_key(|(confidence, _)| *confidence)
         .map(|(_, importer)| importer)
+}
+
+/// What opening a file gave
+#[cfg(feature = "dji")]
+#[derive(Debug)]
+pub enum Opened {
+    Flight {
+        log: Box<FlightLog>,
+        /// The keychains it was read with, to keep for the next time
+        keychains: Option<dji::Keychains>,
+    },
+    /// The file needs keychains, and the provider gave none
+    Waiting(KeychainError),
+}
+
+/// Opens a file: finds its importer, gets what it needs from the provider (unless `known`
+/// keychains are given), and imports it
+#[cfg(feature = "dji")]
+pub async fn open(
+    source: &Source,
+    known: Option<dji::Keychains>,
+    provider: &dyn KeychainProvider,
+) -> Result<Opened, ImportError> {
+    let head = &source.bytes[..source.bytes.len().min(4096)];
+    let importer = importer_for(&source.name, head).ok_or(ImportError::UnknownFormat)?;
+    let keychains = match known {
+        Some(keychains) => Some(keychains),
+        None => match importer.needs(&source.bytes)? {
+            Needs::Keychains(requests) => match provider.fetch(&requests).await {
+                Ok(keychains) => Some(keychains),
+                Err(error) => return Ok(Opened::Waiting(error)),
+            },
+            _ => None,
+        },
+    };
+    let ctx = ImportContext {
+        keychains: keychains.clone(),
+    };
+    let log = importer.import(&source.bytes, &ctx)?;
+    Ok(Opened::Flight {
+        log: Box::new(log),
+        keychains,
+    })
 }

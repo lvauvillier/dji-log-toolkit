@@ -3,8 +3,8 @@
 
 use egui::{Stroke, Ui, WidgetText};
 use egui_tiles::{Behavior, SimplificationOptions, TabState, TileId, Tiles, UiResponse};
-use flight_commands::{Call, Session};
 use flight_model::FlightLog;
+use flight_session::{Call, Session};
 
 use crate::theme;
 use crate::ui::icons::Icon;

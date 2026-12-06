@@ -3,7 +3,6 @@
 //! its host gives it a session and options, draws its parts where it wants them, and runs the
 //! work its commands start.
 
-pub mod export;
 pub mod layouts;
 pub mod panels;
 mod shortcuts;

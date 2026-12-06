@@ -7,10 +7,10 @@ use std::sync::Arc;
 
 use egui::{Id, Stroke, Ui};
 use egui_plot::{AxisHints, GridMark, Line, Plot, PlotPoints, Points};
-use flight_commands::{Call, Session};
 use flight_model::{
     Angle, BatteryChannel, BatteryId, Channel, Direction, FlightLog, Link, RtkChannel, Stick,
 };
+use flight_session::{Call, Session};
 use serde_json::json;
 
 use super::pyramid::Pyramid;

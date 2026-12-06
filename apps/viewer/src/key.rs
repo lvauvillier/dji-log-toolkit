@@ -5,7 +5,7 @@
 //! A debug build keeps it in a file only the user can read instead: each build is a new binary,
 //! which macOS's keychain would ask the user to allow again on every run.
 //!
-//! The key goes from here to the backend's keychain provider, nowhere else: never in a command,
+//! The key goes from here to the session's keychain provider, nowhere else: never in a command,
 //! a log or a message.
 
 use std::fmt;

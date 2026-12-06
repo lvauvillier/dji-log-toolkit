@@ -1,11 +1,11 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use flight_import::{KeychainProvider, NoKeychains};
 use flight_model::FlightLog;
-use flight_store::{Backend, FlightId};
 use serde_json::Value;
 
-use crate::registry::command;
+use crate::registry::{command, run_of};
 use crate::{
     Call, CommandError, CommandSpec, Dispatched, ErrorCode, Requires, Run, Unavailable, Work,
 };
@@ -13,11 +13,13 @@ use crate::{
 /// Slowest and fastest playback
 pub const SPEEDS: Range<f64> = 0.1..10.0;
 
-/// What the viewer, the CLI or the MCP server works on: the backend, the open flight and the
-/// playback. View state (panel sizes, the layout) belongs to the viewer.
+/// What the viewer, the CLI or the MCP server works on: the open flight and its playback. It has
+/// no backend: a flight is given to it, or imported from a file brought with `flight_open`. View
+/// state (panel sizes, the layout) belongs to the viewer.
 pub struct Session {
-    backend: Arc<dyn Backend>,
-    flight: Option<(FlightId, Arc<FlightLog>)>,
+    /// Where the keychains of an encrypted log come from
+    keychains: Arc<dyn KeychainProvider>,
+    flight: Option<Arc<FlightLog>>,
     /// Seconds since the first frame
     playhead: f64,
     playing: bool,
@@ -26,9 +28,10 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(backend: Arc<dyn Backend>) -> Self {
+    /// A session with no flight, and no way to get keychains: see [`Session::set_keychains`]
+    pub fn new() -> Self {
         Session {
-            backend,
+            keychains: Arc::new(NoKeychains),
             flight: None,
             playhead: 0.0,
             playing: false,
@@ -37,16 +40,18 @@ impl Session {
         }
     }
 
-    pub fn backend(&self) -> &Arc<dyn Backend> {
-        &self.backend
+    /// Where `flight_open` gets the keychains of an encrypted log: the host's, or the DJI API
+    /// with a key
+    pub fn set_keychains(&mut self, keychains: Arc<dyn KeychainProvider>) {
+        self.keychains = keychains;
+    }
+
+    pub(crate) fn keychains(&self) -> Arc<dyn KeychainProvider> {
+        Arc::clone(&self.keychains)
     }
 
     pub fn flight(&self) -> Option<&Arc<FlightLog>> {
-        self.flight.as_ref().map(|(_, log)| log)
-    }
-
-    pub fn flight_id(&self) -> Option<FlightId> {
-        self.flight.as_ref().map(|(id, _)| *id)
+        self.flight.as_ref()
     }
 
     pub fn playhead(&self) -> f64 {
@@ -92,12 +97,16 @@ impl Session {
             )
             .with_fix(unavailable.fix)));
         }
-        match spec.run {
-            Run::Now(run) => Dispatched::Done(run(self, &call)),
-            Run::Later(start) => match start(self, call) {
+        match run_of(spec.id) {
+            Some(Run::Now(run)) => Dispatched::Done(run(self, &call)),
+            Some(Run::Later(start)) => match start(self, call) {
                 Ok(work) => Dispatched::Work(work),
                 Err(error) => Dispatched::Done(Err(error)),
             },
+            None => Dispatched::Done(Err(CommandError::new(
+                ErrorCode::UnknownCommand,
+                format!("no command `{}`", spec.id),
+            ))),
         }
     }
 
@@ -145,21 +154,22 @@ impl Session {
             .unwrap_or(0.0)
     }
 
-    // Changes made by the commands only
-
-    pub(crate) fn set_flight(&mut self, id: FlightId, log: Arc<FlightLog>) {
+    /// Opens a flight already imported, which the host gives
+    pub fn set_flight(&mut self, log: Arc<FlightLog>) {
         self.playhead = log.timeline.t.first().copied().unwrap_or(0.0);
-        self.flight = Some((id, log));
+        self.flight = Some(log);
         self.playing = false;
         self.selection = None;
     }
 
-    pub(crate) fn close_flight(&mut self) {
+    pub fn close_flight(&mut self) {
         self.flight = None;
         self.playing = false;
         self.selection = None;
         self.playhead = 0.0;
     }
+
+    // Changes made by the commands only
 
     /// The playhead, kept within the flight
     pub(crate) fn seek(&mut self, t: f64) -> f64 {
@@ -183,25 +193,28 @@ impl Session {
     pub(crate) fn set_selection(&mut self, selection: Option<Range<f64>>) {
         self.selection = selection;
     }
+}
 
-    pub(crate) fn start_work(&self) -> Arc<dyn Backend> {
-        Arc::clone(&self.backend)
+impl Default for Session {
+    fn default() -> Self {
+        Session::new()
     }
 }
 
-/// Starts the work of a command that runs later
-pub(crate) fn work<F>(future: F) -> Work
+/// Makes the work of a command that runs later
+pub fn work<F>(future: F) -> Work
 where
     F: std::future::Future<Output = Result<crate::Apply, CommandError>> + MaybeSend + 'static,
 {
     Box::pin(future)
 }
 
+/// What a command's work must be: `Send` on native targets, anything on the web
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) trait MaybeSend: Send {}
+pub trait MaybeSend: Send {}
 #[cfg(not(target_arch = "wasm32"))]
 impl<T: Send> MaybeSend for T {}
 #[cfg(target_arch = "wasm32")]
-pub(crate) trait MaybeSend {}
+pub trait MaybeSend {}
 #[cfg(target_arch = "wasm32")]
 impl<T> MaybeSend for T {}

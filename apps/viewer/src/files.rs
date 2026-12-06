@@ -3,7 +3,7 @@
 
 use std::future::Future;
 
-use flight_store::Source;
+use flight_session::Source;
 
 /// Asks the user for a log. `None` when the dialog was closed.
 pub fn pick() -> impl Future<Output = Option<Source>> {

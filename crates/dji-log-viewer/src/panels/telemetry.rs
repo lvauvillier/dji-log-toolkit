@@ -2,8 +2,8 @@
 //! wrapping row. The totals of the flight are in the details.
 
 use egui::{Align, Layout, Ui, Vec2};
-use flight_commands::Session;
 use flight_model::{BatteryChannel, BatteryId, Channel, FlightLog};
+use flight_session::Session;
 
 use crate::theme;
 use crate::ui::widgets;

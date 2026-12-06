@@ -5,17 +5,9 @@
 //! error instead (natively: on the web a panic stops the app).
 
 use std::future::Future;
-use std::sync::mpsc::{channel, Receiver, Sender};
 
-/// Sent between threads natively; anything on the web
-#[cfg(not(target_arch = "wasm32"))]
-pub trait MaybeSend: Send {}
-#[cfg(not(target_arch = "wasm32"))]
-impl<T: Send> MaybeSend for T {}
-#[cfg(target_arch = "wasm32")]
-pub trait MaybeSend {}
-#[cfg(target_arch = "wasm32")]
-impl<T> MaybeSend for T {}
+use flight_session::MaybeSend;
+use std::sync::mpsc::{channel, Receiver, Sender};
 
 /// How a job ended: its output, or why it failed
 pub type Ended<T> = Result<T, String>;

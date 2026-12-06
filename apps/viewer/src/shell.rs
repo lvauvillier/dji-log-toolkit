@@ -2,7 +2,6 @@
 //! with the viewer's panels or the empty state, the viewer's timeline at the bottom, and what
 //! floats over them (the settings, the about window, the drop target).
 
-use dji_log_viewer::export::Export;
 use dji_log_viewer::theme;
 use dji_log_viewer::ui::icons::Icon;
 use dji_log_viewer::ui::widgets::{self, Kind};
@@ -10,6 +9,7 @@ use egui::{
     Align, Align2, Color32, CornerRadius, Frame, Layout, Margin, Order, Rect, Sense, Stroke,
     StrokeKind, Ui, Vec2,
 };
+use flight_export::Format as Export;
 use flight_model::FlightLog;
 
 use crate::app::ViewerApp;

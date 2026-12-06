@@ -12,6 +12,8 @@ publish = false
 default = ["dji"]
 # DJI flight records (.txt), read by dji-log-parser
 dji = ["dep:dji-log-parser"]
+# Keychains fetched from the DJI API with the user's key
+dji-api = ["dji"]
 
 [dependencies]
 chrono = { workspace = true }

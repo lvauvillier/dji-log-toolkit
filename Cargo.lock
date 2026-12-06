@@ -1889,8 +1889,8 @@ dependencies = [
  "egui",
  "egui_plot",
  "egui_tiles",
- "flight-commands",
  "flight-model",
+ "flight-session",
  "serde",
  "serde_json",
  "walkers",
@@ -1904,9 +1904,10 @@ dependencies = [
  "eframe",
  "egui",
  "egui_tiles",
- "flight-commands",
+ "flight-export",
+ "flight-import",
  "flight-model",
- "flight-store",
+ "flight-session",
  "keyring",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -2414,20 +2415,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "flight-commands"
-version = "0.1.0"
-dependencies = [
- "flight-export",
- "flight-import",
- "flight-model",
- "flight-store",
- "pollster 0.4.0",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "flight-export"
 version = "0.1.0"
 dependencies = [
@@ -2460,14 +2447,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "flight-store"
+name = "flight-session"
 version = "0.1.0"
 dependencies = [
+ "flight-export",
  "flight-import",
  "flight-model",
  "pollster 0.4.0",
+ "serde",
  "serde_json",
- "sha2 0.11.2",
  "thiserror 2.0.21",
 ]
 

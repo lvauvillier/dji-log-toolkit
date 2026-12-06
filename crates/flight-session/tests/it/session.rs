@@ -3,9 +3,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use flight_commands::{commands, Call, Caller, ErrorCode, Session, Source};
 use flight_import::dji::{Keychains, KeychainsRequest};
-use flight_store::{BoxFuture, KeychainError, KeychainProvider, MemoryBackend, NoKeychains};
+use flight_import::{BoxFuture, KeychainError, KeychainProvider};
+use flight_session::{commands, Call, Caller, ErrorCode, Session, Source};
 use pollster::block_on;
 use serde_json::{json, Value};
 
@@ -20,7 +20,7 @@ fn source(name: &str) -> Source {
 }
 
 fn session() -> Session {
-    Session::new(Arc::new(MemoryBackend::new(NoKeychains)))
+    Session::new()
 }
 
 fn run(session: &mut Session, id: &str, params: Value) -> Value {
@@ -42,7 +42,7 @@ fn commands_need_an_open_flight() {
     let error = block_on(session.run(Call::new("playback_seek", json!({ "t": 3 })))).unwrap_err();
     assert_eq!(error.code, ErrorCode::Unavailable);
     assert!(error.fix.is_some());
-    let spec = commands().iter().find(|c| c.id == "channel_list").unwrap();
+    let spec = commands().find(|c| c.id == "channel_list").unwrap();
     assert!(session.availability(spec).is_err());
 
     let error = block_on(session.run(Call::new("no_such_command", json!({})))).unwrap_err();
@@ -65,9 +65,6 @@ fn an_opened_flight_has_a_summary_and_channels_with_unique_ids() {
         .collect();
     assert!(ids.contains(&"height_above_takeoff"));
     assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
-
-    let list = run(&mut session, "flight_list", json!({}));
-    assert_eq!(list["flights"].as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -197,39 +194,71 @@ fn an_encrypted_log_without_key_is_a_pending_error() {
 }
 
 /// The keychains of the v14 fixture, as the DJI API would give them
+fn fixture_keychains() -> Value {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../dji-log-parser/tests/fixtures/v14_mini4pro.keychains.json");
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
 struct FixtureKeychains;
 
 impl KeychainProvider for FixtureKeychains {
     fn fetch<'a>(
         &'a self,
-        _requests: &'a [KeychainsRequest],
+        requests: &'a [KeychainsRequest],
     ) -> BoxFuture<'a, Result<Keychains, KeychainError>> {
         Box::pin(async move {
-            let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../dji-log-parser/tests/fixtures/v14_mini4pro.keychains.json");
-            Ok(serde_json::from_slice(&fs::read(path).unwrap()).unwrap())
+            assert!(!requests.is_empty());
+            Ok(serde_json::from_value(fixture_keychains()).unwrap())
         })
     }
 }
 
 #[test]
-fn a_waiting_flight_opens_once_its_keys_are_there() {
-    let backend = Arc::new(MemoryBackend::new(NoKeychains));
-    let mut session = Session::new(backend.clone());
-    let call = Call::new("flight_open", json!({})).with_source(source("v14_mini4pro.txt"));
-    assert_eq!(
-        block_on(session.run(call)).unwrap_err().code,
-        ErrorCode::Pending
-    );
-
-    backend.set_keychains(FixtureKeychains);
-    let reimported = run(&mut session, "flight_reimport", json!({}));
-    let done = reimported["done"].as_array().unwrap();
-    assert_eq!(done.len(), 1);
-    assert_eq!(reimported["pending"], json!([]));
-
-    run(&mut session, "flight_select", json!({ "flight": done[0] }));
+fn an_encrypted_log_opens_with_the_keychains_given() {
+    let mut session = session();
+    let call = Call::new("flight_open", json!({ "keychains": fixture_keychains() }))
+        .with_source(source("v14_mini4pro.txt"));
+    let opened = block_on(session.run(call)).unwrap();
+    assert_eq!(opened["name"], "v14_mini4pro.txt");
     assert!(session.flight().is_some());
+
+    let call = Call::new("flight_open", json!({ "keychains": "not keychains" }))
+        .with_source(source("v14_mini4pro.txt"));
+    let error = block_on(session.run(call)).unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidParams);
+}
+
+#[test]
+fn an_encrypted_log_opens_with_the_keychains_of_the_provider() {
+    let mut session = session();
+    session.set_keychains(Arc::new(FixtureKeychains));
+    let call = Call::new("flight_open", json!({})).with_source(source("v14_mini4pro.txt"));
+    block_on(session.run(call)).unwrap();
+    assert!(session.flight().is_some());
+}
+
+#[test]
+fn a_file_of_no_known_format_is_an_error() {
+    let mut session = session();
+    let call = Call::new("flight_open", json!({})).with_source(Source {
+        name: "notes.md".to_owned(),
+        bytes: b"# Notes".to_vec(),
+    });
+    let error = block_on(session.run(call)).unwrap_err();
+    assert_eq!(error.code, ErrorCode::UnknownFormat);
+    assert!(error.message.contains("notes.md"));
+}
+
+#[test]
+fn a_flight_given_by_the_host_opens_without_a_file() {
+    let log = open().flight().cloned().unwrap();
+    let mut session = session();
+    session.set_flight(log);
+    let summary = run(&mut session, "flight_summary", json!({}));
+    assert_eq!(summary["meta"]["aircraft"]["model"], "Spark");
+    run(&mut session, "flight_close", json!({}));
+    assert!(session.flight().is_none());
 }
 
 #[test]
@@ -261,7 +290,7 @@ fn the_flight_exports_in_each_format() {
     // A header, then a row per frame
     assert!(csv.lines().count() > 100);
 
-    let error = block_on(session.run(Call::new("flight_export", json!({ "format": "pdf" }))))
-        .unwrap_err();
+    let error =
+        block_on(session.run(Call::new("flight_export", json!({ "format": "pdf" })))).unwrap_err();
     assert_eq!(error.code, ErrorCode::InvalidParams);
 }

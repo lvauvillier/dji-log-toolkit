@@ -1,10 +1,11 @@
-//! The commands of the log viewer: every action the viewer, the CLI and the MCP server can do,
-//! in one registry, on one [`Session`]. Panels only dispatch commands; this crate knows no UI.
+//! The session of one flight and its commands: every action the viewer, its hosts, the CLI and
+//! the MCP server can do on an open flight, in one registry, on one [`Session`]. Panels only
+//! dispatch commands; this crate knows no UI and no backend.
 //!
 //! A command has a stable id in snake case (`playback_seek`), declares its effects and what it
 //! requires, and takes its parameters as JSON, so that the MCP server lists the same commands
-//! the viewer runs. Commands read no file: an import brings its file with the call, read by the
-//! host within the roots it was given.
+//! the viewer runs. Commands read no file: `flight_open` brings its file with the call, read by
+//! the host.
 
 use std::fmt;
 use std::future::Future;
@@ -17,9 +18,9 @@ mod params;
 mod registry;
 mod session;
 
-pub use flight_store::Source;
-pub use registry::{command, commands};
-pub use session::Session;
+pub use flight_import::Source;
+pub use registry::{command, commands, waiting};
+pub use session::{work, MaybeSend, Session};
 
 /// A call of a command
 #[derive(Debug, Clone)]
@@ -119,7 +120,6 @@ pub struct CommandSpec {
     pub requires: Requires,
     /// JSON schema of the parameters
     pub params: fn() -> Value,
-    pub(crate) run: Run,
 }
 
 impl fmt::Debug for CommandSpec {
@@ -207,32 +207,4 @@ pub enum ErrorCode {
     Pending,
     Network,
     Internal,
-}
-
-impl From<flight_store::Error> for CommandError {
-    fn from(error: flight_store::Error) -> Self {
-        use flight_store::Error;
-        let code = match &error {
-            Error::UnknownFormat(_) => ErrorCode::UnknownFormat,
-            Error::Parse { .. } => ErrorCode::Parse,
-            Error::NotFound(_) => ErrorCode::NotFound,
-            Error::Pending(_) => ErrorCode::Pending,
-            _ => ErrorCode::Internal,
-        };
-        let fix = match code {
-            ErrorCode::Pending => Some("Set a DJI API key in the settings."),
-            ErrorCode::UnknownFormat => Some("Open a DJI flight record (.txt)."),
-            _ => None,
-        };
-        let message = match code {
-            // The store's message names the flight by id: people need to know why
-            ErrorCode::Pending => "This flight waits for the keys of its log.".to_owned(),
-            _ => error.to_string(),
-        };
-        CommandError {
-            code,
-            message,
-            fix: fix.map(str::to_owned),
-        }
-    }
 }

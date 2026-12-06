@@ -1,9 +1,28 @@
 //! Keychains of the encrypted DJI logs: fetched from the DJI API with a key, which only the
-//! providers hold. Importers never see the key.
+//! providers hold. Importers never see the key, and do no network: a
+//! provider is called before them, by whoever opens the log.
 
-use flight_import::dji::{Keychains, KeychainsRequest};
+use std::future::Future;
+use std::pin::Pin;
 
-use crate::{BoxFuture, Shared};
+use crate::dji::{Keychains, KeychainsRequest};
+
+/// A future the providers return: `Send` on native targets, where it may run
+/// on another thread; not on the web, where futures run on the page's only thread
+#[cfg(not(target_arch = "wasm32"))]
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+#[cfg(target_arch = "wasm32")]
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+
+/// `Send + Sync` on native targets, nothing on the web
+#[cfg(not(target_arch = "wasm32"))]
+pub trait Shared: Send + Sync {}
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: Send + Sync> Shared for T {}
+#[cfg(target_arch = "wasm32")]
+pub trait Shared {}
+#[cfg(target_arch = "wasm32")]
+impl<T> Shared for T {}
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum KeychainError {

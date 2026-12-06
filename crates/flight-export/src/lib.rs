@@ -3,11 +3,13 @@
 //! CLI and the viewer.
 
 mod csv;
+mod format;
 mod geojson;
 mod gpx;
 mod kml;
 
 pub use csv::csv;
+pub use format::Format;
 pub use geojson::{geojson, properties};
 pub use gpx::gpx;
 pub use kml::kml;

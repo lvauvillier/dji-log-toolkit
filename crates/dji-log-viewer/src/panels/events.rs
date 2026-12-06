@@ -1,8 +1,8 @@
 //! The events of the flight: a click moves the playhead to the event
 
 use egui::{Align2, CornerRadius, Sense, Ui, Vec2};
-use flight_commands::Call;
 use flight_model::{Event, EventKind, FlightLog, Severity};
+use flight_session::Call;
 use serde_json::json;
 
 use crate::theme;

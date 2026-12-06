@@ -2,8 +2,10 @@
 
 use std::sync::Arc;
 
+use flight_export::Format;
+use flight_import::dji::Keychains;
+use flight_import::{ImportError, KeychainError, Opened};
 use flight_model::{Channel, Event, EventFilter, EventKind, FlightLog};
-use flight_store::{FlightId, FlightQuery, Imported, Pending, Reimport};
 use serde_json::{json, Value};
 
 use crate::params::{integer, number, required_number, required_string, string};
@@ -19,69 +21,47 @@ const MAX_POINTS: u64 = 20_000;
 /// Events returned by `event_list` when not asked
 const DEFAULT_EVENTS: u64 = 100;
 
-static COMMANDS: &[CommandSpec] = &[
-    CommandSpec {
+/// A command and how it runs
+struct Command {
+    spec: CommandSpec,
+    run: Run,
+}
+
+static COMMANDS: &[Command] = &[
+    Command {
+        spec: CommandSpec {
         id: "flight_open",
         title: "Open a flight log",
-        summary: "Imports a log file brought with the call and opens its flight.",
-        effects: Effects::SESSION.union(Effects::STORE).union(Effects::NETWORK),
-        requires: Requires::Nothing,
-        params: || json!({ "type": "object", "properties": {} }),
-        run: Run::Later(flight_open),
-    },
-    CommandSpec {
-        id: "flight_list",
-        title: "List the flights",
-        summary: "The flights of the backend, with their summary.",
-        effects: READ,
-        requires: Requires::Nothing,
-        params: || json!({ "type": "object", "properties": {} }),
-        run: Run::Later(flight_list),
-    },
-    CommandSpec {
-        id: "flight_select",
-        title: "Open an imported flight",
-        summary: "Opens a flight of the backend by its id.",
-        effects: Effects::SESSION,
-        requires: Requires::Nothing,
-        params: || {
-            json!({
-                "type": "object",
-                "properties": { "flight": { "type": "integer", "description": "Id from flight_list" } },
-                "required": ["flight"]
-            })
-        },
-        run: Run::Later(flight_select),
-    },
-    CommandSpec {
-        id: "flight_reimport",
-        title: "Reimport flights",
-        summary: "Imports again the flights waiting for their keys (once a key is set), or those of an older importer.",
-        effects: Effects::STORE.union(Effects::NETWORK),
+        summary: "Imports a log file brought with the call and opens its flight. An encrypted log is read with the keychains given, else with those the keychain provider of the session fetches.",
+        effects: Effects::SESSION.union(Effects::NETWORK),
         requires: Requires::Nothing,
         params: || {
             json!({
                 "type": "object",
                 "properties": {
-                    "which": { "type": "string", "enum": ["pending", "outdated"], "default": "pending" }
+                    "keychains": { "type": "array", "description": "The keychains of an encrypted log, as the DJI API gives them" }
                 }
             })
         },
-        run: Run::Later(flight_reimport),
+        },
+        run: Run::Later(flight_open),
     },
-    CommandSpec {
+    Command {
+        spec: CommandSpec {
         id: "flight_close",
         title: "Close the flight",
         summary: "Closes the open flight.",
         effects: Effects::SESSION.union(Effects::IDEMPOTENT),
         requires: Requires::Nothing,
         params: || json!({ "type": "object", "properties": {} }),
+        },
         run: Run::Now(|session, _| {
             session.close_flight();
             Ok(json!({}))
         }),
     },
-    CommandSpec {
+    Command {
+        spec: CommandSpec {
         id: "flight_export",
         title: "Export the flight",
         summary: "The open flight as a file for other tools: its track in GPX, KML or GeoJSON, or all its channels in CSV, one row per frame. Returns the file's content and extension, for the caller to save.",
@@ -91,33 +71,39 @@ static COMMANDS: &[CommandSpec] = &[
             json!({
                 "type": "object",
                 "properties": {
-                    "format": { "type": "string", "enum": ["gpx", "kml", "geojson", "csv"] },
+                    "format": { "type": "string", "enum": Format::ALL.map(Format::id) },
                     "name": { "type": "string", "description": "Name of the track, in GPX and KML; the aircraft's by default" }
                 },
                 "required": ["format"]
             })
         },
+        },
         run: Run::Later(flight_export),
     },
-    CommandSpec {
+    Command {
+        spec: CommandSpec {
         id: "flight_summary",
         title: "Summary of the flight",
         summary: "Totals, maxima, phases and metadata of the open flight.",
         effects: READ.union(Effects::LOG_CONTENT),
         requires: Requires::OpenFlight,
         params: || json!({ "type": "object", "properties": {} }),
+        },
         run: Run::Now(flight_summary),
     },
-    CommandSpec {
+    Command {
+        spec: CommandSpec {
         id: "channel_list",
         title: "List the channels",
         summary: "The channels the open flight has, with their unit.",
         effects: READ,
         requires: Requires::OpenFlight,
         params: || json!({ "type": "object", "properties": {} }),
+        },
         run: Run::Now(channel_list),
     },
-    CommandSpec {
+    Command {
+        spec: CommandSpec {
         id: "channel_values",
         title: "Values of a channel",
         summary: "The values of a sampled channel over a range of time, reduced to a number of points that keeps the minima and maxima.",
@@ -135,9 +121,11 @@ static COMMANDS: &[CommandSpec] = &[
                 "required": ["channel"]
             })
         },
+        },
         run: Run::Now(channel_values),
     },
-    CommandSpec {
+    Command {
+        spec: CommandSpec {
         id: "telemetry_at",
         title: "Telemetry at a time",
         summary: "The value of every channel at a time, the playhead when not given.",
@@ -149,9 +137,11 @@ static COMMANDS: &[CommandSpec] = &[
                 "properties": { "t": { "type": "number", "description": "Seconds since the start of the log" } }
             })
         },
+        },
         run: Run::Now(telemetry_at),
     },
-    CommandSpec {
+    Command {
+        spec: CommandSpec {
         id: "event_list",
         title: "List the events",
         summary: "Tips, warnings, photos, videos, takeoffs and landings, in a range of time.",
@@ -169,9 +159,11 @@ static COMMANDS: &[CommandSpec] = &[
                 }
             })
         },
+        },
         run: Run::Now(event_list),
     },
-    CommandSpec {
+    Command {
+        spec: CommandSpec {
         id: "playback_seek",
         title: "Seek",
         summary: "Moves the playhead to a time.",
@@ -184,36 +176,42 @@ static COMMANDS: &[CommandSpec] = &[
                 "required": ["t"]
             })
         },
+        },
         run: Run::Now(|session, call| {
             let t = required_number(&call.params, "t")?;
             Ok(json!({ "t": session.seek(t) }))
         }),
     },
-    CommandSpec {
+    Command {
+        spec: CommandSpec {
         id: "playback_play",
         title: "Play",
         summary: "Plays the flight from the playhead.",
         effects: PLAYBACK,
         requires: Requires::OpenFlight,
         params: || json!({ "type": "object", "properties": {} }),
+        },
         run: Run::Now(|session, _| {
             session.set_playing(true);
             Ok(json!({ "t": session.playhead() }))
         }),
     },
-    CommandSpec {
+    Command {
+        spec: CommandSpec {
         id: "playback_pause",
         title: "Pause",
         summary: "Stops the playback at the playhead.",
         effects: PLAYBACK,
         requires: Requires::OpenFlight,
         params: || json!({ "type": "object", "properties": {} }),
+        },
         run: Run::Now(|session, _| {
             session.set_playing(false);
             Ok(json!({ "t": session.playhead() }))
         }),
     },
-    CommandSpec {
+    Command {
+        spec: CommandSpec {
         id: "playback_set_speed",
         title: "Playback speed",
         summary: "Sets the speed of the playback, from 0.1 to 10 times real time.",
@@ -226,12 +224,14 @@ static COMMANDS: &[CommandSpec] = &[
                 "required": ["speed"]
             })
         },
+        },
         run: Run::Now(|session, call| {
             let speed = required_number(&call.params, "speed")?;
             Ok(json!({ "speed": session.set_speed(speed) }))
         }),
     },
-    CommandSpec {
+    Command {
+        spec: CommandSpec {
         id: "playback_step_event",
         title: "Next or previous event",
         summary: "Moves the playhead to the next or previous event, of a kind if given.",
@@ -247,9 +247,11 @@ static COMMANDS: &[CommandSpec] = &[
                 "required": ["direction"]
             })
         },
+        },
         run: Run::Now(playback_step_event),
     },
-    CommandSpec {
+    Command {
+        spec: CommandSpec {
         id: "playback_step_flight_mode",
         title: "Next or previous flight mode",
         summary: "Moves the playhead to the next or previous change of flight mode.",
@@ -264,9 +266,11 @@ static COMMANDS: &[CommandSpec] = &[
                 "required": ["direction"]
             })
         },
+        },
         run: Run::Now(playback_step_flight_mode),
     },
-    CommandSpec {
+    Command {
+        spec: CommandSpec {
         id: "selection_set",
         title: "Select a range",
         summary: "Selects a range of time of the flight.",
@@ -279,6 +283,7 @@ static COMMANDS: &[CommandSpec] = &[
                 "required": ["from", "to"]
             })
         },
+        },
         run: Run::Now(|session, call| {
             let from = required_number(&call.params, "from")?;
             let to = required_number(&call.params, "to")?;
@@ -287,13 +292,15 @@ static COMMANDS: &[CommandSpec] = &[
             Ok(json!({ "from": range.start, "to": range.end }))
         }),
     },
-    CommandSpec {
+    Command {
+        spec: CommandSpec {
         id: "selection_clear",
         title: "Clear the selection",
         summary: "Clears the selected range.",
         effects: PLAYBACK,
         requires: Requires::Nothing,
         params: || json!({ "type": "object", "properties": {} }),
+        },
         run: Run::Now(|session, _| {
             session.set_selection(None);
             Ok(json!({}))
@@ -301,14 +308,22 @@ static COMMANDS: &[CommandSpec] = &[
     },
 ];
 
-/// All the commands
-pub fn commands() -> &'static [CommandSpec] {
-    COMMANDS
+/// The commands of a session
+pub fn commands() -> impl Iterator<Item = &'static CommandSpec> {
+    COMMANDS.iter().map(|command| &command.spec)
 }
 
 /// A command by its id
 pub fn command(id: &str) -> Option<&'static CommandSpec> {
-    COMMANDS.iter().find(|spec| spec.id == id)
+    commands().find(|spec| spec.id == id)
+}
+
+/// How a command runs
+pub(crate) fn run_of(id: &str) -> Option<&'static Run> {
+    COMMANDS
+        .iter()
+        .find(|command| command.spec.id == id)
+        .map(|command| &command.run)
 }
 
 const EVENT_KINDS: &[(&str, EventKind)] = &[
@@ -352,34 +367,47 @@ fn flight(session: &Session) -> &Arc<FlightLog> {
         .expect("checked by the availability of the command")
 }
 
+/// Imports the file of the call, with no backend: the keychains of an encrypted log are those
+/// given, else those the session's provider fetches
 fn flight_open(session: &Session, call: Call) -> Result<Work, CommandError> {
     let source = call.source.ok_or_else(|| {
         CommandError::new(ErrorCode::InvalidParams, "no file brought with the call")
     })?;
-    let name = source.name.clone();
-    let backend = session.start_work();
+    let known: Option<Keychains> = match call.params.get("keychains") {
+        None | Some(Value::Null) => None,
+        Some(keychains) => Some(serde_json::from_value(keychains.clone()).map_err(|_| {
+            CommandError::new(
+                ErrorCode::InvalidParams,
+                "`keychains` must be the keychains of the log, as the DJI API gives them",
+            )
+        })?),
+    };
+    let provider = session.keychains();
     Ok(work(async move {
-        let id = match backend.import(source).await? {
-            Imported::Done { flight } | Imported::Duplicate { of: flight } => flight,
-            Imported::Pending { reason, .. } => return Err(pending(&reason)),
-        };
-        let log = backend.flight(id).await?;
-        Ok(Box::new(move |session: &mut Session| {
-            session.set_flight(id, log);
-            Ok(json!({ "flight": id.0, "name": name }))
-        }) as crate::Apply)
+        match flight_import::open(&source, known, &*provider).await {
+            Ok(Opened::Flight { log, .. }) => {
+                let log = Arc::from(log);
+                let name = source.name;
+                Ok(Box::new(move |session: &mut Session| {
+                    session.set_flight(log);
+                    Ok(json!({ "name": name }))
+                }) as crate::Apply)
+            }
+            Ok(Opened::Waiting(error)) => Err(waiting(&error)),
+            Err(error) => Err(import_error(&source.name, &error)),
+        }
     }))
 }
 
-/// Why a flight waits, and what to do
-fn pending(reason: &Pending) -> CommandError {
-    match reason {
-        Pending::NoKey => CommandError::new(
+/// Why a log waits for its keychains, and what to do
+pub fn waiting(error: &KeychainError) -> CommandError {
+    match error {
+        KeychainError::NoKey => CommandError::new(
             ErrorCode::Pending,
             "This log is encrypted, and its keys must be fetched from DJI.",
         )
         .with_fix("Set a DJI API key in the settings."),
-        Pending::Keychains(error) => CommandError::new(
+        KeychainError::Api(error) => CommandError::new(
             ErrorCode::Pending,
             format!("The keys of this log could not be fetched from DJI: {error}."),
         )
@@ -387,101 +415,38 @@ fn pending(reason: &Pending) -> CommandError {
     }
 }
 
-fn flight_reimport(session: &Session, call: Call) -> Result<Work, CommandError> {
-    let which = match string(&call.params, "which")?.unwrap_or("pending") {
-        "pending" => Reimport::Pending,
-        "outdated" => Reimport::Outdated,
-        other => {
-            return Err(CommandError::new(
-                ErrorCode::InvalidParams,
-                format!("`which` must be `pending` or `outdated`, not `{other}`"),
-            ))
-        }
-    };
-    let backend = session.start_work();
-    Ok(work(async move {
-        let imported = backend.reimport(which).await?;
-        let (mut done, mut pending) = (Vec::new(), Vec::new());
-        for result in imported {
-            match result {
-                Imported::Done { flight } | Imported::Duplicate { of: flight } => {
-                    done.push(flight.0)
-                }
-                Imported::Pending { flight, reason } => pending.push(json!({
-                    "flight": flight.0,
-                    "reason": crate::registry::pending(&reason).message,
-                })),
-            }
-        }
-        Ok(
-            Box::new(move |_: &mut Session| Ok(json!({ "done": done, "pending": pending })))
-                as crate::Apply,
+/// Why the file `name` couldn't be imported
+fn import_error(name: &str, error: &ImportError) -> CommandError {
+    match error {
+        ImportError::UnknownFormat => CommandError::new(
+            ErrorCode::UnknownFormat,
+            format!("the format of {name} isn't known"),
         )
-    }))
-}
-
-fn flight_list(session: &Session, _call: Call) -> Result<Work, CommandError> {
-    let backend = session.start_work();
-    Ok(work(async move {
-        let rows = backend.list(FlightQuery::default()).await?;
-        let rows: Vec<Value> = rows
-            .into_iter()
-            .map(|row| {
-                json!({
-                    "flight": row.id.0,
-                    "name": row.name,
-                    "summary": row.summary,
-                    "pending": row.pending.map(|p| format!("{p:?}")),
-                })
-            })
-            .collect();
-        Ok(Box::new(move |_: &mut Session| Ok(json!({ "flights": rows }))) as crate::Apply)
-    }))
-}
-
-fn flight_select(session: &Session, call: Call) -> Result<Work, CommandError> {
-    let id =
-        FlightId(integer(&call.params, "flight")?.ok_or_else(|| {
-            CommandError::new(ErrorCode::InvalidParams, "`flight` must be given")
-        })?);
-    let backend = session.start_work();
-    Ok(work(async move {
-        let log = backend.flight(id).await?;
-        Ok(Box::new(move |session: &mut Session| {
-            session.set_flight(id, log);
-            Ok(json!({ "flight": id.0 }))
-        }) as crate::Apply)
-    }))
+        .with_fix("Open a DJI flight record (.txt)."),
+        ImportError::NeedsKeychains => waiting(&KeychainError::NoKey),
+        error => CommandError::new(ErrorCode::Parse, format!("{name} can't be read: {error}")),
+    }
 }
 
 /// The content of an export, made off the UI thread: a long flight's CSV takes a while
 fn flight_export(session: &Session, call: Call) -> Result<Work, CommandError> {
-    let format = required_string(&call.params, "format")?.to_owned();
-    if !["gpx", "kml", "geojson", "csv"].contains(&format.as_str()) {
-        return Err(CommandError::new(
+    let format = Format::from_id(required_string(&call.params, "format")?).ok_or_else(|| {
+        CommandError::new(
             ErrorCode::InvalidParams,
             "`format` must be gpx, kml, geojson or csv",
-        ));
-    }
+        )
+    })?;
     let log = Arc::clone(flight(session));
     let name = string(&call.params, "name")?
         .map(str::to_owned)
         .or_else(|| log.meta.aircraft.name.clone())
         .unwrap_or_else(|| "Flight".to_owned());
     Ok(work(async move {
-        let failed = |error: &dyn std::fmt::Display| {
+        let content = format.content(&log, &name).map_err(|error| {
             CommandError::new(ErrorCode::Internal, format!("the export failed: {error}"))
-        };
-        let content = match format.as_str() {
-            "gpx" => flight_export::gpx(&log, &name),
-            "kml" => String::from_utf8(flight_export::kml(&log, &name).map_err(|e| failed(&e))?)
-                .map_err(|e| failed(&e))?,
-            "geojson" => flight_export::geojson(&log, flight_export::properties(&log)).to_string(),
-            _ => String::from_utf8(flight_export::csv(&log).map_err(|e| failed(&e))?)
-                .map_err(|e| failed(&e))?,
-        };
+        })?;
         Ok(Box::new(move |_: &mut Session| {
-            Ok(json!({ "format": format, "extension": format, "content": content }))
+            Ok(json!({ "format": format.id(), "extension": format.id(), "content": content }))
         }) as crate::Apply)
     }))
 }
@@ -489,7 +454,6 @@ fn flight_export(session: &Session, call: Call) -> Result<Work, CommandError> {
 fn flight_summary(session: &mut Session, _call: &Call) -> Result<Value, CommandError> {
     let log = flight(session);
     Ok(json!({
-        "flight": session.flight_id().map(|id| id.0),
         "summary": log.summary,
         "meta": log.meta,
         "phases": log.phases.iter().map(|(range, phase)| json!({
@@ -700,7 +664,7 @@ mod tests {
 
     #[test]
     fn ids_are_unique_and_in_snake_case() {
-        let mut ids: Vec<&str> = COMMANDS.iter().map(|c| c.id).collect();
+        let mut ids: Vec<&str> = COMMANDS.iter().map(|c| c.spec.id).collect();
         for id in &ids {
             assert!(
                 id.chars()
@@ -716,7 +680,7 @@ mod tests {
 
     #[test]
     fn params_are_objects() {
-        for spec in COMMANDS {
+        for spec in commands() {
             assert_eq!((spec.params)()["type"], "object", "{}", spec.id);
         }
     }

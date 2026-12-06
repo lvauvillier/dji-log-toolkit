@@ -3,8 +3,8 @@
 //! toasts) where it wants them, and runs the work its commands start.
 
 use egui::{Rect, Stroke, Ui};
-use flight_commands::{Call, CommandError, Dispatched, Session, Work};
 use flight_model::FlightLog;
+use flight_session::{Call, CommandError, Dispatched, Session, Work};
 use serde_json::{json, Value};
 
 use crate::layouts::{self, Layouts, Removed};

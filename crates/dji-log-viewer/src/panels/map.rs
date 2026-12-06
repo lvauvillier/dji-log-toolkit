@@ -7,8 +7,8 @@ use egui::{
     vec2, Align, Color32, CornerRadius, Frame, Layout, Margin, Pos2, Rect, Shape, Stroke, Ui,
     UiBuilder,
 };
-use flight_commands::{Call, Session};
 use flight_model::{Angle, Channel, EventKind, FlightLog, Quantity};
+use flight_session::{Call, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use walkers::sources::{Attribution, Mapterhorn, OpenFreeMap, TileUrls};

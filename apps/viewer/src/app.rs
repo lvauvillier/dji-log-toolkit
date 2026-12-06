@@ -1,13 +1,13 @@
-//! The app around the viewer: the backend and the DJI key, the files, the jobs and what happens
+//! The app around the viewer: the DJI key, the files, the jobs and what happens
 //! between frames. Drawing is in `shell.rs`.
 
 use std::sync::Arc;
 
-use dji_log_viewer::export::Export;
 use dji_log_viewer::ui::widgets::Tone;
 use dji_log_viewer::{Viewer, ViewerOptions};
-use flight_commands::{Apply, Call, CommandError, ErrorCode, Session, Source};
-use flight_store::{DjiApi, MemoryBackend, NoKeychains};
+use flight_export::Format as Export;
+use flight_import::{DjiApi, NoKeychains};
+use flight_session::{Apply, Call, CommandError, ErrorCode, Session, Source};
 use serde_json::json;
 
 use crate::jobs::{Ended, Jobs};
@@ -67,18 +67,17 @@ pub struct ViewerApp {
     pub about: bool,
     /// What draws the app, for the about window
     pub renderer: String,
-    /// The backend itself, to give it the key: the session only knows the trait
-    backend: Arc<MemoryBackend>,
-    /// A log was opened and waits for its keys: it opens once they are fetched
-    waiting: bool,
+    /// A log opened without its keys: it opens again once a key is set
+    waiting: Option<Source>,
     jobs: Jobs<Done>,
     /// Where to put the playhead once the flight is open
     open_at: Option<f64>,
-    /// The file name of the open flight's log, and of the one opening
+    /// The file name of the open flight's log
     flight_name: Option<String>,
     /// The window's title, set when it changes
     window_title: String,
-    opening: Option<String>,
+    /// The log being opened, kept in case it must wait for its keys
+    opening: Option<Source>,
     #[cfg(not(target_arch = "wasm32"))]
     screenshot: Option<Screenshot>,
 }
@@ -104,21 +103,14 @@ impl ViewerApp {
         };
         // The vector map draws with wgpu, which eframe always uses here
         dji_log_viewer::install_map_renderer(cc.wgpu_render_state.as_ref());
-        // The page has one thread: the backend is shared without being Send there
-        #[cfg_attr(
-            target_arch = "wasm32",
-            expect(clippy::arc_with_non_send_sync, reason = "one thread on the web")
-        )]
-        let backend = Arc::new(MemoryBackend::new(NoKeychains));
         let mut app = ViewerApp {
-            viewer: Viewer::new(&cc.egui_ctx, Session::new(backend.clone()), options),
+            viewer: Viewer::new(&cc.egui_ctx, Session::new(), options),
             activity: None,
             key: KeyState::Loading,
             settings: Settings::default(),
             about: false,
             renderer: crate::about::renderer(cc.wgpu_render_state.as_ref()),
-            backend,
-            waiting: false,
+            waiting: None,
             jobs: Jobs::new(&cc.egui_ctx),
             open_at: None,
             flight_name: None,
@@ -157,7 +149,7 @@ impl ViewerApp {
         }
     }
 
-    /// Gives the key to the backend, then imports the flights that waited for it
+    /// Gives the key to the session, then opens again the log that waited for it
     fn use_key(&mut self, key: Key) {
         self.key = KeyState::Set(key.stored);
         let api = DjiApi::new(key.value);
@@ -165,10 +157,10 @@ impl ViewerApp {
         // forwards. `trunk serve` does it with the proxy of Trunk.toml.
         #[cfg(target_arch = "wasm32")]
         let api = api.with_endpoint(WEB_KEYCHAINS_ENDPOINT);
-        self.backend.set_keychains(api);
-        if self.waiting {
+        self.viewer.session.set_keychains(Arc::new(api));
+        if let Some(source) = self.waiting.take() {
+            self.open(source);
             self.activity = Some("Fetching the keys of the log".into());
-            self.dispatch(Call::new("flight_reimport", json!({ "which": "pending" })));
         }
     }
 
@@ -295,7 +287,7 @@ impl ViewerApp {
 
     fn open(&mut self, source: Source) {
         self.activity = Some(format!("Opening {}", source.name));
-        self.opening = Some(source.name.clone());
+        self.opening = Some(source.clone());
         self.dispatch(Call::new("flight_open", json!({})).with_source(source));
     }
 
@@ -328,7 +320,7 @@ impl ViewerApp {
             },
             Ok(Done::KeyRemoved(removed)) => match removed {
                 Ok(()) => {
-                    self.backend.set_keychains(NoKeychains);
+                    self.viewer.session.set_keychains(Arc::new(NoKeychains));
                     self.key = KeyState::Missing;
                 }
                 Err(error) => self.viewer.toast(error, Tone::Error),
@@ -344,14 +336,10 @@ impl ViewerApp {
 
     fn finished(&mut self, id: &str, result: Result<serde_json::Value, CommandError>) {
         match (id, &result) {
-            ("flight_open" | "flight_select", Ok(opened)) => {
+            ("flight_open", Ok(opened)) => {
                 self.activity = None;
-                self.waiting = false;
-                // A waiting log is selected once its keys are there: its name is the one opened
-                self.flight_name = opened["name"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .or_else(|| self.opening.take());
+                self.opening = None;
+                self.flight_name = opened["name"].as_str().map(str::to_owned);
                 if let Some(t) = self.open_at.take() {
                     self.dispatch(Call::new("playback_seek", json!({ "t": t })));
                 }
@@ -359,7 +347,8 @@ impl ViewerApp {
             // A log waiting for its keys: the settings say why, and take the key
             ("flight_open", Err(error)) if error.code == ErrorCode::Pending => {
                 self.activity = None;
-                self.waiting = true;
+                // Kept: it opens again once a key is set, or a better one
+                self.waiting = self.opening.take();
                 // The window is the fix: its cause only
                 self.settings.note = Some(error.message.clone());
                 self.settings.open = true;
@@ -379,26 +368,6 @@ impl ViewerApp {
                         content.as_bytes().to_vec(),
                     );
                     self.jobs.spawn(async move { Done::Exported(save.await) });
-                }
-            }
-            ("flight_reimport", Ok(reimported)) => {
-                self.activity = None;
-                let done = reimported["done"].as_array().and_then(|done| done.last());
-                match done {
-                    Some(flight) if self.waiting => {
-                        self.dispatch(Call::new("flight_select", json!({ "flight": flight })));
-                    }
-                    // Still waiting: the settings say why, from the DJI answer
-                    _ if self.waiting => {
-                        let reason = reimported["pending"][0]["reason"].as_str();
-                        self.settings.note = Some(
-                            reason
-                                .unwrap_or("The keys of the log could not be fetched.")
-                                .to_owned(),
-                        );
-                        self.settings.open = true;
-                    }
-                    _ => {}
                 }
             }
             _ => {}

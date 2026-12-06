@@ -2,8 +2,8 @@
 //! its playhead, and the playback speed
 
 use egui::{Align, CornerRadius, Layout, Rect, Sense, Stroke, Ui, Vec2};
-use flight_commands::{Call, Session};
 use flight_model::FlightLog;
+use flight_session::{Call, Session};
 use serde_json::json;
 
 use crate::theme;

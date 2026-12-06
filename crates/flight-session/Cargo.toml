@@ -1,7 +1,7 @@
 [package]
-name = "flight-commands"
+name = "flight-session"
 version = "0.1.0"
-description = "The commands of the log viewer and their session, shared by the viewer, the CLI and the MCP server"
+description = "The session of one flight and its commands, shared by the viewer, its hosts, the CLI and the MCP server"
 authors.workspace = true
 repository.workspace = true
 license.workspace = true
@@ -10,12 +10,11 @@ publish = false
 
 [dependencies]
 flight-export.workspace = true
+flight-import.workspace = true
 flight-model.workspace = true
-flight-store.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-flight-import.workspace = true
 pollster.workspace = true
