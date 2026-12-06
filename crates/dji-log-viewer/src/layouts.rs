@@ -26,7 +26,7 @@ pub struct Layout {
     pub maximized: Option<TileId>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Layouts {
     version: u32,
     pub tabs: Vec<Layout>,

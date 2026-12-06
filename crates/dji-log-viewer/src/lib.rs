@@ -17,7 +17,7 @@ mod viewer;
 
 pub use shortcuts::{shortcut_keys, shortcut_tip, NEW_LAYOUT};
 pub use timeline::clock;
-pub use viewer::{flight_title, title, Event, Viewer, ViewerOptions};
+pub use viewer::{flight_title, title, Event, Viewer, ViewerOptions, ViewerState};
 /// Gives the map its renderer: once, before the first viewer, with the render state of egui's
 /// wgpu backend
 pub use walkers::install_renderer as install_map_renderer;

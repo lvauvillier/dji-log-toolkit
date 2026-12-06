@@ -5,6 +5,7 @@
 use egui::{Rect, Stroke, Ui};
 use flight_model::FlightLog;
 use flight_session::{Apply, Call, CommandError, Dispatched, ErrorCode, Session};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::jobs::Jobs;
@@ -19,18 +20,38 @@ use crate::toasts::{self, Toast};
 use crate::ui::widgets::Tone;
 use crate::units::Units;
 
-/// How a viewer starts: what its host chose, and what it kept from the last time
+/// How a viewer starts: what its host chose, and the state it kept from the last time
 #[derive(Default)]
 pub struct ViewerOptions {
-    pub theme: theme::Choice,
     /// The colors of the host, one palette per theme: the viewer's own by default
     pub palettes: theme::Palettes,
+    pub state: ViewerState,
+}
+
+/// What a user changes in a viewer and finds again next time: the host keeps it where it wants,
+/// from [`Viewer::state`], and gives it back in [`ViewerOptions::state`]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ViewerState {
+    pub theme: theme::Choice,
     pub units: Units,
-    /// The layouts as they were left; the default ones without
-    pub layouts: Option<Layouts>,
-    pub basemap: Option<Basemap>,
+    /// The layouts as they were left: the default ones when saved by another version
+    pub layouts: Layouts,
+    pub basemap: Basemap,
     /// The sticks of the remote controller over the map
-    pub sticks: Option<bool>,
+    pub sticks: bool,
+}
+
+impl Default for ViewerState {
+    fn default() -> Self {
+        ViewerState {
+            theme: theme::Choice::default(),
+            units: Units::default(),
+            layouts: Layouts::default(),
+            basemap: Basemap::default(),
+            sticks: true,
+        }
+    }
 }
 
 /// What happened in the viewer, for its host: drained once per frame with [`Viewer::events`]
@@ -49,11 +70,11 @@ type Ran = (String, Result<Apply, CommandError>);
 
 pub struct Viewer {
     pub session: Session,
-    pub layouts: Layouts,
-    pub map: MapView,
+    layouts: Layouts,
+    map: MapView,
     /// Chosen in the settings
-    pub units: Units,
-    pub theme: theme::Choice,
+    units: Units,
+    theme: theme::Choice,
     palettes: theme::Palettes,
     charts: ChartsView,
     /// The open layout's tab, and the panels' open tabs, drawn this frame: joined once the
@@ -71,20 +92,17 @@ impl Viewer {
     /// A viewer of this session. The map's renderer must be installed before
     /// ([`crate::install_map_renderer`]).
     pub fn new(ctx: &egui::Context, session: Session, options: ViewerOptions) -> Self {
-        theme::apply(ctx, &options.palettes, options.theme);
+        let state = options.state;
+        theme::apply(ctx, &options.palettes, state.theme);
         let mut map = MapView::new(ctx);
-        if let Some(basemap) = options.basemap {
-            map.basemap = basemap;
-        }
-        if let Some(sticks) = options.sticks {
-            map.sticks = sticks;
-        }
+        map.basemap = state.basemap;
+        map.sticks = state.sticks;
         Viewer {
             session,
-            layouts: options.layouts.map(Layouts::loaded).unwrap_or_default(),
+            layouts: state.layouts.loaded(),
             map,
-            units: options.units,
-            theme: options.theme,
+            units: state.units,
+            theme: state.theme,
             palettes: options.palettes,
             charts: ChartsView::default(),
             layout_tab: None,
@@ -102,6 +120,34 @@ impl Viewer {
             ctx.set_theme(self.theme);
         }
         theme::follow(ctx, &self.palettes);
+    }
+
+    /// What to keep for next time
+    pub fn state(&self) -> ViewerState {
+        ViewerState {
+            theme: self.theme,
+            units: self.units,
+            layouts: self.layouts.clone(),
+            basemap: self.map.basemap,
+            sticks: self.map.sticks,
+        }
+    }
+
+    pub fn theme(&self) -> theme::Choice {
+        self.theme
+    }
+
+    /// Follows from the next frame on
+    pub fn set_theme(&mut self, theme: theme::Choice) {
+        self.theme = theme;
+    }
+
+    pub fn units(&self) -> Units {
+        self.units
+    }
+
+    pub fn set_units(&mut self, units: Units) {
+        self.units = units;
     }
 
     /// Draws in other colors from the next frame on
@@ -444,5 +490,37 @@ fn round_corners(ui: &Ui, frame: Rect) {
         points.insert(0, first - 1.5 * tangent(from));
         points.push(last + 1.5 * tangent(from + 90.0));
         painter.line(points, Stroke::new(1.0, line));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_state_keeps_what_was_chosen() {
+        let state = ViewerState {
+            theme: theme::Choice::Light,
+            units: Units::Imperial,
+            basemap: Basemap::Satellite,
+            sticks: false,
+            ..ViewerState::default()
+        };
+        let json = serde_json::to_string(&state).unwrap();
+        let back: ViewerState = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.theme, theme::Choice::Light);
+        assert_eq!(back.units, Units::Imperial);
+        assert_eq!(back.basemap, Basemap::Satellite);
+        assert!(!back.sticks);
+        assert_eq!(back.layouts.tabs.len(), state.layouts.tabs.len());
+    }
+
+    #[test]
+    fn what_a_state_lacks_is_the_default() {
+        let state: ViewerState = serde_json::from_str(r#"{"units": "Imperial"}"#).unwrap();
+        assert_eq!(state.units, Units::Imperial);
+        assert!(state.sticks);
+        assert_eq!(state.basemap, Basemap::default());
+        assert_eq!(state.layouts.tabs.len(), Layouts::default().tabs.len());
     }
 }

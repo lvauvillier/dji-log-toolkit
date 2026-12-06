@@ -50,14 +50,18 @@ pub fn ui(app: &mut ViewerApp, ui: &mut Ui) {
     // Drawn after the frame: the open layout's tab joined to it
     app.viewer.join_layout_tab(ui);
     let busy = app.is_busy();
-    if let Some(action) = crate::settings::ui(
+    let (mut units, mut choice) = (app.viewer.units(), app.viewer.theme());
+    let action = crate::settings::ui(
         &mut app.settings,
         &app.key,
-        &mut app.viewer.units,
-        &mut app.viewer.theme,
+        &mut units,
+        &mut choice,
         busy,
         ui.ctx(),
-    ) {
+    );
+    app.viewer.set_units(units);
+    app.viewer.set_theme(choice);
+    if let Some(action) = action {
         app.settings_action(action);
     }
     crate::about::ui(&mut app.about, &app.renderer, ui.ctx());

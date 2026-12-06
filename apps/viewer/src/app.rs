@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use dji_log_viewer::jobs::{Ended, Jobs};
 use dji_log_viewer::ui::widgets::Tone;
-use dji_log_viewer::{Event, Viewer, ViewerOptions};
+use dji_log_viewer::{Event, Viewer, ViewerOptions, ViewerState};
 use flight_export::Format as Export;
 use flight_import::{DjiApi, NoKeychains};
 use flight_session::{Call, CommandError, ErrorCode, Session, Source};
@@ -32,16 +32,8 @@ pub enum Done {
     Exported(Result<Option<String>, String>),
 }
 
-/// Where the units are saved
-const UNITS_KEY: &str = "units";
-/// Where the map's basemap is saved
-const BASEMAP_KEY: &str = "basemap";
-/// Where the choice to show the sticks over the map is saved
-const STICKS_KEY: &str = "sticks";
-/// Where the theme is saved
-const THEME_KEY: &str = "theme";
-/// Where the layouts are saved
-const LAYOUTS_KEY: &str = "layouts";
+/// Where the viewer's state is saved
+const STATE_KEY: &str = "viewer";
 
 /// The shortcuts, with ⌘ on macOS and Ctrl elsewhere; tooltips name them with
 /// [`shortcut_tip`], in the system's way
@@ -86,15 +78,80 @@ fn stored<T: serde::de::DeserializeOwned>(
         .and_then(|storage| eframe::get_value(storage, key))
 }
 
+/// The state as earlier builds saved it, each part under its own key
+fn stored_apart(cc: &eframe::CreationContext<'_>) -> ViewerState {
+    let default = ViewerState::default();
+    ViewerState {
+        theme: stored(cc, "theme").unwrap_or(default.theme),
+        units: stored(cc, "units").unwrap_or(default.units),
+        layouts: stored(cc, "layouts").unwrap_or(default.layouts),
+        basemap: stored(cc, "basemap").unwrap_or(default.basemap),
+        sticks: stored(cc, "sticks").unwrap_or(default.sticks),
+    }
+}
+
+/// What the environment asks for at launch, to look at the viewer in a given state
+#[cfg(not(target_arch = "wasm32"))]
+fn launch_state(mut state: ViewerState) -> ViewerState {
+    use std::env::var_os;
+
+    if let Some(units) =
+        var_os("VIEWER_UNITS").and_then(|u| dji_log_viewer::units::Units::from_name(u.to_str()?))
+    {
+        state.units = units;
+    }
+    if let Some(basemap) = var_os("VIEWER_BASEMAP")
+        .and_then(|b| dji_log_viewer::panels::map::Basemap::from_name(b.to_str()?))
+    {
+        state.basemap = basemap;
+    }
+    // Layouts by template name, `empty` for an empty one, the last one open
+    if let Some(names) = var_os("VIEWER_LAYOUTS").and_then(|n| n.into_string().ok()) {
+        let templates: Vec<_> = names
+            .split(',')
+            .map(|name| {
+                dji_log_viewer::panels::Template::ALL
+                    .into_iter()
+                    .find(|t| t.title().eq_ignore_ascii_case(name))
+            })
+            .collect();
+        state.layouts = dji_log_viewer::layouts::Layouts::of(&templates);
+    }
+    // The group of a panel shown alone, in the open layout
+    if let Some(pane) = var_os("VIEWER_MAXIMIZE").and_then(|p| p.into_string().ok()) {
+        let layout = state.layouts.active_mut();
+        // Each panel in its group of tabs, as once drawn
+        layout.tree.simplify(&egui_tiles::SimplificationOptions {
+            all_panes_must_have_tabs: true,
+            ..Default::default()
+        });
+        let pane = dji_log_viewer::panels::Pane::from(pane);
+        if let Some(group) = layout
+            .tree
+            .tiles
+            .find_pane(&pane)
+            .and_then(|tile| layout.tree.tiles.parent_of(tile))
+        {
+            dji_log_viewer::panels::maximize(&mut layout.tree, group);
+            layout.maximized = Some(group);
+        }
+    }
+    if let Some(choice) =
+        var_os("VIEWER_THEME").and_then(|t| dji_log_viewer::theme::Choice::from_name(t.to_str()?))
+    {
+        state.theme = choice;
+    }
+    state
+}
+
 impl ViewerApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         // What was chosen and kept between launches
+        let state = stored(cc, STATE_KEY).unwrap_or_else(|| stored_apart(cc));
+        #[cfg(not(target_arch = "wasm32"))]
+        let state = launch_state(state);
         let options = ViewerOptions {
-            theme: stored(cc, THEME_KEY).unwrap_or_default(),
-            units: stored(cc, UNITS_KEY).unwrap_or_default(),
-            layouts: stored(cc, LAYOUTS_KEY),
-            basemap: stored(cc, BASEMAP_KEY),
-            sticks: stored(cc, STICKS_KEY),
+            state,
             ..ViewerOptions::default()
         };
         // The vector map draws with wgpu, which eframe always uses here
@@ -173,52 +230,6 @@ impl ViewerApp {
             self.jobs.spawn(async move { Done::Read(read.await) });
         }
         self.open_at = var_os("VIEWER_AT").and_then(|t| t.to_str()?.parse().ok());
-        if let Some(units) = var_os("VIEWER_UNITS")
-            .and_then(|u| dji_log_viewer::units::Units::from_name(u.to_str()?))
-        {
-            self.viewer.units = units;
-        }
-        if let Some(basemap) = var_os("VIEWER_BASEMAP")
-            .and_then(|b| dji_log_viewer::panels::map::Basemap::from_name(b.to_str()?))
-        {
-            self.viewer.map.basemap = basemap;
-        }
-        // Layouts by template name, `empty` for an empty one, the last one open
-        if let Some(names) = var_os("VIEWER_LAYOUTS").and_then(|n| n.into_string().ok()) {
-            let templates: Vec<_> = names
-                .split(',')
-                .map(|name| {
-                    dji_log_viewer::panels::Template::ALL
-                        .into_iter()
-                        .find(|t| t.title().eq_ignore_ascii_case(name))
-                })
-                .collect();
-            self.viewer.layouts = dji_log_viewer::layouts::Layouts::of(&templates);
-        }
-        // The group of a panel shown alone, in the open layout
-        if let Some(pane) = var_os("VIEWER_MAXIMIZE").and_then(|p| p.into_string().ok()) {
-            let layout = self.viewer.layouts.active_mut();
-            // Each panel in its group of tabs, as once drawn
-            layout.tree.simplify(&egui_tiles::SimplificationOptions {
-                all_panes_must_have_tabs: true,
-                ..Default::default()
-            });
-            let pane = dji_log_viewer::panels::Pane::from(pane);
-            if let Some(group) = layout
-                .tree
-                .tiles
-                .find_pane(&pane)
-                .and_then(|tile| layout.tree.tiles.parent_of(tile))
-            {
-                dji_log_viewer::panels::maximize(&mut layout.tree, group);
-                layout.maximized = Some(group);
-            }
-        }
-        if let Some(choice) = var_os("VIEWER_THEME")
-            .and_then(|t| dji_log_viewer::theme::Choice::from_name(t.to_str()?))
-        {
-            self.viewer.theme = choice;
-        }
         self.screenshot = var_os("VIEWER_SCREENSHOT").map(|path| Screenshot {
             path: path.into(),
             settled_since: None,
@@ -458,11 +469,7 @@ impl eframe::App for ViewerApp {
         if self.screenshot.is_some() {
             return;
         }
-        eframe::set_value(storage, UNITS_KEY, &self.viewer.units);
-        eframe::set_value(storage, BASEMAP_KEY, &self.viewer.map.basemap);
-        eframe::set_value(storage, STICKS_KEY, &self.viewer.map.sticks);
-        eframe::set_value(storage, THEME_KEY, &self.viewer.theme);
-        eframe::set_value(storage, LAYOUTS_KEY, &self.viewer.layouts);
+        eframe::set_value(storage, STATE_KEY, &self.viewer.state());
     }
 
     /// Only what the app saves itself: egui's memory holds the zoom of charts of past flights
