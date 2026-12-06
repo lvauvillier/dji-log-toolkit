@@ -507,7 +507,11 @@ pub fn bar(ui: &mut Ui, layouts: &mut Layouts, max_width: f32) -> Bar {
     }
 
     ui.add_space(ADD_GAP);
-    let add = widgets::compact_icon_button(ui, Icon::Add, "Add a layout (⌘T)");
+    let add = widgets::compact_icon_button(
+        ui,
+        Icon::Add,
+        &crate::app::shortcut_tip(ui.ctx(), "Add a layout", &crate::app::NEW_LAYOUT),
+    );
     egui::Popup::menu(&add)
         .gap(2.0)
         .width(260.0)

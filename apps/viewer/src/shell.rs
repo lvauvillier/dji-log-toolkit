@@ -199,7 +199,13 @@ fn top_bar(app: &mut ViewerApp, ui: &mut Ui) {
     app.layout_tab = None;
     ui.horizontal(|ui| {
         ui.set_height(crate::layouts::TAB_HEIGHT);
-        if widgets::icon_button(ui, Icon::Open, "Open a flight log (⌘O)").clicked() {
+        if widgets::icon_button(
+            ui,
+            Icon::Open,
+            &crate::app::shortcut_tip(ui.ctx(), "Open a flight log", &crate::app::OPEN),
+        )
+        .clicked()
+        {
             app.pick();
         }
         // The layouts: the main navigation, first
@@ -215,7 +221,13 @@ fn top_bar(app: &mut ViewerApp, ui: &mut Ui) {
         }
         // What the content is about, on the right
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if widgets::icon_button(ui, Icon::Settings, "Settings").clicked() {
+            if widgets::icon_button(
+                ui,
+                Icon::Settings,
+                &crate::app::shortcut_tip(ui.ctx(), "Settings", &crate::app::SETTINGS),
+            )
+            .clicked()
+            {
                 app.open_settings();
             }
             if let Some(flight) = &flight {

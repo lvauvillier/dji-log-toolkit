@@ -4,6 +4,7 @@ use egui::{CornerRadius, Frame, Margin, Stroke, Ui};
 
 use crate::key::{self, Stored};
 use crate::theme;
+use crate::ui::icons::Icon;
 use crate::ui::widgets::{self, Kind};
 use crate::units::Units;
 
@@ -57,11 +58,18 @@ pub fn ui(
         .frame(frame)
         .show(ctx, |ui| {
             ui.set_width(440.0);
-            ui.label(
-                egui::RichText::new("Settings")
-                    .font(theme::semibold(16.0))
-                    .color(theme::ink()),
-            );
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("Settings")
+                        .font(theme::semibold(16.0))
+                        .color(theme::ink()),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if widgets::compact_icon_button(ui, Icon::Close, "Close (Esc)").clicked() {
+                        ui.close();
+                    }
+                });
+            });
             ui.add_space(16.0);
             widgets::section_label(ui, "Theme");
             ui.add_space(6.0);
@@ -134,11 +142,6 @@ pub fn ui(
                 if removable && widgets::button(ui, Kind::Quiet, None, "Remove the key").clicked() {
                     action = Some(Action::Remove);
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if widgets::button(ui, Kind::Secondary, None, "Close").clicked() {
-                        ui.close();
-                    }
-                });
             });
             ui.add_space(4.0);
             ui.label(

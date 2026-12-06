@@ -57,6 +57,31 @@ const THEME_KEY: &str = "theme";
 /// Where the layouts are saved
 const LAYOUTS_KEY: &str = "layouts";
 
+/// The shortcuts, with ⌘ on macOS and Ctrl elsewhere; tooltips name them with
+/// [`shortcut_tip`], in the system's way
+pub const OPEN: egui::KeyboardShortcut =
+    egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::O);
+/// The usual shortcut of an app's settings
+pub const SETTINGS: egui::KeyboardShortcut =
+    egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Comma);
+pub const NEW_LAYOUT: egui::KeyboardShortcut =
+    egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::T);
+
+/// A tooltip with its shortcut: "Settings (⌘,)" on macOS, "Settings (Ctrl+,)" elsewhere, keys
+/// by their symbol. egui's `format_shortcut` would write `Ctrl+Comma`.
+pub fn shortcut_tip(ctx: &egui::Context, text: &str, shortcut: &egui::KeyboardShortcut) -> String {
+    let is_mac = ctx.os().is_mac();
+    let names = if is_mac {
+        egui::ModifierNames::SYMBOLS
+    } else {
+        egui::ModifierNames {
+            is_short: true,
+            ..egui::ModifierNames::NAMES
+        }
+    };
+    format!("{text} ({})", shortcut.format(&names, is_mac))
+}
+
 pub struct ViewerApp {
     pub session: Session,
     pub layouts: Layouts,
@@ -411,12 +436,13 @@ impl ViewerApp {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        let open = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::O);
-        if ctx.input_mut(|i| i.consume_shortcut(&open)) {
+        if ctx.input_mut(|i| i.consume_shortcut(&OPEN)) {
             self.pick();
         }
-        let new = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::T);
-        if self.session.flight().is_some() && ctx.input_mut(|i| i.consume_shortcut(&new)) {
+        if ctx.input_mut(|i| i.consume_shortcut(&SETTINGS)) {
+            self.open_settings();
+        }
+        if self.session.flight().is_some() && ctx.input_mut(|i| i.consume_shortcut(&NEW_LAYOUT)) {
             self.layouts.add(None);
         }
         // ⌘1 to ⌘9 open a layout
@@ -565,5 +591,26 @@ impl eframe::App for ViewerApp {
     /// Only what the app saves itself: egui's memory holds the zoom of charts of past flights
     fn persist_egui_memory(&self) -> bool {
         false
+    }
+}
+
+#[cfg(test)]
+mod shortcut_tests {
+    use super::*;
+
+    #[test]
+    fn tooltips_name_shortcuts_in_the_way_of_the_system() {
+        let ctx = egui::Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Mac);
+        assert_eq!(shortcut_tip(&ctx, "Settings", &SETTINGS), "Settings (⌘,)");
+        ctx.set_os(egui::os::OperatingSystem::Windows);
+        assert_eq!(
+            shortcut_tip(&ctx, "Settings", &SETTINGS),
+            "Settings (Ctrl+,)"
+        );
+        assert_eq!(
+            shortcut_tip(&ctx, "Add a layout", &NEW_LAYOUT),
+            "Add a layout (Ctrl+T)"
+        );
     }
 }
