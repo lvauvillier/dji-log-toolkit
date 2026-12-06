@@ -72,6 +72,11 @@ pub const NEW_LAYOUT: egui::KeyboardShortcut =
 /// A tooltip with its shortcut: "Settings (⌘,)" on macOS, "Settings (Ctrl+,)" elsewhere, keys
 /// by their symbol. egui's `format_shortcut` would write `Ctrl+Comma`.
 pub fn shortcut_tip(ctx: &egui::Context, text: &str, shortcut: &egui::KeyboardShortcut) -> String {
+    format!("{text} ({})", shortcut_keys(ctx, shortcut))
+}
+
+/// A shortcut's keys, in the way of the system: "⌘O" on macOS, "Ctrl+O" elsewhere
+pub fn shortcut_keys(ctx: &egui::Context, shortcut: &egui::KeyboardShortcut) -> String {
     let is_mac = ctx.os().is_mac();
     let names = if is_mac {
         egui::ModifierNames::SYMBOLS
@@ -81,7 +86,7 @@ pub fn shortcut_tip(ctx: &egui::Context, text: &str, shortcut: &egui::KeyboardSh
             ..egui::ModifierNames::NAMES
         }
     };
-    format!("{text} ({})", shortcut.format(&names, is_mac))
+    shortcut.format(&names, is_mac)
 }
 
 pub struct ViewerApp {
@@ -98,6 +103,10 @@ pub struct ViewerApp {
     pub activity: Option<String>,
     pub key: KeyState,
     pub settings: Settings,
+    /// The about window is open
+    pub about: bool,
+    /// What draws the app, for the about window
+    pub renderer: String,
     /// Chosen in the settings, kept between launches
     pub units: Units,
     pub theme: theme::Choice,
@@ -110,6 +119,8 @@ pub struct ViewerApp {
     open_at: Option<f64>,
     /// The file name of the open flight's log, and of the one opening
     flight_name: Option<String>,
+    /// The window's title, set when it changes
+    window_title: String,
     opening: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
     screenshot: Option<Screenshot>,
@@ -160,6 +171,8 @@ impl ViewerApp {
             activity: None,
             key: KeyState::Loading,
             settings: Settings::default(),
+            about: false,
+            renderer: crate::about::renderer(cc.wgpu_render_state.as_ref()),
             units: cc
                 .storage
                 .and_then(|storage| eframe::get_value(storage, UNITS_KEY))
@@ -170,6 +183,7 @@ impl ViewerApp {
             jobs: Jobs::new(&cc.egui_ctx),
             open_at: None,
             flight_name: None,
+            window_title: String::new(),
             opening: None,
             #[cfg(not(target_arch = "wasm32"))]
             screenshot: None,
@@ -297,6 +311,24 @@ impl ViewerApp {
                     done: work.await,
                 }
             }),
+        }
+    }
+
+    /// Names the window after the open flight, else after the app
+    fn name_window(&mut self, ctx: &egui::Context) {
+        let title = match self.session.flight() {
+            Some(flight) => {
+                let name = shell::title(flight);
+                match flight.summary.start {
+                    Some(start) => format!("{name} — {}", start.format("%Y-%m-%d %H:%M")),
+                    None => name,
+                }
+            }
+            None => crate::TITLE.to_owned(),
+        };
+        if title != self.window_title {
+            crate::window::set_title(ctx, &title);
+            self.window_title = title;
         }
     }
 
@@ -613,6 +645,9 @@ impl eframe::App for ViewerApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        #[cfg(target_os = "macos")]
+        crate::window::place_buttons(_frame, ui.ctx(), shell::BAR_CENTER);
+        self.name_window(ui.ctx());
         shell::ui(self, ui);
     }
 

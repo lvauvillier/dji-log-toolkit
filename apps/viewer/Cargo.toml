@@ -1,7 +1,7 @@
 [package]
 name = "dji-log-viewer"
 version = "0.1.0"
-description = "Flight log viewer, on the desktop and in the browser"
+description = "DJI Log Viewer: advanced flight log analysis and forensics, on the desktop and in the browser"
 authors.workspace = true
 repository.workspace = true
 license.workspace = true
@@ -29,6 +29,13 @@ walkers = { workspace = true, features = ["mvt"] }
 keyring.workspace = true
 png.workspace = true
 pollster.workspace = true
+
+# The window's buttons, placed in the top bar
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-app-kit.workspace = true
+objc2-foundation.workspace = true
+raw-window-handle.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen.workspace = true

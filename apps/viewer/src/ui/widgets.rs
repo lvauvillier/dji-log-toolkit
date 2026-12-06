@@ -284,6 +284,82 @@ pub fn menu_heading(ui: &mut Ui, text: &str) {
     );
 }
 
+/// A row of a menu with its shortcut's keys on the right
+pub fn menu_shortcut_row(ui: &mut Ui, icon: Option<Icon>, label: &str, keys: &str) -> Response {
+    let response = menu_row(ui, icon, label, None, false);
+    ui.painter().text(
+        response.rect.right_center() - Vec2::new(8.0, 0.0),
+        egui::Align2::RIGHT_CENTER,
+        keys,
+        theme::body(12.0),
+        theme::ink_3(),
+    );
+    response
+}
+
+/// The frame of the app's windows over the content: the settings, the about window
+pub fn dialog_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(theme::panel())
+        .stroke(Stroke::new(1.0, theme::line()))
+        .corner_radius(CornerRadius::same(theme::PANEL_RADIUS))
+        .shadow(theme::shadow())
+        .inner_margin(egui::Margin::same(20))
+}
+
+/// A row of a menu that opens a submenu on its right, when hovered or clicked, in the frame of the
+/// app's menus. Returns what the submenu's contents return, while it is open.
+pub fn submenu_row<R>(
+    ui: &mut Ui,
+    icon: Option<Icon>,
+    label: &str,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> Option<R> {
+    // Room under the row, to keep it lit while its submenu is open and the pointer in it
+    let wash = ui.painter().add(egui::Shape::Noop);
+    let response = menu_row(ui, icon, label, None, false);
+    let open = egui::containers::menu::MenuState::from_ui(ui, |state, _| {
+        state.open_item
+            == Some(egui::containers::menu::SubMenu::id_from_widget_id(
+                response.id,
+            ))
+    });
+    if open && !response.hovered() {
+        ui.painter().set(
+            wash,
+            egui::epaint::RectShape::filled(
+                response.rect,
+                CornerRadius::same(theme::CONTROL_RADIUS),
+                theme::wash_hover(),
+            ),
+        );
+    }
+    // An arrow to the right, where the submenu opens
+    let tip = response.rect.right_center() - Vec2::new(10.0, 0.0);
+    ui.painter().line(
+        vec![tip + Vec2::new(-2.0, -3.5), tip, tip + Vec2::new(-2.0, 3.5)],
+        Stroke::new(1.5, theme::ink_3()),
+    );
+    let config = egui::containers::menu::MenuConfig::new()
+        .submenu_gap(2.0)
+        .style(|style: &mut egui::Style| {
+            style.spacing.menu_margin = egui::Margin::same(3);
+            style.spacing.item_spacing = Vec2::new(0.0, 2.0);
+            style.visuals.menu_corner_radius = CornerRadius::same(theme::CONTROL_RADIUS + 3);
+            style.visuals.popup_shadow = theme::shadow();
+            style.visuals.window_fill = theme::panel();
+            style.visuals.window_stroke = Stroke::new(1.0, theme::line());
+        });
+    // egui places the submenu from the margins of the menu it opens from, as its style gives
+    // them: the same as the frame of the app's menus, the two frames edge to edge, then the gap
+    ui.style_mut().spacing.menu_margin = egui::Margin::same(3);
+    ui.style_mut().visuals.window_stroke = Stroke::new(1.0, theme::line());
+    egui::containers::menu::SubMenu::new()
+        .config(config)
+        .show(ui, &response, add_contents)
+        .map(|inner| inner.inner)
+}
+
 /// The height of a menu row with a detail, and the room between its label and its detail
 const DETAIL_ROW_HEIGHT: f32 = 44.0;
 const DETAIL_GAP: f32 = 3.0;
@@ -420,7 +496,7 @@ fn check(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
 }
 
 /// A small downward chevron centered on a point
-fn chevron(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
+pub fn chevron(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
     let half = Vec2::new(3.5, 2.0);
     painter.line(
         vec![
@@ -496,11 +572,19 @@ pub enum Tone {
         reason = "part of the design system, used by the panels of v0.1"
     )]
     Accent,
+    #[expect(
+        dead_code,
+        reason = "part of the design system, used by the panels of v0.1"
+    )]
     Warning,
     Error,
 }
 
 /// A small label in a pill
+#[expect(
+    dead_code,
+    reason = "part of the design system, used by the panels of v0.1"
+)]
 pub fn badge(ui: &mut Ui, text: &str, tone: Tone) -> Response {
     let color = match tone {
         Tone::Neutral => theme::ink_2(),

@@ -1,6 +1,6 @@
 //! The settings window: the theme, the units and the DJI API key
 
-use egui::{CornerRadius, Frame, Margin, Stroke, Ui};
+use egui::{CornerRadius, Frame, Margin, Ui};
 
 use crate::key::{self, Stored};
 use crate::theme;
@@ -48,14 +48,8 @@ pub fn ui(
         return None;
     }
     let mut action = None;
-    let frame = Frame::new()
-        .fill(theme::panel())
-        .stroke(Stroke::new(1.0, theme::line()))
-        .corner_radius(CornerRadius::same(theme::PANEL_RADIUS))
-        .shadow(theme::shadow())
-        .inner_margin(Margin::same(20));
     let response = egui::Modal::new(egui::Id::unique("settings"))
-        .frame(frame)
+        .frame(widgets::dialog_frame())
         .show(ctx, |ui| {
             ui.set_width(440.0);
             ui.horizontal(|ui| {

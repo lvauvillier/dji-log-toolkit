@@ -1,4 +1,4 @@
-# Flight log viewer
+# DJI Log Viewer
 
 The viewer of DJI flight logs, on the desktop and in the browser from the same code (egui).
 

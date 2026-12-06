@@ -3,7 +3,9 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Flight log viewer</title>
+    <title>DJI Log Viewer</title>
+    <link data-trunk rel="copy-file" href="assets/brand/icon.svg">
+    <link rel="icon" type="image/svg+xml" href="icon.svg">
     <!-- wasm-opt must accept the wasm features Rust enables by default -->
     <link data-trunk rel="rust" data-bin="dji-log-viewer" data-wasm-opt="z"
         data-wasm-opt-params="--enable-bulk-memory --enable-bulk-memory-opt --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-multivalue --enable-reference-types">

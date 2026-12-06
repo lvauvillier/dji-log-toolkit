@@ -1,5 +1,6 @@
 //! The flight log viewer, on the desktop and in the browser from the same code.
 
+mod about;
 mod app;
 mod export;
 mod files;
@@ -12,18 +13,39 @@ mod shell;
 mod theme;
 mod ui;
 mod units;
+mod window;
 
+/// The app's name: the window's title without a flight, and the brand of the web page
+const TITLE: &str = "DJI Log Viewer";
+
+/// The app's icon, for the window and the Dock: on the web the page's icon is `icon.svg`
 #[cfg(not(target_arch = "wasm32"))]
-const TITLE: &str = "Flight log viewer";
+fn icon() -> egui::IconData {
+    const SIZE: u32 = 256;
+    egui::IconData {
+        rgba: ui::logo::icon_rgba(SIZE),
+        width: SIZE,
+        height: SIZE,
+    }
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
+    let viewport = egui::ViewportBuilder::default()
+        .with_title(TITLE)
+        .with_inner_size([1280.0, 800.0])
+        .with_min_inner_size([720.0, 480.0])
+        .with_drag_and_drop(true)
+        .with_icon(icon());
+    // On macOS the top bar is the title bar: the content goes under it, the window's buttons over
+    // the top bar, as in the system's own apps
+    #[cfg(target_os = "macos")]
+    let viewport = viewport
+        .with_fullsize_content_view(true)
+        .with_titlebar_shown(false)
+        .with_title_shown(false);
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(TITLE)
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([720.0, 480.0])
-            .with_drag_and_drop(true),
+        viewport,
         // A screenshot is taken at the first size, not at the size the user left
         persist_window: std::env::var_os("VIEWER_SCREENSHOT").is_none(),
         ..Default::default()
