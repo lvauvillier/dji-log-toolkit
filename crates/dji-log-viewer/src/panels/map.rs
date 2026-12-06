@@ -11,7 +11,7 @@ use flight_model::{Angle, Channel, EventKind, FlightLog, Quantity};
 use flight_session::{Call, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use walkers::sources::{Attribution, Mapterhorn, OpenFreeMap, TileUrls};
+use walkers::sources::{Attribution, TileUrls};
 use walkers::{
     lon_lat, Color, DemEncoding, HttpOptions, HttpSource, HttpTiles, Map, MapMemory, Palette,
     Position, Projector, StyledSources, TileId, Tiles, Waymark,
@@ -91,36 +91,169 @@ impl Basemap {
     }
 }
 
-/// Esri's World Imagery, free to use with its credit
-struct EsriWorldImagery;
+/// A server of map tiles, and the credit its terms ask for
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TileServer {
+    /// With `{z}`, `{x}` and `{y}` in it
+    pub url: String,
+    pub credit: String,
+    pub credit_url: String,
+    #[serde(default = "TileServer::default_size")]
+    pub tile_size: u32,
+    #[serde(default = "TileServer::default_zoom")]
+    pub max_zoom: u8,
+}
 
-impl TileUrls for EsriWorldImagery {
-    fn tile_url(&self, tile: TileId) -> String {
-        // Rows before columns
-        format!(
-            "https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{}/{}/{}",
-            tile.zoom, tile.y, tile.x
-        )
+impl TileServer {
+    fn default_size() -> u32 {
+        256
     }
 
-    fn attribution(&self) -> Attribution {
-        Attribution {
-            text: "Esri, Maxar, Earthstar Geographics, and the GIS User Community",
-            url: "https://www.esri.com/en-us/legal/terms/full-master-agreement",
-            logo_light: None,
-            logo_dark: None,
+    fn default_zoom() -> u8 {
+        19
+    }
+
+    /// Vector tiles of OpenMapTiles' schema, by OpenFreeMap
+    pub fn open_free_map() -> Self {
+        TileServer {
+            url: "https://tiles.openfreemap.org/planet/20251217_001001_pt/{z}/{x}/{y}.pbf".into(),
+            credit: "OpenFreeMap © OpenMapTiles Data from OpenStreetMap".into(),
+            credit_url: "https://openfreemap.org".into(),
+            tile_size: 512,
+            max_zoom: 14,
         }
     }
 
+    /// Elevation in Terrarium's encoding, by Mapterhorn
+    pub fn mapterhorn() -> Self {
+        TileServer {
+            url: "https://tiles.mapterhorn.com/{z}/{x}/{y}.webp".into(),
+            credit: "Mapterhorn".into(),
+            credit_url: "https://mapterhorn.com/attribution".into(),
+            tile_size: 512,
+            // Only some places, the Alps for example; where a tile is missing, a lower zoom
+            // level's is drawn instead
+            max_zoom: 17,
+        }
+    }
+
+    /// Esri's World Imagery, free to use with its credit
+    pub fn esri_world_imagery() -> Self {
+        TileServer {
+            // Rows before columns
+            url: "https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}".into(),
+            credit: "Esri, Maxar, Earthstar Geographics, and the GIS User Community".into(),
+            credit_url: "https://www.esri.com/en-us/legal/terms/full-master-agreement".into(),
+            tile_size: 256,
+            max_zoom: 19,
+        }
+    }
+}
+
+/// Where the map's tiles come from. A source left out leaves out the basemaps that need it: the
+/// vector tiles for the map and the terrain, the elevation for the terrain, the imagery for the
+/// satellite. Without any, the map draws the track alone and makes no request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MapSources {
+    /// Vector tiles of OpenMapTiles' schema, drawn in the theme's colors
+    pub vector: Option<TileServer>,
+    /// Elevation in Terrarium's encoding, for the hill shading and the contour lines
+    pub elevation: Option<TileServer>,
+    /// Aerial imagery
+    pub satellite: Option<TileServer>,
+}
+
+impl Default for MapSources {
+    fn default() -> Self {
+        MapSources {
+            vector: Some(TileServer::open_free_map()),
+            elevation: Some(TileServer::mapterhorn()),
+            satellite: Some(TileServer::esri_world_imagery()),
+        }
+    }
+}
+
+impl MapSources {
+    /// No basemap, and no request
+    pub fn none() -> Self {
+        MapSources {
+            vector: None,
+            elevation: None,
+            satellite: None,
+        }
+    }
+}
+
+/// A server's tiles, for walkers
+struct Urls {
+    url: String,
+    credit: Attribution,
+    tile_size: u32,
+    max_zoom: u8,
+}
+
+impl Urls {
+    fn new(server: &TileServer) -> Self {
+        Urls {
+            url: server.url.clone(),
+            credit: Attribution {
+                text: forever(&server.credit),
+                url: forever(&server.credit_url),
+                logo_light: None,
+                logo_dark: None,
+            },
+            tile_size: server.tile_size,
+            max_zoom: server.max_zoom,
+        }
+    }
+}
+
+/// A text for as long as the program runs, which walkers' credits need: each text once
+fn forever(text: &str) -> &'static str {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+    static TEXTS: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+    let mut texts = TEXTS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(text) = texts.get(text) {
+        return text;
+    }
+    let text: &'static str = Box::leak(text.to_owned().into_boxed_str());
+    texts.insert(text);
+    text
+}
+
+impl TileUrls for Urls {
+    fn tile_url(&self, tile: TileId) -> String {
+        self.url
+            .replace("{z}", &tile.zoom.to_string())
+            .replace("{x}", &tile.x.to_string())
+            .replace("{y}", &tile.y.to_string())
+    }
+
+    fn attribution(&self) -> Attribution {
+        self.credit.clone()
+    }
+
+    fn tile_size(&self) -> u32 {
+        self.tile_size
+    }
+
     fn max_zoom(&self) -> u8 {
-        19
+        self.max_zoom
     }
 }
 
 /// The map's state between frames
 pub struct MapView {
-    tiles: StyledSources,
-    satellite: HttpTiles,
+    /// The vector tiles and the elevation, if given
+    tiles: Option<StyledSources>,
+    elevation: bool,
+    satellite: Option<HttpTiles>,
+    /// Chosen by the user, shown if its sources are there
     pub basemap: Basemap,
     memory: MapMemory,
     color_by: ColorBy,
@@ -135,17 +268,29 @@ pub struct MapView {
 }
 
 impl MapView {
-    pub fn new(ctx: &egui::Context) -> Self {
-        let relief = true;
+    pub fn new(ctx: &egui::Context, sources: &MapSources) -> Self {
+        let elevation = sources.vector.is_some() && sources.elevation.is_some();
+        let relief = elevation;
         let palette = theme::palette();
-        let basemap = HttpSource::new(OpenFreeMap, HttpOptions::default(), ctx.clone());
-        let terrain = HttpSource::new(Mapterhorn, HttpOptions::default(), ctx.clone())
-            .with_elevation(DemEncoding::Terrarium);
+        let http = |server| HttpSource::new(Urls::new(server), HttpOptions::default(), ctx.clone());
+        let tiles = sources.vector.as_ref().map(|vector| {
+            let tiles = StyledSources::new(style(relief, &palette), ctx.clone())
+                .with_tiled_source("openmaptiles", http(vector));
+            match &sources.elevation {
+                Some(server) => tiles.with_tiled_source(
+                    "terrain",
+                    http(server).with_elevation(DemEncoding::Terrarium),
+                ),
+                None => tiles,
+            }
+        });
         MapView {
-            tiles: StyledSources::new(style(relief, &palette), ctx.clone())
-                .with_tiled_source("openmaptiles", basemap)
-                .with_tiled_source("terrain", terrain),
-            satellite: HttpTiles::new(EsriWorldImagery, ctx.clone()),
+            tiles,
+            elevation,
+            satellite: sources
+                .satellite
+                .as_ref()
+                .map(|server| HttpTiles::new(Urls::new(server), ctx.clone())),
             basemap: Basemap::default(),
             memory: MapMemory::default(),
             color_by: ColorBy::Speed,
@@ -159,16 +304,46 @@ impl MapView {
 
     /// Whether tiles are being fetched or drawn
     pub fn is_loading(&self) -> bool {
-        match self.basemap {
-            Basemap::Map | Basemap::Terrain => self.tiles.stats().in_progress > 0,
-            Basemap::Satellite => self.satellite.stats().in_progress > 0,
+        match self.shown() {
+            Some(Basemap::Map | Basemap::Terrain) => self
+                .tiles
+                .as_ref()
+                .is_some_and(|t| t.stats().in_progress > 0),
+            Some(Basemap::Satellite) => self
+                .satellite
+                .as_ref()
+                .is_some_and(|t| t.stats().in_progress > 0),
+            None => false,
         }
+    }
+
+    /// The basemaps whose sources are there
+    fn available(&self) -> Vec<Basemap> {
+        Basemap::ALL
+            .into_iter()
+            .filter(|basemap| match basemap {
+                Basemap::Map => self.tiles.is_some(),
+                Basemap::Terrain => self.elevation,
+                Basemap::Satellite => self.satellite.is_some(),
+            })
+            .collect()
+    }
+
+    /// The one chosen, else the first one there
+    fn shown(&self) -> Option<Basemap> {
+        let available = self.available();
+        available
+            .contains(&self.basemap)
+            .then_some(self.basemap)
+            .or_else(|| available.first().copied())
     }
 
     fn restyle(&mut self, relief: bool, palette: theme::Palette) {
         self.relief = relief;
         self.palette = palette;
-        self.tiles.set_style(style(relief, &palette));
+        if let Some(tiles) = &mut self.tiles {
+            tiles.set_style(style(relief, &palette));
+        }
     }
 }
 
@@ -413,7 +588,8 @@ pub fn ui(
     {
         view.track = Some(Track::new(flight, view.color_by));
     }
-    let relief = view.basemap == Basemap::Terrain;
+    let shown = view.shown();
+    let relief = shown == Some(Basemap::Terrain);
     let palette = theme::palette();
     if relief != view.relief || palette != view.palette {
         view.restyle(relief, palette);
@@ -427,7 +603,6 @@ pub fn ui(
     let MapView {
         tiles,
         satellite,
-        basemap,
         memory,
         track,
         flown_only,
@@ -439,10 +614,12 @@ pub fn ui(
     let Some(track) = track.as_ref() else {
         return;
     };
-    let attributions = match basemap {
-        Basemap::Map | Basemap::Terrain => tiles.attributions(),
-        Basemap::Satellite => vec![satellite.attribution()],
-    };
+    let attributions = match shown {
+        Some(Basemap::Map | Basemap::Terrain) => tiles.as_ref().map(|t| t.attributions()),
+        Some(Basemap::Satellite) => satellite.as_ref().map(|t| vec![t.attribution()]),
+        None => None,
+    }
+    .unwrap_or_default();
     let mut seek = None;
     let mut follow = None;
 
@@ -452,17 +629,18 @@ pub fn ui(
             .map_or(lon_lat(0.0, 0.0), |(sw, ne)| middle(sw, ne))
     });
     let map = Map::new(None, memory, center);
-    let map = match basemap {
-        Basemap::Map | Basemap::Terrain => map.with_layer(tiles, 1.0),
-        Basemap::Satellite => map.with_layer(satellite, 1.0),
+    let map = match (shown, tiles, satellite) {
+        (Some(Basemap::Map | Basemap::Terrain), Some(tiles), _) => map.with_layer(tiles, 1.0),
+        (Some(Basemap::Satellite), _, Some(satellite)) => map.with_layer(satellite, 1.0),
+        _ => map,
     };
     let map = map
         .show(ui, |ui, response, projector, _memory| {
             let painter = ui.painter().with_clip_rect(response.rect);
             // Photos are dark and busy: the line keeps a dark edge on them in both themes
-            let casing = match basemap {
-                Basemap::Satellite => theme::DARK.sunken,
-                Basemap::Map | Basemap::Terrain => theme::sunken(),
+            let casing = match shown {
+                Some(Basemap::Satellite) => theme::DARK.sunken,
+                _ => theme::sunken(),
             };
             draw_track(&painter, projector, track, until, casing);
             draw_events(&painter, projector, flight, track);
@@ -545,15 +723,17 @@ fn controls(ui: &mut Ui, view: &mut MapView, map: Rect, switches: Switches) {
                     if let Some(index) = widgets::dropdown(ui, "map_color", &labels, selected) {
                         view.color_by = ColorBy::ALL[index];
                     }
-                    if switches.basemap {
-                        let labels = Basemap::ALL.map(Basemap::label);
-                        let selected = Basemap::ALL
+                    let available = view.available();
+                    if switches.basemap && available.len() > 1 {
+                        let labels: Vec<_> = available.iter().map(|b| b.label()).collect();
+                        let shown = view.shown();
+                        let selected = available
                             .iter()
-                            .position(|&b| b == view.basemap)
+                            .position(|&b| Some(b) == shown)
                             .unwrap_or(0);
                         if let Some(index) = widgets::dropdown(ui, "map_basemap", &labels, selected)
                         {
-                            view.basemap = Basemap::ALL[index];
+                            view.basemap = available[index];
                         }
                     }
                     if widgets::compact_icon_button(ui, Icon::Fit, "Fit the track").clicked() {
@@ -949,5 +1129,52 @@ fn credit_link(ui: &mut Ui, credit: &walkers::sources::Attribution) {
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if response.clicked() {
         ui.ctx().open_url(egui::OpenUrl::new_tab(credit.url));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_server_puts_the_tile_in_its_url() {
+        let urls = Urls::new(&TileServer::esri_world_imagery());
+        let url = urls.tile_url(TileId {
+            x: 3,
+            y: 5,
+            zoom: 7,
+        });
+        assert!(url.ends_with("/tile/7/5/3"), "{url}");
+    }
+
+    #[test]
+    fn the_basemaps_are_those_whose_sources_are_given() {
+        let ctx = egui::Context::default();
+        let all = MapView::new(&ctx, &MapSources::default());
+        assert_eq!(all.available(), Basemap::ALL);
+        let flat = MapView::new(
+            &ctx,
+            &MapSources {
+                elevation: None,
+                ..MapSources::default()
+            },
+        );
+        assert_eq!(flat.available(), [Basemap::Map, Basemap::Satellite]);
+        // Terrain chosen, the map shown instead
+        assert_eq!(flat.shown(), Some(Basemap::Map));
+        let none = MapView::new(&ctx, &MapSources::none());
+        assert_eq!(none.shown(), None);
+    }
+
+    #[test]
+    fn a_host_gives_its_own_servers() {
+        let sources: MapSources = serde_json::from_str(
+            r#"{"vector": null, "satellite": {"url": "https://tiles.example/{z}/{x}/{y}.jpg", "credit": "Example", "credit_url": "https://example.com"}}"#,
+        )
+        .unwrap();
+        assert_eq!(sources.vector, None);
+        assert_eq!(sources.elevation, Some(TileServer::mapterhorn()));
+        let satellite = sources.satellite.unwrap();
+        assert_eq!((satellite.tile_size, satellite.max_zoom), (256, 19));
     }
 }

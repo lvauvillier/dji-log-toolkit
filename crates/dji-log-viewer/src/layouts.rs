@@ -5,7 +5,7 @@ use egui::{Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, Vec2};
 use egui_tiles::{TileId, Tree};
 use serde::{Deserialize, Serialize};
 
-use crate::panels::{self, Pane, Template};
+use crate::panels::{self, Node, Pane, Template};
 use crate::theme;
 use crate::ui::icons::{self, Icon};
 use crate::ui::widgets;
@@ -46,29 +46,65 @@ impl Default for Layouts {
     }
 }
 
+/// A layout as a host gives it: a template, its own panels, or its panels with the template to
+/// reset them to. Named after its template, or `Layout`, without a name.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LayoutSpec {
+    pub name: Option<String>,
+    pub template: Option<Template>,
+    pub panels: Option<Node>,
+}
+
+impl LayoutSpec {
+    pub fn template(template: Template) -> Self {
+        LayoutSpec {
+            template: Some(template),
+            ..LayoutSpec::default()
+        }
+    }
+}
+
 impl Layouts {
-    /// Layouts from templates, `None` for an empty one; the last one open
-    pub fn of(templates: &[Option<Template>]) -> Self {
-        let mut layouts = Layouts {
+    fn none() -> Self {
+        Layouts {
             version: VERSION,
             tabs: Vec::new(),
             active: 0,
             next_id: 0,
             renaming: None,
-        };
+        }
+    }
+
+    /// Layouts from templates, `None` for an empty one; the last one open
+    pub fn of(templates: &[Option<Template>]) -> Self {
+        let mut layouts = Layouts::none();
         for &template in templates {
             layouts.add(template);
         }
         layouts
     }
 
-    /// What was saved, unless it is of another version or holds nothing
-    pub fn loaded(self) -> Self {
-        if self.version != VERSION || self.tabs.is_empty() {
+    /// The layouts a host gives, the first one open; the default ones without any
+    pub fn from_specs(specs: &[LayoutSpec]) -> Self {
+        if specs.is_empty() {
             return Layouts::default();
         }
+        let mut layouts = Layouts::none();
+        for spec in specs {
+            layouts.push(spec);
+        }
+        layouts.active = 0;
+        layouts
+    }
+
+    /// What was saved, unless it is of another version or holds nothing
+    pub fn loaded(self) -> Option<Self> {
+        if self.version != VERSION || self.tabs.is_empty() {
+            return None;
+        }
         let active = self.active.min(self.tabs.len() - 1);
-        Layouts { active, ..self }
+        Some(Layouts { active, ..self })
     }
 
     pub fn active_mut(&mut self) -> &mut Layout {
@@ -96,14 +132,31 @@ impl Layouts {
 
     /// Adds a layout after the others and opens it
     pub fn add(&mut self, template: Option<Template>) {
+        self.push(&LayoutSpec {
+            template,
+            ..LayoutSpec::default()
+        });
+    }
+
+    /// Adds a layout after the others and opens it
+    fn push(&mut self, spec: &LayoutSpec) {
         let id = self.take_id();
         let tree_id = Layouts::tree_id(id);
-        let base = template.map_or("Layout", Template::title);
+        let base = match (&spec.name, spec.template) {
+            (Some(name), _) => name.as_str(),
+            (None, Some(template)) => template.title(),
+            (None, None) => "Layout",
+        };
+        let tree = match (&spec.panels, spec.template) {
+            (Some(panels), _) => panels.tree(tree_id),
+            (None, Some(template)) => template.tree(tree_id),
+            (None, None) => Tree::empty(tree_id),
+        };
         let layout = Layout {
             id,
             name: self.unique_name(base),
-            template,
-            tree: template.map_or_else(|| Tree::empty(tree_id), |t| t.tree(tree_id)),
+            template: spec.template,
+            tree,
             maximized: None,
         };
         self.tabs.push(layout);
@@ -287,8 +340,15 @@ pub struct Bar {
 
 /// The tabs of the layouts, attached to the content's frame like the tabs of a folder, and the
 /// `+` that adds one, in `max_width` at most: tabs that don't fit get narrower, their names cut.
-/// Not `editable`, the tabs only open their layout.
-pub fn bar(ui: &mut Ui, layouts: &mut Layouts, max_width: f32, editable: bool) -> Bar {
+/// Not `editable`, the tabs only open their layout. The `+` offers an empty layout and the
+/// `templates`.
+pub fn bar(
+    ui: &mut Ui,
+    layouts: &mut Layouts,
+    max_width: f32,
+    editable: bool,
+    templates: &[Template],
+) -> Bar {
     let mut action = None;
     let mut bar = Bar::default();
     let font = theme::medium(14.0);
@@ -540,9 +600,11 @@ pub fn bar(ui: &mut Ui, layouts: &mut Layouts, max_width: f32, editable: bool) -
                 {
                     action = Some(Action::Add(None));
                 }
-                ui.add_space(4.0);
-                widgets::menu_heading(ui, "Templates");
-                for template in Template::ALL {
+                if !templates.is_empty() {
+                    ui.add_space(4.0);
+                    widgets::menu_heading(ui, "Templates");
+                }
+                for &template in templates {
                     if widgets::menu_row(
                         ui,
                         Some(template.icon()),
@@ -707,7 +769,7 @@ mod tests {
         let json = serde_json::to_string(&layouts).unwrap();
         assert!(json.contains("\"chart_states\""));
         let back: Layouts = serde_json::from_str(&json).unwrap();
-        let back = back.loaded();
+        let back = back.loaded().unwrap();
         assert_eq!(names(&back), ["Flight", "Battery"]);
         assert_eq!(back.active, 1);
 
@@ -746,11 +808,36 @@ mod tests {
     fn another_version_starts_again() {
         let mut layouts = Layouts::of(&[None, None]);
         layouts.version = VERSION + 1;
-        let loaded = layouts.loaded();
-        assert_eq!(
-            names(&loaded),
-            ["Flight", "Battery", "Controls", "Navigation"]
-        );
-        assert_eq!(loaded.active, 0);
+        assert!(layouts.loaded().is_none());
+    }
+
+    #[test]
+    fn a_host_gives_templates_and_its_own_panels() {
+        let specs: Vec<LayoutSpec> = serde_json::from_str(
+            r#"[
+                {"template": "battery"},
+                {"name": "Mine", "panels": {"row": ["map", {"tabs": ["chart_height", "nope"]}], "shares": [2, 1]}},
+                {"panels": "telemetry"}
+            ]"#,
+        )
+        .unwrap();
+        let layouts = Layouts::from_specs(&specs);
+        assert_eq!(names(&layouts), ["Battery", "Mine", "Layout"]);
+        assert_eq!(layouts.active, 0);
+        // The unknown panel left out, in no order
+        let mine = panels::panes(&layouts.tabs[1].tree);
+        assert_eq!(mine.len(), 2);
+        assert!(mine.contains(&Pane::Map));
+        assert!(mine.contains(&Pane::Chart(panels::charts::Chart::Height)));
+        assert_eq!(panels::panes(&layouts.tabs[2].tree), [Pane::Telemetry]);
+    }
+
+    #[test]
+    fn a_template_is_data_that_survives_a_round_trip() {
+        for template in Template::ALL {
+            let json = serde_json::to_string(&template.panels()).unwrap();
+            let back: Node = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, template.panels());
+        }
     }
 }

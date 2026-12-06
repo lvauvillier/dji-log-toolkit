@@ -10,10 +10,10 @@ use serde_json::{json, Value};
 
 use crate::features::{Feature, Features, Fixed};
 use crate::jobs::Jobs;
-use crate::layouts::{self, Layouts, Removed};
+use crate::layouts::{self, LayoutSpec, Layouts, Removed};
 use crate::panels::charts::ChartsView;
-use crate::panels::map::{self, Basemap, MapView};
-use crate::panels::{self, Edit, Panels};
+use crate::panels::map::{self, Basemap, MapSources, MapView};
+use crate::panels::{self, Edit, Pane, Panels, Template};
 use crate::shortcuts::NEW_LAYOUT;
 use crate::theme;
 use crate::timeline;
@@ -31,6 +31,15 @@ pub struct ViewerOptions {
     pub features: Features,
     /// The settings the host chose for its users: they win over the state
     pub fixed: Fixed,
+    /// The layouts of the first launch, and of a reset: the default ones without. The state's
+    /// win while the user may change them ([`Feature::LayoutEdit`]).
+    pub layouts: Option<Vec<LayoutSpec>>,
+    /// The templates the user may add a layout from: all of them without
+    pub templates: Option<Vec<Template>>,
+    /// The panels the user may add: all of them without
+    pub panels: Option<Vec<Pane>>,
+    /// Where the map's tiles come from
+    pub map: MapSources,
 }
 
 /// What a user changes in a viewer and finds again next time: the host keeps it where it wants,
@@ -40,8 +49,8 @@ pub struct ViewerOptions {
 pub struct ViewerState {
     pub theme: theme::Choice,
     pub units: Units,
-    /// The layouts as they were left: the default ones when saved by another version
-    pub layouts: Layouts,
+    /// The layouts as they were left: the host's when none, or saved by another version
+    pub layouts: Option<Layouts>,
     pub basemap: Basemap,
     /// The sticks of the remote controller over the map
     pub sticks: bool,
@@ -52,7 +61,7 @@ impl Default for ViewerState {
         ViewerState {
             theme: theme::Choice::default(),
             units: Units::default(),
-            layouts: Layouts::default(),
+            layouts: None,
             basemap: Basemap::default(),
             sticks: true,
         }
@@ -91,6 +100,10 @@ pub struct Viewer {
     toasts: Vec<Toast>,
     features: Features,
     fixed: Fixed,
+    /// The host's layouts, for a reset
+    default_layouts: Layouts,
+    templates: Vec<Template>,
+    catalog: Option<Vec<Pane>>,
     /// The state given at creation, whose settings the host fixed are kept for when it no
     /// longer does
     given: ViewerState,
@@ -108,12 +121,19 @@ impl Viewer {
         let given = options.state;
         let theme = fixed.theme.unwrap_or(given.theme);
         theme::apply(ctx, &options.palettes, theme);
-        let mut map = MapView::new(ctx);
+        let default_layouts = Layouts::from_specs(options.layouts.as_deref().unwrap_or_default());
+        let layouts = given
+            .layouts
+            .clone()
+            .filter(|_| options.features.has(Feature::LayoutEdit))
+            .and_then(Layouts::loaded)
+            .unwrap_or_else(|| default_layouts.clone());
+        let mut map = MapView::new(ctx, &options.map);
         map.basemap = fixed.basemap.unwrap_or(given.basemap);
         map.sticks = fixed.sticks.unwrap_or(given.sticks);
         Viewer {
             session,
-            layouts: given.layouts.clone().loaded(),
+            layouts,
             map,
             units: fixed.units.unwrap_or(given.units),
             theme,
@@ -124,6 +144,9 @@ impl Viewer {
             toasts: Vec::new(),
             features: options.features,
             fixed,
+            default_layouts,
+            templates: options.templates.unwrap_or_else(|| Template::ALL.to_vec()),
+            catalog: options.panels,
             given,
             jobs: Jobs::new(ctx),
             events: Vec::new(),
@@ -152,7 +175,12 @@ impl Viewer {
         ViewerState {
             theme: mine(fixed.theme.is_some(), given.theme, self.theme),
             units: mine(fixed.units.is_some(), given.units, self.units),
-            layouts: self.layouts.clone(),
+            // Not those of the host while the user may not change them
+            layouts: if self.has(Feature::LayoutEdit) {
+                Some(self.layouts.clone())
+            } else {
+                given.layouts.clone()
+            },
             basemap: mine(fixed.basemap.is_some(), given.basemap, self.map.basemap),
             sticks: mine(fixed.sticks.is_some(), given.sticks, self.map.sticks),
         }
@@ -277,7 +305,7 @@ impl Viewer {
 
     /// Back to the layouts of the first launch
     pub fn reset_layouts(&mut self) {
-        self.layouts = Layouts::default();
+        self.layouts = self.default_layouts.clone();
         self.toast("The default layouts are back.".into(), Tone::Neutral);
     }
 
@@ -366,7 +394,7 @@ impl Viewer {
             return;
         }
         let editable = self.has(Feature::LayoutEdit);
-        let bar = layouts::bar(ui, &mut self.layouts, max_width, editable);
+        let bar = layouts::bar(ui, &mut self.layouts, max_width, editable, &self.templates);
         self.layout_tab = bar.open;
         if let Some(removed) = bar.removed {
             self.removed(removed);
@@ -399,7 +427,8 @@ impl Viewer {
             if !self.features.has(Feature::PanelAdd) {
                 return;
             }
-            if let Some(pane) = panels::catalog_grid(ui, self.session.flight().map(|f| &**f)) {
+            let flight = self.session.flight().map(|f| &**f);
+            if let Some(pane) = panels::catalog_grid(ui, flight, self.catalog.as_deref()) {
                 panels::add_pane(tree, None, pane);
             }
             return;
@@ -412,6 +441,7 @@ impl Viewer {
             charts: &mut self.charts,
             units: self.units,
             features: &self.features,
+            catalog: self.catalog.as_deref(),
             switches: map::Switches {
                 basemap: self.fixed.basemap.is_none() && self.features.has(Feature::BasemapSwitch),
                 sticks: self.fixed.sticks.is_none(),
@@ -593,7 +623,7 @@ mod tests {
         assert_eq!(back.units, Units::Imperial);
         assert_eq!(back.basemap, Basemap::Satellite);
         assert!(!back.sticks);
-        assert_eq!(back.layouts.tabs.len(), state.layouts.tabs.len());
+        assert!(back.layouts.is_none());
     }
 
     #[test]
@@ -602,7 +632,31 @@ mod tests {
         assert_eq!(state.units, Units::Imperial);
         assert!(state.sticks);
         assert_eq!(state.basemap, Basemap::default());
-        assert_eq!(state.layouts.tabs.len(), Layouts::default().tabs.len());
+        assert!(state.layouts.is_none());
+    }
+
+    #[test]
+    fn the_hosts_layouts_show_unless_the_user_may_change_them() {
+        let saved = ViewerState {
+            layouts: Some(Layouts::of(&[None])),
+            ..ViewerState::default()
+        };
+        let host = Some(vec![LayoutSpec::template(Template::Battery)]);
+        let editable = viewer(ViewerOptions {
+            state: saved.clone(),
+            layouts: host.clone(),
+            ..ViewerOptions::default()
+        });
+        assert_eq!(editable.layouts.tabs[0].name, "Layout");
+        let fixed = viewer(ViewerOptions {
+            state: saved,
+            layouts: host,
+            features: Features::without([Feature::LayoutEdit]),
+            ..ViewerOptions::default()
+        });
+        assert_eq!(fixed.layouts.tabs[0].name, "Battery");
+        // What the user had is kept for when the host lets them change it again
+        assert_eq!(fixed.state().layouts.unwrap().tabs[0].name, "Layout");
     }
 
     fn viewer(options: ViewerOptions) -> Viewer {

@@ -84,7 +84,7 @@ fn stored_apart(cc: &eframe::CreationContext<'_>) -> ViewerState {
     ViewerState {
         theme: stored(cc, "theme").unwrap_or(default.theme),
         units: stored(cc, "units").unwrap_or(default.units),
-        layouts: stored(cc, "layouts").unwrap_or(default.layouts),
+        layouts: stored(cc, "layouts"),
         basemap: stored(cc, "basemap").unwrap_or(default.basemap),
         sticks: stored(cc, "sticks").unwrap_or(default.sticks),
     }
@@ -115,11 +115,11 @@ fn launch_state(mut state: ViewerState) -> ViewerState {
                     .find(|t| t.title().eq_ignore_ascii_case(name))
             })
             .collect();
-        state.layouts = dji_log_viewer::layouts::Layouts::of(&templates);
+        state.layouts = Some(dji_log_viewer::layouts::Layouts::of(&templates));
     }
     // The group of a panel shown alone, in the open layout
     if let Some(pane) = var_os("VIEWER_MAXIMIZE").and_then(|p| p.into_string().ok()) {
-        let layout = state.layouts.active_mut();
+        let layout = state.layouts.get_or_insert_default().active_mut();
         // Each panel in its group of tabs, as once drawn
         layout.tree.simplify(&egui_tiles::SimplificationOptions {
             all_panes_must_have_tabs: true,
@@ -165,6 +165,12 @@ impl ViewerApp {
             state,
             #[cfg(not(target_arch = "wasm32"))]
             features: launch_features(),
+            // `none`: the map without tiles, as a host that makes no outside request
+            #[cfg(not(target_arch = "wasm32"))]
+            map: match std::env::var("VIEWER_MAP").as_deref() {
+                Ok("none") => dji_log_viewer::panels::map::MapSources::none(),
+                _ => Default::default(),
+            },
             ..ViewerOptions::default()
         };
         // The vector map draws with wgpu, which eframe always uses here

@@ -186,109 +186,198 @@ impl Template {
         }
     }
 
+    /// Its panels, in the format a host gives its own layouts in
+    pub fn panels(self) -> Node {
+        use charts::Chart::*;
+        let chart = |chart| Node::Panel(Pane::Chart(chart));
+        let charts = |list: &[charts::Chart]| list.iter().map(|&c| chart(c)).collect();
+        match self {
+            // The whole flight: the map, large, above the states; on the right, the telemetry,
+            // the events and details as tabs, then the attitude. The charts are in the layouts
+            // of their subjects.
+            Template::Flight => Node::row(
+                vec![
+                    Node::column(vec![Node::Panel(Pane::Map), chart(States)], &[3.0, 1.0]),
+                    Node::column(
+                        vec![
+                            Node::Panel(Pane::Telemetry),
+                            Node::Tabs {
+                                tabs: vec![Node::Panel(Pane::Events), Node::Panel(Pane::Details)],
+                            },
+                            Node::Panel(Pane::Attitude),
+                        ],
+                        &[1.4, 1.3, 1.0],
+                    ),
+                ],
+                &[3.0, 1.0],
+            ),
+            Template::Battery => Node::column(
+                vec![
+                    chart(Battery),
+                    Node::Grid {
+                        grid: charts(&[Voltage, Current, Temperature, Cells(1)]),
+                    },
+                ],
+                &[1.0, 2.0],
+            ),
+            Template::Controls => Node::column(
+                vec![
+                    Node::row(
+                        vec![Node::Panel(Pane::Sticks), Node::Panel(Pane::Attitude)],
+                        &[],
+                    ),
+                    chart(Sticks),
+                    chart(Gimbal),
+                    chart(Attitude),
+                ],
+                &[1.6, 1.0, 1.0, 1.0],
+            ),
+            Template::Navigation => Node::row(
+                vec![
+                    Node::Grid {
+                        grid: charts(&[Height, Speed, DistanceToHome, Gps, Signal, Obstacles]),
+                    },
+                    Node::Panel(Pane::Map),
+                ],
+                &[2.0, 1.0],
+            ),
+        }
+    }
+
     /// The tree of tiles, under `id`
     pub fn tree(self, id: egui::Id) -> egui_tiles::Tree<Pane> {
-        use charts::Chart;
-        let mut tiles = Tiles::default();
-        let root = match self {
-            Template::Flight => flight(&mut tiles),
-            Template::Battery => {
-                let charge = tiles.insert_pane(Pane::Chart(Chart::Battery));
-                let charts = grid(
-                    &mut tiles,
-                    &[
-                        Chart::Voltage,
-                        Chart::Current,
-                        Chart::Temperature,
-                        Chart::Cells(1),
-                    ],
-                );
-                let root = tiles.insert_vertical_tile(vec![charge, charts]);
-                set_shares(&mut tiles, root, &[(charge, 1.0), (charts, 2.0)]);
-                root
-            }
-            Template::Controls => {
-                let sticks = tiles.insert_pane(Pane::Sticks);
-                let attitude = tiles.insert_pane(Pane::Attitude);
-                let top = tiles.insert_horizontal_tile(vec![sticks, attitude]);
-                let inputs = tiles.insert_pane(Pane::Chart(Chart::Sticks));
-                let gimbal = tiles.insert_pane(Pane::Chart(Chart::Gimbal));
-                let angles = tiles.insert_pane(Pane::Chart(Chart::Attitude));
-                let root = tiles.insert_vertical_tile(vec![top, inputs, gimbal, angles]);
-                set_shares(
-                    &mut tiles,
-                    root,
-                    &[(top, 1.6), (inputs, 1.0), (gimbal, 1.0), (angles, 1.0)],
-                );
-                root
-            }
-            Template::Navigation => {
-                let charts = grid(
-                    &mut tiles,
-                    &[
-                        Chart::Height,
-                        Chart::Speed,
-                        Chart::DistanceToHome,
-                        Chart::Gps,
-                        Chart::Signal,
-                        Chart::Obstacles,
-                    ],
-                );
-                let map = tiles.insert_pane(Pane::Map);
-                let root = tiles.insert_horizontal_tile(vec![charts, map]);
-                set_shares(&mut tiles, root, &[(charts, 2.0), (map, 1.0)]);
-                root
-            }
-        };
-        egui_tiles::Tree::new(id, root, tiles)
+        self.panels().tree(id)
     }
 }
 
-/// Charts in a grid, of two columns while two of them show (`grid_auto_column_count`)
-fn grid(tiles: &mut Tiles<Pane>, charts: &[charts::Chart]) -> TileId {
-    let charts = charts
-        .iter()
-        .map(|&chart| tiles.insert_pane(Pane::Chart(chart)))
-        .collect();
-    tiles.insert_grid_tile(charts)
+/// Panels and how they share their room: a layout as data. In JSON, a panel is its id
+/// (`"map"`), and a group an object: `{"row": [...], "shares": [3, 1]}`, `{"column": [...]}`,
+/// `{"tabs": [...]}` or `{"grid": [...]}`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+pub enum Node {
+    Panel(Pane),
+    /// Side by side, each taking its share of the width: equal shares without
+    Row {
+        row: Vec<Node>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        shares: Vec<f32>,
+    },
+    /// One above the other, each taking its share of the height
+    Column {
+        column: Vec<Node>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        shares: Vec<f32>,
+    },
+    /// Tabs, the first one open
+    Tabs {
+        tabs: Vec<Node>,
+    },
+    /// A grid, of two columns while two panels show
+    Grid {
+        grid: Vec<Node>,
+    },
+}
+
+impl Node {
+    pub fn row(row: Vec<Node>, shares: &[f32]) -> Node {
+        Node::Row {
+            row,
+            shares: shares.to_vec(),
+        }
+    }
+
+    pub fn column(column: Vec<Node>, shares: &[f32]) -> Node {
+        Node::Column {
+            column,
+            shares: shares.to_vec(),
+        }
+    }
+
+    /// Its tree of tiles, under `id`; panels unknown to this version are left out
+    pub fn tree(&self, id: egui::Id) -> egui_tiles::Tree<Pane> {
+        let mut tiles = Tiles::default();
+        match self.insert(&mut tiles) {
+            Some(root) => egui_tiles::Tree::new(id, root, tiles),
+            None => egui_tiles::Tree::empty(id),
+        }
+    }
+
+    /// Its children first, then itself; nothing for a group left without a known panel
+    fn insert(&self, tiles: &mut Tiles<Pane>) -> Option<TileId> {
+        fn children(tiles: &mut Tiles<Pane>, nodes: &[Node]) -> Vec<TileId> {
+            nodes.iter().filter_map(|node| node.insert(tiles)).collect()
+        }
+        // The shares of the children kept, a share staying with its node
+        fn kept(nodes: &[Node], shares: &[f32]) -> Vec<f32> {
+            nodes
+                .iter()
+                .zip(shares.iter().copied().chain(std::iter::repeat(1.0)))
+                .filter(|(node, _)| node.has_panel())
+                .map(|(_, share)| share)
+                .collect()
+        }
+        let (tile, children, shares) = match self {
+            Node::Panel(Pane::Unknown) => return None,
+            Node::Panel(pane) => return Some(tiles.insert_pane(*pane)),
+            Node::Tabs { tabs } => {
+                let tabs = children(tiles, tabs);
+                return (!tabs.is_empty()).then(|| tiles.insert_tab_tile(tabs));
+            }
+            Node::Grid { grid } => {
+                let grid = children(tiles, grid);
+                return (!grid.is_empty()).then(|| tiles.insert_grid_tile(grid));
+            }
+            Node::Row { row, shares } => {
+                let ids = children(tiles, row);
+                if ids.is_empty() {
+                    return None;
+                }
+                (
+                    tiles.insert_horizontal_tile(ids.clone()),
+                    ids,
+                    kept(row, shares),
+                )
+            }
+            Node::Column { column, shares } => {
+                let ids = children(tiles, column);
+                if ids.is_empty() {
+                    return None;
+                }
+                (
+                    tiles.insert_vertical_tile(ids.clone()),
+                    ids,
+                    kept(column, shares),
+                )
+            }
+        };
+        if let Some(egui_tiles::Tile::Container(egui_tiles::Container::Linear(linear))) =
+            tiles.get_mut(tile)
+        {
+            if shares.iter().any(|&share| share != 1.0) {
+                for (child, share) in children.into_iter().zip(shares) {
+                    linear.shares.set_share(child, share);
+                }
+            }
+        }
+        Some(tile)
+    }
+
+    /// Whether a panel this version knows is in it
+    fn has_panel(&self) -> bool {
+        match self {
+            Node::Panel(pane) => *pane != Pane::Unknown,
+            Node::Row { row: nodes, .. }
+            | Node::Column { column: nodes, .. }
+            | Node::Tabs { tabs: nodes }
+            | Node::Grid { grid: nodes } => nodes.iter().any(Node::has_panel),
+        }
+    }
 }
 
 /// The columns of a grid: two, or one when a single tile shows (the others hidden by full
 /// screen)
 const GRID_COLUMNS: usize = 2;
-
-/// The whole flight: the map, large, above the states; on the right, the telemetry, the events
-/// and details as tabs, then the attitude. The charts are in the layouts of their subjects.
-fn flight(tiles: &mut Tiles<Pane>) -> TileId {
-    let map = tiles.insert_pane(Pane::Map);
-    let states = tiles.insert_pane(Pane::Chart(charts::Chart::States));
-    let left = tiles.insert_vertical_tile(vec![map, states]);
-    let telemetry = tiles.insert_pane(Pane::Telemetry);
-    let events = tiles.insert_pane(Pane::Events);
-    let details = tiles.insert_pane(Pane::Details);
-    let lists = tiles.insert_tab_tile(vec![events, details]);
-    let attitude = tiles.insert_pane(Pane::Attitude);
-    let right = tiles.insert_vertical_tile(vec![telemetry, lists, attitude]);
-    let root = tiles.insert_horizontal_tile(vec![left, right]);
-    set_shares(tiles, left, &[(map, 3.0), (states, 1.0)]);
-    set_shares(
-        tiles,
-        right,
-        &[(telemetry, 1.4), (lists, 1.3), (attitude, 1.0)],
-    );
-    set_shares(tiles, root, &[(left, 3.0), (right, 1.0)]);
-    root
-}
-
-fn set_shares(tiles: &mut Tiles<Pane>, linear: TileId, shares: &[(TileId, f32)]) {
-    if let Some(egui_tiles::Tile::Container(egui_tiles::Container::Linear(linear))) =
-        tiles.get_mut(linear)
-    {
-        for &(child, share) in shares {
-            linear.shares.set_share(child, share);
-        }
-    }
-}
 
 /// The panels of a tree
 pub fn panes(tree: &egui_tiles::Tree<Pane>) -> Vec<Pane> {
@@ -427,6 +516,8 @@ pub struct Panels<'a> {
     pub charts: &'a mut charts::ChartsView,
     pub units: Units,
     pub features: &'a Features,
+    /// The panels the user may add: all of them without
+    pub catalog: Option<&'a [Pane]>,
     pub switches: map::Switches,
     /// Commands the panels ask for, run once the frame is drawn
     pub calls: &'a mut Vec<Call>,
@@ -708,9 +799,8 @@ impl Behavior<Pane> for Panels<'_> {
             .align(egui::RectAlign::BOTTOM_END)
             .frame(widgets::popup_frame())
             .show(|ui| {
-                if let Some(pane) =
-                    catalog_menu(ui, &self.present, self.session.flight().map(|f| &**f))
-                {
+                let flight = self.session.flight().map(|f| &**f);
+                if let Some(pane) = catalog_menu(ui, &self.present, flight, self.catalog) {
                     self.edits.push(if self.present.contains(&pane) {
                         Edit::Show(pane)
                     } else {
@@ -754,7 +844,12 @@ impl Behavior<Pane> for Panels<'_> {
 
 /// The catalog as a menu, the panels already there checked, those without data in the flight
 /// disabled. Returns the one chosen.
-pub fn catalog_menu(ui: &mut Ui, present: &[Pane], flight: Option<&FlightLog>) -> Option<Pane> {
+pub fn catalog_menu(
+    ui: &mut Ui,
+    present: &[Pane],
+    flight: Option<&FlightLog>,
+    catalog: Option<&[Pane]>,
+) -> Option<Pane> {
     let mut chosen = None;
     ui.set_width(220.0);
     // Taller than a small window: it scrolls
@@ -763,12 +858,12 @@ pub fn catalog_menu(ui: &mut Ui, present: &[Pane], flight: Option<&FlightLog>) -
         .max_height(max_height)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::new(0.0, 2.0);
-            for (index, (group, panes)) in CATALOG.iter().enumerate() {
+            for (index, (group, panes)) in offered(catalog).into_iter().enumerate() {
                 if index > 0 {
                     ui.add_space(4.0);
                 }
                 widgets::menu_heading(ui, group);
-                for &pane in *panes {
+                for pane in panes {
                     let checked = present.contains(&pane);
                     let enabled = pane.has_data(flight);
                     let row = ui.add_enabled_ui(enabled, |ui| {
@@ -787,19 +882,42 @@ pub fn catalog_menu(ui: &mut Ui, present: &[Pane], flight: Option<&FlightLog>) -
     chosen
 }
 
+/// The groups of the catalog with the panels the host offers, all of them without
+fn offered(catalog: Option<&[Pane]>) -> Vec<(&'static str, Vec<Pane>)> {
+    CATALOG
+        .iter()
+        .map(|(group, panes)| {
+            let panes = panes
+                .iter()
+                .copied()
+                .filter(|pane| catalog.is_none_or(|catalog| catalog.contains(pane)))
+                .collect::<Vec<_>>();
+            (*group, panes)
+        })
+        .filter(|(_, panes)| !panes.is_empty())
+        .collect()
+}
+
 /// Why a panel of the catalog is disabled
 const NO_DATA: &str = "No data in this flight";
 
 /// The catalog as a grid of cards, for an empty layout. Returns the panel chosen.
-pub fn catalog_grid(ui: &mut Ui, flight: Option<&FlightLog>) -> Option<Pane> {
+pub fn catalog_grid(
+    ui: &mut Ui,
+    flight: Option<&FlightLog>,
+    catalog: Option<&[Pane]>,
+) -> Option<Pane> {
     let mut chosen = None;
     let rect = ui.available_rect_before_wrap();
     let card = egui::Vec2::new(132.0, 92.0);
     let gap = 10.0;
-    let all: Vec<Pane> = CATALOG
-        .iter()
-        .flat_map(|(_, p)| p.iter().copied())
+    let all: Vec<Pane> = offered(catalog)
+        .into_iter()
+        .flat_map(|(_, panes)| panes)
         .collect();
+    if all.is_empty() {
+        return None;
+    }
     let columns = (((rect.width() - 48.0 + gap) / (card.x + gap)).floor() as usize)
         .clamp(1, 5)
         .min(all.len());
