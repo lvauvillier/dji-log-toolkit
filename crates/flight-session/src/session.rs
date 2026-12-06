@@ -13,9 +13,27 @@ use crate::{
 /// Slowest and fastest playback
 pub const SPEEDS: Range<f64> = 0.1..10.0;
 
-/// What the viewer, the CLI or the MCP server works on: the open flight and its playback. It has
-/// no backend: a flight is given to it, or imported from a file brought with `flight_open`. View
-/// state (panel sizes, the layout) belongs to the viewer.
+/// What the session's commands changed since the journal was last read: each at most once, with
+/// its value read from the session
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Changes {
+    /// A flight opened, or closed
+    pub flight: bool,
+    pub playhead: bool,
+    pub playing: bool,
+    pub speed: bool,
+    pub selection: bool,
+}
+
+impl Changes {
+    pub fn is_empty(&self) -> bool {
+        *self == Changes::default()
+    }
+}
+
+/// What the viewer works on: the open flight and its playback. It has no backend: a flight is
+/// given to it, or imported from a file brought with `flight_open`. View state (panel sizes, the
+/// layout) belongs to the viewer.
 pub struct Session {
     /// Where the keychains of an encrypted log come from
     keychains: Arc<dyn KeychainProvider>,
@@ -25,6 +43,8 @@ pub struct Session {
     playing: bool,
     speed: f64,
     selection: Option<Range<f64>>,
+    /// What changed since [`Session::changes`] was last called
+    changes: Changes,
 }
 
 impl Session {
@@ -37,7 +57,13 @@ impl Session {
             playing: false,
             speed: 1.0,
             selection: None,
+            changes: Changes::default(),
         }
+    }
+
+    /// What changed since the last call: the viewer reads it once per frame
+    pub fn changes(&mut self) -> Changes {
+        std::mem::take(&mut self.changes)
     }
 
     /// Where `flight_open` gets the keychains of an encrypted log: the host's, or the DJI API
@@ -118,7 +144,7 @@ impl Session {
         done.and_then(|apply| apply(self))
     }
 
-    /// Runs a call to its end: for the CLI and the MCP server, which own their session
+    /// Runs a call to its end: for a host that owns its session, with no viewer
     pub async fn run(&mut self, call: Call) -> Result<Value, CommandError> {
         match self.dispatch(call) {
             Dispatched::Done(result) => result,
@@ -135,11 +161,32 @@ impl Session {
             return false;
         }
         let end = self.end();
-        self.playhead = (self.playhead + dt * self.speed).min(end);
+        self.set_playhead((self.playhead + dt * self.speed).min(end));
         if self.playhead >= end {
-            self.playing = false;
+            self.set_playing_flag(false);
         }
         true
+    }
+
+    fn set_playhead(&mut self, t: f64) {
+        if t != self.playhead {
+            self.playhead = t;
+            self.changes.playhead = true;
+        }
+    }
+
+    fn set_playing_flag(&mut self, playing: bool) {
+        if playing != self.playing {
+            self.playing = playing;
+            self.changes.playing = true;
+        }
+    }
+
+    fn set_selection_range(&mut self, selection: Option<Range<f64>>) {
+        if selection != self.selection {
+            self.selection = selection;
+            self.changes.selection = true;
+        }
     }
 
     fn end(&self) -> f64 {
@@ -156,42 +203,49 @@ impl Session {
 
     /// Opens a flight already imported, which the host gives
     pub fn set_flight(&mut self, log: Arc<FlightLog>) {
-        self.playhead = log.timeline.t.first().copied().unwrap_or(0.0);
+        self.set_playhead(log.timeline.t.first().copied().unwrap_or(0.0));
         self.flight = Some(log);
-        self.playing = false;
-        self.selection = None;
+        self.changes.flight = true;
+        self.set_playing_flag(false);
+        self.set_selection_range(None);
     }
 
     pub fn close_flight(&mut self) {
-        self.flight = None;
-        self.playing = false;
-        self.selection = None;
-        self.playhead = 0.0;
+        if self.flight.take().is_some() {
+            self.changes.flight = true;
+        }
+        self.set_playing_flag(false);
+        self.set_selection_range(None);
+        self.set_playhead(0.0);
     }
 
     // Changes made by the commands only
 
     /// The playhead, kept within the flight
     pub(crate) fn seek(&mut self, t: f64) -> f64 {
-        self.playhead = t.clamp(self.start(), self.end());
+        self.set_playhead(t.clamp(self.start(), self.end()));
         self.playhead
     }
 
     pub(crate) fn set_playing(&mut self, playing: bool) {
         // Playing from the end starts again
         if playing && self.playhead >= self.end() {
-            self.playhead = self.start();
+            self.set_playhead(self.start());
         }
-        self.playing = playing;
+        self.set_playing_flag(playing);
     }
 
     pub(crate) fn set_speed(&mut self, speed: f64) -> f64 {
-        self.speed = speed.clamp(SPEEDS.start, SPEEDS.end);
+        let speed = speed.clamp(SPEEDS.start, SPEEDS.end);
+        if speed != self.speed {
+            self.speed = speed;
+            self.changes.speed = true;
+        }
         self.speed
     }
 
     pub(crate) fn set_selection(&mut self, selection: Option<Range<f64>>) {
-        self.selection = selection;
+        self.set_selection_range(selection);
     }
 }
 

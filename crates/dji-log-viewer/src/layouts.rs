@@ -92,7 +92,7 @@ impl Layouts {
         }
         let mut layouts = Layouts::none();
         for spec in specs {
-            layouts.push(spec);
+            layouts.add_spec(spec);
         }
         layouts.active = 0;
         layouts
@@ -132,14 +132,14 @@ impl Layouts {
 
     /// Adds a layout after the others and opens it
     pub fn add(&mut self, template: Option<Template>) {
-        self.push(&LayoutSpec {
+        self.add_spec(&LayoutSpec {
             template,
             ..LayoutSpec::default()
         });
     }
 
     /// Adds a layout after the others and opens it
-    fn push(&mut self, spec: &LayoutSpec) {
+    pub fn add_spec(&mut self, spec: &LayoutSpec) {
         let id = self.take_id();
         let tree_id = Layouts::tree_id(id);
         let base = match (&spec.name, spec.template) {

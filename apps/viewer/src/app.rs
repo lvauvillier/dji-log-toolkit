@@ -465,6 +465,11 @@ impl eframe::App for ViewerApp {
         self.shortcuts(ctx);
         self.viewer.logic(ctx);
         for event in self.viewer.events() {
+            // `VIEWER_EVENTS=1`: what a host would be told, on the standard error
+            #[cfg(not(target_arch = "wasm32"))]
+            if std::env::var_os("VIEWER_EVENTS").is_some() {
+                eprintln!("{event:?}");
+            }
             // More kinds of events come with the host API: the app reads those it needs
             #[expect(clippy::single_match, reason = "the events will have more kinds")]
             match event {

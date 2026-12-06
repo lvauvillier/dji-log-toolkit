@@ -4,6 +4,7 @@
 //! reads what happened in it with [`Viewer::events`]. The work of its commands (opening a log, an
 //! export) runs off the UI thread by itself.
 
+pub mod commands;
 pub mod features;
 pub mod jobs;
 pub mod layouts;

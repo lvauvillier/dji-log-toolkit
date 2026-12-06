@@ -2,9 +2,11 @@
 //! between frames. Its host draws its parts (the layouts' tabs, the panels, the timeline, the
 //! toasts) where it wants them, commands it, and reads its events.
 
+use std::ops::Range;
+
 use egui::{Rect, Stroke, Ui};
 use flight_model::FlightLog;
-use flight_session::{Apply, Call, CommandError, Dispatched, ErrorCode, Session};
+use flight_session::{Apply, Call, Caller, CommandError, Dispatched, ErrorCode, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -78,7 +80,43 @@ pub enum Event {
         result: Result<Value, CommandError>,
     },
     /// A message for the user, when the host shows them itself ([`Feature::Toasts`] off)
-    Notified { message: String, tone: Tone },
+    Notified {
+        message: String,
+        tone: Tone,
+    },
+    /// A flight opened: imported, or given by the host
+    FlightLoaded,
+    FlightClosed,
+    /// A log couldn't be opened
+    FlightFailed {
+        error: CommandError,
+    },
+    /// An encrypted log waits for its keychains: open it again with them, or with a way to get
+    /// them
+    KeychainsNeeded {
+        error: CommandError,
+    },
+    /// The playhead moved, at most once per frame: seconds since the flight's first frame
+    PlayheadChanged {
+        t: f64,
+    },
+    PlayingChanged {
+        playing: bool,
+    },
+    SpeedChanged {
+        speed: f64,
+    },
+    SelectionChanged {
+        selection: Option<Range<f64>>,
+    },
+    /// Another layout opened
+    LayoutChanged {
+        index: usize,
+        name: String,
+    },
+    /// What [`Viewer::state`] gives changed: the time to save it. Once a change is done, not
+    /// while a panel is dragged.
+    StateChanged,
 }
 
 /// The end of a command's work, with the command's id
@@ -107,6 +145,12 @@ pub struct Viewer {
     /// The state given at creation, whose settings the host fixed are kept for when it no
     /// longer does
     given: ViewerState,
+    /// The open layout, as last told to the host
+    open_layout: (usize, String),
+    /// Whether the state may have changed since it was last compared, and its hash then
+    state_dirty: bool,
+    state_hash: u64,
+    ctx: egui::Context,
     /// The work of the commands, off the UI thread
     jobs: Jobs<Ran>,
     /// What happened, until the host reads it
@@ -128,10 +172,11 @@ impl Viewer {
             .filter(|_| options.features.has(Feature::LayoutEdit))
             .and_then(Layouts::loaded)
             .unwrap_or_else(|| default_layouts.clone());
+        let open_layout = (layouts.active, layouts.tabs[layouts.active].name.clone());
         let mut map = MapView::new(ctx, &options.map);
         map.basemap = fixed.basemap.unwrap_or(given.basemap);
         map.sticks = fixed.sticks.unwrap_or(given.sticks);
-        Viewer {
+        let mut viewer = Viewer {
             session,
             layouts,
             map,
@@ -148,9 +193,15 @@ impl Viewer {
             templates: options.templates.unwrap_or_else(|| Template::ALL.to_vec()),
             catalog: options.panels,
             given,
+            open_layout,
+            state_dirty: false,
+            state_hash: 0,
+            ctx: ctx.clone(),
             jobs: Jobs::new(ctx),
             events: Vec::new(),
-        }
+        };
+        viewer.state_hash = viewer.state_hash();
+        viewer
     }
 
     /// First in a frame: the theme chosen, then the palette of the theme egui resolved from it
@@ -192,8 +243,9 @@ impl Viewer {
 
     /// Follows from the next frame on; nothing when the host fixed the theme
     pub fn set_theme(&mut self, theme: theme::Choice) {
-        if self.fixed.theme.is_none() {
+        if self.fixed.theme.is_none() && theme != self.theme {
             self.theme = theme;
+            self.state_changed();
         }
     }
 
@@ -203,8 +255,37 @@ impl Viewer {
 
     /// Nothing when the host fixed the units
     pub fn set_units(&mut self, units: Units) {
-        if self.fixed.units.is_none() {
+        if self.fixed.units.is_none() && units != self.units {
             self.units = units;
+            self.state_changed();
+        }
+    }
+
+    /// The state may have changed: it is compared on a frame with no button held
+    fn state_changed(&mut self) {
+        self.state_dirty = true;
+        self.ctx.request_repaint();
+    }
+
+    fn state_hash(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        serde_json::to_vec(&self.state())
+            .unwrap_or_default()
+            .hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// Tells the host when the state changed, once a change is done
+    fn compare_state(&mut self, ctx: &egui::Context) {
+        if !self.state_dirty || ctx.input(|i| i.pointer.any_down()) {
+            return;
+        }
+        self.state_dirty = false;
+        let hash = self.state_hash();
+        if hash != self.state_hash {
+            self.state_hash = hash;
+            self.events.push(Event::StateChanged);
         }
     }
 
@@ -240,8 +321,17 @@ impl Viewer {
             // A job that panics ends with an error of its command: `spawn_or` below
             let Ok((id, done)) = ended else { continue };
             let result = self.session.apply(done);
+            if let ("flight_open", Err(error)) = (id.as_str(), &result) {
+                let error = error.clone();
+                self.events.push(if error.code == ErrorCode::Pending {
+                    Event::KeychainsNeeded { error }
+                } else {
+                    Event::FlightFailed { error }
+                });
+            }
             self.events.push(Event::Finished { id, result });
         }
+        self.compare_state(ctx);
         self.shortcuts(ctx);
         if self.session.is_playing() {
             // A long frame (the window was hidden) doesn't jump the playhead
@@ -252,10 +342,22 @@ impl Viewer {
         toasts::expire(&mut self.toasts, ctx);
     }
 
-    /// Runs a command for the host: its result when it ran at once, `None` when its work runs
-    /// off the UI thread, whose result comes as [`Event::Finished`]
+    /// Runs a command for the host, the session's or the viewer's ([`crate::commands`]): its
+    /// result when it ran at once, `None` when its work runs off the UI thread, whose result
+    /// comes as [`Event::Finished`]
     pub fn execute(&mut self, call: Call) -> Option<Result<Value, CommandError>> {
-        if call.id == "flight_export" && !self.has(Feature::Export) {
+        self.dispatch(call.from(Caller::Host))
+    }
+
+    fn dispatch(&mut self, call: Call) -> Option<Result<Value, CommandError>> {
+        if let Some(result) = self.view_command(&call) {
+            if result.is_ok() {
+                self.state_changed();
+            }
+            return Some(result);
+        }
+        // The host's own controls follow it, the host does not
+        if call.caller == Caller::Ui && call.id == "flight_export" && !self.has(Feature::Export) {
             let message = "Exports are switched off in this viewer.";
             return Some(Err(CommandError::new(ErrorCode::Unavailable, message)));
         }
@@ -276,14 +378,112 @@ impl Viewer {
         }
     }
 
+    /// The viewer's own commands, `None` for the others
+    fn view_command(&mut self, call: &Call) -> Option<Result<Value, CommandError>> {
+        let invalid = |message: &str| CommandError::new(ErrorCode::InvalidParams, message);
+        let name = |key: &str| {
+            call.params
+                .get(key)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+        };
+        Some(match call.id.as_str() {
+            "layout_list" => {
+                let layouts: Vec<Value> = self
+                    .layouts
+                    .tabs
+                    .iter()
+                    .map(|layout| json!({ "name": layout.name, "template": layout.template }))
+                    .collect();
+                Ok(json!({ "layouts": layouts, "active": self.layouts.active }))
+            }
+            "layout_open" => match call.params.get("index").and_then(Value::as_u64) {
+                Some(index) if (index as usize) < self.layouts.tabs.len() => {
+                    self.layouts.open(index as usize);
+                    Ok(json!({}))
+                }
+                Some(_) => Err(
+                    CommandError::new(ErrorCode::NotFound, "no layout at `index`")
+                        .with_fix("See layout_list for the layouts."),
+                ),
+                None => Err(invalid("`index` must be a layout's index")),
+            },
+            "layout_add" => match serde_json::from_value::<LayoutSpec>(call.params.clone()) {
+                Ok(spec) => {
+                    self.layouts.add_spec(&spec);
+                    Ok(json!({ "index": self.layouts.active }))
+                }
+                Err(error) => Err(invalid(&format!("not a layout: {error}"))),
+            },
+            // The host may change what it fixed: the value it fixes changes with it
+            "theme_set" => match theme::Choice::from_name(name("theme")) {
+                Some(choice) => {
+                    self.fixed.theme = self.fixed.theme.map(|_| choice);
+                    self.theme = choice;
+                    Ok(json!({}))
+                }
+                None => Err(invalid("`theme` must be dark, light or system")),
+            },
+            "units_set" => match Units::from_name(name("units")) {
+                Some(units) => {
+                    self.fixed.units = self.fixed.units.map(|_| units);
+                    self.units = units;
+                    Ok(json!({}))
+                }
+                None => Err(invalid("`units` must be metric, kmh or imperial")),
+            },
+            "basemap_set" => match Basemap::from_name(name("basemap")) {
+                Some(basemap) => {
+                    self.fixed.basemap = self.fixed.basemap.map(|_| basemap);
+                    self.map.basemap = basemap;
+                    Ok(json!({}))
+                }
+                None => Err(invalid("`basemap` must be map, terrain or satellite")),
+            },
+            _ => return None,
+        })
+    }
+
     /// What happened since the last time: the host reads it once per frame
     pub fn events(&mut self) -> Vec<Event> {
+        let changes = self.session.changes();
+        if changes.flight {
+            self.events.push(match self.session.flight() {
+                Some(_) => Event::FlightLoaded,
+                None => Event::FlightClosed,
+            });
+        }
+        if changes.playhead {
+            let t = self.session.playhead();
+            self.events.push(Event::PlayheadChanged { t });
+        }
+        if changes.playing {
+            let playing = self.session.is_playing();
+            self.events.push(Event::PlayingChanged { playing });
+        }
+        if changes.speed {
+            let speed = self.session.speed();
+            self.events.push(Event::SpeedChanged { speed });
+        }
+        if changes.selection {
+            let selection = self.session.selection();
+            self.events.push(Event::SelectionChanged { selection });
+        }
+        let open = (
+            self.layouts.active,
+            self.layouts.tabs[self.layouts.active].name.clone(),
+        );
+        if open != self.open_layout {
+            self.open_layout = open.clone();
+            let (index, name) = open;
+            self.events.push(Event::LayoutChanged { index, name });
+        }
         std::mem::take(&mut self.events)
     }
 
     /// Runs a command the viewer's own controls asked for: an error is a toast
     fn run(&mut self, call: Call) {
-        if let Some(Err(error)) = self.execute(call) {
+        if let Some(Err(error)) = self.dispatch(call) {
             self.toast(error.for_people(), Tone::Error);
         }
     }
@@ -306,6 +506,7 @@ impl Viewer {
     /// Back to the layouts of the first launch
     pub fn reset_layouts(&mut self) {
         self.layouts = self.default_layouts.clone();
+        self.state_changed();
         self.toast("The default layouts are back.".into(), Tone::Neutral);
     }
 
@@ -395,6 +596,9 @@ impl Viewer {
         }
         let editable = self.has(Feature::LayoutEdit);
         let bar = layouts::bar(ui, &mut self.layouts, max_width, editable, &self.templates);
+        if ui.input(|i| !i.events.is_empty()) {
+            self.state_changed();
+        }
         self.layout_tab = bar.open;
         if let Some(removed) = bar.removed {
             self.removed(removed);
@@ -482,6 +686,10 @@ impl Viewer {
         for call in calls {
             self.run(call);
         }
+        // Panels moved, resized, added: compared once the pointer is up
+        if ui.input(|i| !i.events.is_empty()) {
+            self.state_changed();
+        }
     }
 
     /// The timeline: the playback controls and the time bar
@@ -501,6 +709,7 @@ impl Viewer {
                 let toast = self.toasts.remove(index);
                 if let Some(removed) = toast.undo {
                     self.layouts.restore(removed);
+                    self.state_changed();
                 }
             }
             Some(toasts::Action::Close(index)) => {
@@ -700,13 +909,116 @@ mod tests {
     }
 
     #[test]
-    fn without_exports_the_command_is_refused() {
+    fn without_exports_the_viewers_controls_may_not_export_but_the_host_may() {
         let mut viewer = viewer(ViewerOptions {
             features: Features::without([Feature::Export]),
             ..ViewerOptions::default()
         });
         let call = Call::new("flight_export", json!({ "format": "gpx" }));
-        let error = viewer.execute(call).unwrap().unwrap_err();
+        let error = viewer.dispatch(call.clone()).unwrap().unwrap_err();
         assert_eq!(error.code, ErrorCode::Unavailable);
+        // The host's call goes on, to find no flight open
+        let error = viewer.execute(call).unwrap().unwrap_err();
+        assert_eq!(error.fix.as_deref(), Some("Open a flight log first."));
+    }
+
+    #[test]
+    fn a_host_lists_opens_and_adds_layouts() {
+        let mut viewer = viewer(ViewerOptions::default());
+        let list = viewer
+            .execute(Call::new("layout_list", json!({})))
+            .unwrap()
+            .unwrap();
+        assert_eq!(list["layouts"][1]["template"], "battery");
+        assert_eq!(list["active"], 0);
+        viewer
+            .execute(Call::new("layout_open", json!({ "index": 2 })))
+            .unwrap()
+            .unwrap();
+        let added = viewer
+            .execute(Call::new(
+                "layout_add",
+                json!({ "name": "Mine", "panels": { "row": ["map", "telemetry"] } }),
+            ))
+            .unwrap()
+            .unwrap();
+        assert_eq!(added["index"], 4);
+        let error = viewer
+            .execute(Call::new("layout_open", json!({ "index": 9 })))
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::NotFound);
+        let events = viewer.events();
+        assert!(matches!(
+            events.as_slice(),
+            [Event::LayoutChanged { index: 4, name }] if name == "Mine"
+        ));
+    }
+
+    #[test]
+    fn the_host_changes_what_it_fixed() {
+        let mut viewer = viewer(ViewerOptions {
+            fixed: Fixed {
+                theme: Some(theme::Choice::Dark),
+                ..Fixed::default()
+            },
+            ..ViewerOptions::default()
+        });
+        viewer
+            .execute(Call::new("theme_set", json!({ "theme": "light" })))
+            .unwrap()
+            .unwrap();
+        assert_eq!(viewer.theme(), theme::Choice::Light);
+        assert_eq!(viewer.fixed().theme, Some(theme::Choice::Light));
+        let error = viewer
+            .execute(Call::new("units_set", json!({ "units": "furlongs" })))
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidParams);
+    }
+
+    #[test]
+    fn the_state_changed_is_told_once() {
+        let ctx = egui::Context::default();
+        let mut viewer = viewer(ViewerOptions::default());
+        viewer.logic(&ctx);
+        assert!(viewer.events().is_empty());
+        viewer.set_units(Units::Imperial);
+        viewer.logic(&ctx);
+        assert!(matches!(viewer.events().as_slice(), [Event::StateChanged]));
+        viewer.logic(&ctx);
+        assert!(viewer.events().is_empty());
+    }
+
+    /// Native only: the import is awaited with pollster
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_session_changes_are_events() {
+        let mut viewer = viewer(ViewerOptions::default());
+        let source = flight_session::Source {
+            name: "spark.txt".into(),
+            bytes: include_bytes!("../../dji-log-parser/tests/fixtures/v11_spark.txt").to_vec(),
+        };
+        let call = Call::new("flight_open", json!({})).with_source(source);
+        pollster::block_on(viewer.session.run(call)).unwrap();
+        assert!(matches!(viewer.events().as_slice(), [Event::FlightLoaded]));
+        viewer
+            .execute(Call::new("playback_seek", json!({ "t": 12 })))
+            .unwrap()
+            .unwrap();
+        viewer
+            .execute(Call::new("playback_seek", json!({ "t": 15 })))
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            viewer.events().as_slice(),
+            [Event::PlayheadChanged { t }] if *t == 15.0
+        ));
+        viewer.session.close_flight();
+        // The playhead back to 0 with it
+        assert!(matches!(
+            viewer.events().as_slice(),
+            [Event::FlightClosed, Event::PlayheadChanged { .. }]
+        ));
     }
 }

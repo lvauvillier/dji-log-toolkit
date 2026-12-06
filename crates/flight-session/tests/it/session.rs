@@ -24,7 +24,7 @@ fn session() -> Session {
 }
 
 fn run(session: &mut Session, id: &str, params: Value) -> Value {
-    block_on(session.run(Call::new(id, params).from(Caller::Cli))).unwrap()
+    block_on(session.run(Call::new(id, params).from(Caller::Host))).unwrap()
 }
 
 /// A session with the Spark fixture open: 304 s, one flight, tips and a warning
@@ -293,4 +293,31 @@ fn the_flight_exports_in_each_format() {
     let error =
         block_on(session.run(Call::new("flight_export", json!({ "format": "pdf" })))).unwrap_err();
     assert_eq!(error.code, ErrorCode::InvalidParams);
+}
+
+#[test]
+fn the_journal_tells_what_changed_once() {
+    let mut session = open();
+    let opened = session.changes();
+    assert!(opened.flight);
+    assert!(session.changes().is_empty());
+
+    run(&mut session, "playback_seek", json!({ "t": 10 }));
+    run(&mut session, "playback_seek", json!({ "t": 20 }));
+    run(&mut session, "playback_set_speed", json!({ "speed": 2 }));
+    let changes = session.changes();
+    assert!(changes.playhead && changes.speed);
+    assert!(!changes.playing && !changes.flight && !changes.selection);
+
+    // The same value again is no change
+    run(&mut session, "playback_set_speed", json!({ "speed": 2 }));
+    assert!(session.changes().is_empty());
+
+    run(&mut session, "playback_play", json!({}));
+    session.tick(1.0);
+    let changes = session.changes();
+    assert!(changes.playing && changes.playhead);
+
+    session.close_flight();
+    assert!(session.changes().flight);
 }

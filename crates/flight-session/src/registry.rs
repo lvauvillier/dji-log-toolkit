@@ -406,12 +406,12 @@ pub fn waiting(error: &KeychainError) -> CommandError {
             ErrorCode::Pending,
             "This log is encrypted, and its keys must be fetched from DJI.",
         )
-        .with_fix("Set a DJI API key in the settings."),
+        .with_fix("Give the keychains of the log, or a DJI API key."),
         KeychainError::Api(error) => CommandError::new(
             ErrorCode::Pending,
             format!("The keys of this log could not be fetched from DJI: {error}."),
         )
-        .with_fix("Check the DJI API key in the settings, and the network."),
+        .with_fix("Check the DJI API key, and the network."),
     }
 }
 
