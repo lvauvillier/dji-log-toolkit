@@ -105,7 +105,7 @@ pub fn ui(
                 .color(theme::ink_2()),
             );
             ui.hyperlink_to(
-                egui::RichText::new("Open DJI Developer").color(theme::ACCENT),
+                egui::RichText::new("Open DJI Developer").color(theme::accent()),
                 DEVELOPER,
             );
             ui.add_space(12.0);

@@ -145,13 +145,17 @@ fn stick(ui: &mut Ui, size: f32, x: f32, y: f32, name: &str) {
     if moved {
         painter.line_segment(
             [center, head],
-            Stroke::new(2.5, theme::ACCENT.gamma_multiply(0.85)),
+            Stroke::new(2.5, theme::accent().gamma_multiply(0.85)),
         );
     }
     painter.circle_filled(
         center,
         2.0,
-        if moved { theme::ACCENT } else { theme::ink_3() },
+        if moved {
+            theme::accent()
+        } else {
+            theme::ink_3()
+        },
     );
     painter.circle_filled(
         head + vec2(0.0, 1.0),
@@ -162,6 +166,6 @@ fn stick(ui: &mut Ui, size: f32, x: f32, y: f32, name: &str) {
         head,
         head_radius,
         theme::ink(),
-        Stroke::new(1.5, theme::ACCENT),
+        Stroke::new(1.5, theme::accent()),
     );
 }

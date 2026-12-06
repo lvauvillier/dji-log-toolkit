@@ -113,7 +113,7 @@ fn scrubber(ui: &mut Ui, flight: Option<&FlightLog>, playhead: f64) -> Option<f6
     painter.rect_filled(
         Rect::from_x_y_ranges(bar.left()..=px, bar.y_range()),
         radius,
-        theme::ACCENT,
+        theme::accent(),
     );
     painter.circle(
         egui::pos2(px, bar.center().y),

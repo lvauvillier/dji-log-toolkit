@@ -1,7 +1,7 @@
 //! Design tokens and the egui style made from them. Every color, size and font of the viewer comes
 //! from here: panels and widgets never pick their own.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::cell::Cell;
 use std::sync::Arc;
 
 use egui::epaint::text::VariationCoords;
@@ -55,11 +55,13 @@ impl From<Choice> for ThemePreference {
     }
 }
 
-/// The colors that change with the theme. Everything else (the accent, the colors of the
-/// states) reads on both.
+/// The colors that change with the theme. Everything else (the colors of the states, the hues
+/// of the charts) reads on both. A host gives its own, over [`DARK`] and [`LIGHT`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
     pub dark: bool,
+    /// The one accent: primary action, selection, focus and the playhead
+    pub accent: Color32,
     /// Window frame, behind the inset content
     pub chrome: Color32,
     /// Content panels
@@ -87,6 +89,7 @@ pub struct Palette {
 
 pub const DARK: Palette = Palette {
     dark: true,
+    accent: BLUE,
     chrome: Color32::from_rgb(0x0b, 0x0c, 0x0e),
     bg: Color32::from_rgb(0x13, 0x14, 0x17),
     panel: Color32::from_rgb(0x18, 0x19, 0x1d),
@@ -110,6 +113,7 @@ pub const DARK: Palette = Palette {
 
 pub const LIGHT: Palette = Palette {
     dark: false,
+    accent: BLUE,
     chrome: Color32::from_rgb(0xec, 0xee, 0xf1),
     bg: Color32::from_rgb(0xfb, 0xfb, 0xfc),
     panel: Color32::from_rgb(0xff, 0xff, 0xff),
@@ -149,22 +153,44 @@ const fn tint(level: u8, alpha: f32) -> Color32 {
     Color32::from_rgba_unmultiplied_const(level, level, level, (alpha * 255.0) as u8)
 }
 
-/// Whether the light palette is the one in use: set once per frame from egui's theme
-static LIGHT_IN_USE: AtomicBool = AtomicBool::new(false);
+/// The accent of the default palettes
+const BLUE: Color32 = Color32::from_rgb(0x2f, 0x8c, 0xff);
 
-/// The palette in use
-pub fn palette() -> &'static Palette {
-    if LIGHT_IN_USE.load(Ordering::Relaxed) {
-        &LIGHT
-    } else {
-        &DARK
+/// The palettes of a viewer, one per theme: each viewer has its own
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Palettes {
+    pub dark: Palette,
+    pub light: Palette,
+}
+
+impl Default for Palettes {
+    fn default() -> Self {
+        Palettes {
+            dark: DARK,
+            light: LIGHT,
+        }
     }
 }
 
-/// Follows egui's theme, which follows the choice and the system: once per frame, before drawing
-pub fn follow(ctx: &egui::Context) {
-    let light = ctx.theme() == Theme::Light;
-    LIGHT_IN_USE.store(light, Ordering::Relaxed);
+thread_local! {
+    /// The palette of the viewer drawing now. Viewers draw one after the other on the thread of
+    /// their window, or of the page: each sets its own before it draws.
+    static IN_USE: Cell<Palette> = const { Cell::new(DARK) };
+}
+
+/// The palette in use
+pub fn palette() -> Palette {
+    IN_USE.with(Cell::get)
+}
+
+/// Uses the palette of egui's theme, which follows the choice and the system: once per frame,
+/// before drawing
+pub fn follow(ctx: &egui::Context, palettes: &Palettes) {
+    let palette = match ctx.theme() {
+        Theme::Light => palettes.light,
+        Theme::Dark => palettes.dark,
+    };
+    IN_USE.with(|in_use| in_use.set(palette));
 }
 
 pub fn chrome() -> Color32 {
@@ -233,7 +259,9 @@ pub fn over(color: Color32, surface: Color32) -> Color32 {
 }
 
 /// The one accent: primary action, selection, focus and the playhead
-pub const ACCENT: Color32 = Color32::from_rgb(0x2f, 0x8c, 0xff);
+pub fn accent() -> Color32 {
+    palette().accent
+}
 
 // Shapes
 
@@ -431,13 +459,12 @@ pub fn state_color(channel: Channel, value: &StateValue) -> Option<Color32> {
     }
 }
 
-/// Sets the style of the whole app, for both themes, and the theme chosen
-pub fn apply(ctx: &egui::Context, choice: Choice) {
+/// Sets the style of the whole context, for both themes, and the theme chosen
+pub fn apply(ctx: &egui::Context, palettes: &Palettes, choice: Choice) {
     install_fonts(ctx);
-    ctx.set_visuals_of(Theme::Dark, visuals(&DARK));
-    ctx.set_visuals_of(Theme::Light, visuals(&LIGHT));
+    set_palettes(ctx, palettes);
     ctx.set_theme(choice);
-    follow(ctx);
+    follow(ctx, palettes);
     ctx.all_styles_mut(|style| {
         style.text_styles = [
             (TextStyle::Heading, semibold(20.0)),
@@ -455,6 +482,12 @@ pub fn apply(ctx: &egui::Context, choice: Choice) {
         spacing.scroll = egui::style::ScrollStyle::floating();
         spacing.scroll.bar_width = 6.0;
     });
+}
+
+/// egui's style in the colors of the palettes
+pub fn set_palettes(ctx: &egui::Context, palettes: &Palettes) {
+    ctx.set_visuals_of(Theme::Dark, visuals(&palettes.dark));
+    ctx.set_visuals_of(Theme::Light, visuals(&palettes.light));
 }
 
 fn visuals(p: &Palette) -> Visuals {
@@ -475,11 +508,11 @@ fn visuals(p: &Palette) -> Visuals {
     visuals.extreme_bg_color = p.sunken;
     visuals.faint_bg_color = p.wash;
     visuals.weak_text_color = Some(p.ink[2]);
-    visuals.hyperlink_color = ACCENT;
+    visuals.hyperlink_color = p.accent;
     visuals.warn_fg_color = p.warning;
     visuals.error_fg_color = p.error;
-    visuals.selection.bg_fill = ACCENT.gamma_multiply(0.45);
-    visuals.selection.stroke = Stroke::new(1.0, ACCENT);
+    visuals.selection.bg_fill = p.accent.gamma_multiply(0.45);
+    visuals.selection.stroke = Stroke::new(1.0, p.accent);
     visuals.text_cursor.stroke = Stroke::new(2.0, ink);
     visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
 
@@ -503,7 +536,7 @@ fn visuals(p: &Palette) -> Visuals {
     widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.line);
     widgets.inactive.bg_stroke = Stroke::NONE;
     widgets.hovered.bg_stroke = Stroke::new(1.0, p.wash_hover);
-    widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
+    widgets.active.bg_stroke = Stroke::new(1.0, p.accent);
     visuals
 }
 
@@ -583,12 +616,37 @@ mod tests {
 
     #[test]
     fn hues_are_readable_on_the_panels() {
-        for (light, p) in [(false, DARK), (true, LIGHT)] {
-            LIGHT_IN_USE.store(light, Ordering::Relaxed);
+        for p in [DARK, LIGHT] {
+            IN_USE.with(|in_use| in_use.set(p));
             for h in Hue::ALL {
-                assert!(contrast(hue(h), p.bg) >= 3.0, "{h:?} {light}");
+                assert!(contrast(hue(h), p.bg) >= 3.0, "{h:?} {}", p.dark);
             }
         }
-        LIGHT_IN_USE.store(false, Ordering::Relaxed);
+        IN_USE.with(|in_use| in_use.set(DARK));
+    }
+
+    #[test]
+    fn each_viewer_draws_with_its_own_palettes() {
+        let ctx = egui::Context::default();
+        let red = Color32::from_rgb(0xe0, 0x30, 0x30);
+        let host = Palettes {
+            dark: Palette {
+                accent: red,
+                ..DARK
+            },
+            ..Palettes::default()
+        };
+        apply(&ctx, &host, Choice::Dark);
+        assert_eq!(accent(), red);
+        assert_eq!(ctx.style_of(Theme::Dark).visuals.hyperlink_color, red);
+        // Another viewer, in the light theme, draws next
+        let other = egui::Context::default();
+        apply(&other, &Palettes::default(), Choice::Light);
+        assert_eq!(accent(), BLUE);
+        assert_eq!(bg(), LIGHT.bg);
+        // Back to the first
+        follow(&ctx, &host);
+        assert_eq!(accent(), red);
+        assert_eq!(bg(), DARK.bg);
     }
 }

@@ -55,7 +55,7 @@ pub fn button(ui: &mut Ui, kind: Kind, icon: Option<Icon>, label: &str) -> Respo
             painter.rect_stroke(
                 rect,
                 radius,
-                Stroke::new(1.0, theme::ACCENT),
+                Stroke::new(1.0, theme::accent()),
                 StrokeKind::Outside,
             );
         }
@@ -106,7 +106,7 @@ fn icon_button_sized(ui: &mut Ui, icon: Icon, tooltip: &str, side: f32) -> Respo
             painter.rect_stroke(
                 rect,
                 radius,
-                Stroke::new(1.0, theme::ACCENT),
+                Stroke::new(1.0, theme::accent()),
                 StrokeKind::Outside,
             );
         }
@@ -162,7 +162,7 @@ pub fn dropdown(ui: &mut Ui, id: &str, options: &[&str], selected: usize) -> Opt
             painter.rect_stroke(
                 rect,
                 radius,
-                Stroke::new(1.0, theme::ACCENT),
+                Stroke::new(1.0, theme::accent()),
                 StrokeKind::Outside,
             );
         }
@@ -576,7 +576,7 @@ pub enum Tone {
 pub fn badge(ui: &mut Ui, text: &str, tone: Tone) -> Response {
     let color = match tone {
         Tone::Neutral => theme::ink_2(),
-        Tone::Accent => theme::ACCENT,
+        Tone::Accent => theme::accent(),
         Tone::Warning => theme::warning(),
         Tone::Error => theme::error(),
     };

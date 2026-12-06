@@ -23,6 +23,8 @@ use crate::units::Units;
 #[derive(Default)]
 pub struct ViewerOptions {
     pub theme: theme::Choice,
+    /// The colors of the host, one palette per theme: the viewer's own by default
+    pub palettes: theme::Palettes,
     pub units: Units,
     /// The layouts as they were left; the default ones without
     pub layouts: Option<Layouts>,
@@ -52,6 +54,7 @@ pub struct Viewer {
     /// Chosen in the settings
     pub units: Units,
     pub theme: theme::Choice,
+    palettes: theme::Palettes,
     charts: ChartsView,
     /// The open layout's tab, and the panels' open tabs, drawn this frame: joined once the
     /// frame is drawn
@@ -68,7 +71,7 @@ impl Viewer {
     /// A viewer of this session. The map's renderer must be installed before
     /// ([`crate::install_map_renderer`]).
     pub fn new(ctx: &egui::Context, session: Session, options: ViewerOptions) -> Self {
-        theme::apply(ctx, options.theme);
+        theme::apply(ctx, &options.palettes, options.theme);
         let mut map = MapView::new(ctx);
         if let Some(basemap) = options.basemap {
             map.basemap = basemap;
@@ -82,6 +85,7 @@ impl Viewer {
             map,
             units: options.units,
             theme: options.theme,
+            palettes: options.palettes,
             charts: ChartsView::default(),
             layout_tab: None,
             panel_tabs: Vec::new(),
@@ -97,7 +101,13 @@ impl Viewer {
         if ctx.options(|o| o.theme_preference) != self.theme.into() {
             ctx.set_theme(self.theme);
         }
-        theme::follow(ctx);
+        theme::follow(ctx, &self.palettes);
+    }
+
+    /// Draws in other colors from the next frame on
+    pub fn set_palettes(&mut self, ctx: &egui::Context, palettes: theme::Palettes) {
+        theme::set_palettes(ctx, &palettes);
+        self.palettes = palettes;
     }
 
     /// Between frames, before drawing: the work that ended, the shortcuts, the playback, the

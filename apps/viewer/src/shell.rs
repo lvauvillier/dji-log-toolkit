@@ -298,7 +298,7 @@ fn drop_target(ui: &Ui) {
     painter.rect_stroke(
         screen.shrink(16.0),
         CornerRadius::same(theme::PANEL_RADIUS),
-        Stroke::new(2.0, theme::ACCENT),
+        Stroke::new(2.0, theme::accent()),
         StrokeKind::Inside,
     );
     painter.text(

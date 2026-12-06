@@ -246,10 +246,10 @@ fn camera(painter: &Painter, view: &View, lens: Point, pitch: f64, heading: f64)
     let (w, h) = (DEPTH * 0.5, DEPTH * 0.5 * 9.0 / 16.0);
     let picture = [corner(-w, h), corner(w, h), corner(w, -h), corner(-w, -h)];
     let apex = view.at(lens);
-    let stroke = Stroke::new(1.5, theme::ACCENT);
+    let stroke = Stroke::new(1.5, theme::accent());
     painter.add(Shape::convex_polygon(
         picture.to_vec(),
-        theme::ACCENT.gamma_multiply(0.18),
+        theme::accent().gamma_multiply(0.18),
         stroke,
     ));
     for corner in picture {
@@ -263,7 +263,7 @@ fn camera(painter: &Painter, view: &View, lens: Point, pitch: f64, heading: f64)
     ];
     painter.add(Shape::convex_polygon(
         top.to_vec(),
-        theme::ACCENT.gamma_multiply(0.5),
+        theme::accent().gamma_multiply(0.5),
         Stroke::NONE,
     ));
 }

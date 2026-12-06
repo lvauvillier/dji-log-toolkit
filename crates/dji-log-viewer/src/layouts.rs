@@ -499,7 +499,7 @@ pub fn bar(ui: &mut Ui, layouts: &mut Layouts, max_width: f32) -> Bar {
                 ui.painter().vline(
                     x,
                     row.y_range().shrink(6.0),
-                    Stroke::new(2.0, theme::ACCENT),
+                    Stroke::new(2.0, theme::accent()),
                 );
             }
         }

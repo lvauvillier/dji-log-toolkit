@@ -725,7 +725,7 @@ impl Behavior<Pane> for Panels<'_> {
     }
 
     fn drag_preview_color(&self, _visuals: &egui::Visuals) -> egui::Color32 {
-        theme::ACCENT.gamma_multiply(0.15)
+        theme::accent().gamma_multiply(0.15)
     }
 }
 

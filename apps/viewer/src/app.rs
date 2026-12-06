@@ -95,6 +95,7 @@ impl ViewerApp {
             layouts: stored(cc, LAYOUTS_KEY),
             basemap: stored(cc, BASEMAP_KEY),
             sticks: stored(cc, STICKS_KEY),
+            ..ViewerOptions::default()
         };
         // The vector map draws with wgpu, which eframe always uses here
         dji_log_viewer::install_map_renderer(cc.wgpu_render_state.as_ref());

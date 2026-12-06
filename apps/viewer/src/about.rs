@@ -71,7 +71,7 @@ pub fn ui(open: &mut bool, renderer: &str, ctx: &egui::Context) {
                     ui.hyperlink_to(
                         RichText::new(format!("Source at {shown}"))
                             .font(theme::body(13.5))
-                            .color(theme::ACCENT),
+                            .color(theme::accent()),
                         REPOSITORY,
                     );
                 });

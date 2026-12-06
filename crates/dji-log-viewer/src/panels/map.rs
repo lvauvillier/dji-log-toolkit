@@ -124,9 +124,9 @@ pub struct MapView {
     pub basemap: Basemap,
     memory: MapMemory,
     color_by: ColorBy,
-    /// Whether the style of the vector tiles draws the relief, and in dark colors
+    /// Whether the style of the vector tiles draws the relief, and in the colors of which palette
     relief: bool,
-    dark: bool,
+    palette: theme::Palette,
     /// Only the part of the track flown up to the playhead
     flown_only: bool,
     /// The sticks of the remote controller over the map
@@ -137,12 +137,12 @@ pub struct MapView {
 impl MapView {
     pub fn new(ctx: &egui::Context) -> Self {
         let relief = true;
-        let dark = theme::palette().dark;
+        let palette = theme::palette();
         let basemap = HttpSource::new(OpenFreeMap, HttpOptions::default(), ctx.clone());
         let terrain = HttpSource::new(Mapterhorn, HttpOptions::default(), ctx.clone())
             .with_elevation(DemEncoding::Terrarium);
         MapView {
-            tiles: StyledSources::new(style(relief, dark), ctx.clone())
+            tiles: StyledSources::new(style(relief, &palette), ctx.clone())
                 .with_tiled_source("openmaptiles", basemap)
                 .with_tiled_source("terrain", terrain),
             satellite: HttpTiles::new(EsriWorldImagery, ctx.clone()),
@@ -150,7 +150,7 @@ impl MapView {
             memory: MapMemory::default(),
             color_by: ColorBy::Speed,
             relief,
-            dark,
+            palette,
             flown_only: false,
             sticks: true,
             track: None,
@@ -165,17 +165,17 @@ impl MapView {
         }
     }
 
-    fn restyle(&mut self, relief: bool, dark: bool) {
+    fn restyle(&mut self, relief: bool, palette: theme::Palette) {
         self.relief = relief;
-        self.dark = dark;
-        self.tiles.set_style(style(relief, dark));
+        self.palette = palette;
+        self.tiles.set_style(style(relief, &palette));
     }
 }
 
 /// Waymark in the theme's colors, quiet so that the track and the aircraft carry the color: on
 /// dark, near-black land with dim roads; on light, pale land with white roads
-fn palette(dark: bool) -> Palette {
-    let p = if dark { &theme::DARK } else { &theme::LIGHT };
+fn palette(p: &theme::Palette) -> Palette {
+    let dark = p.dark;
     let c = |color: Color32| -> Color { css(color).as_str().into() };
     let rgb = |r, g, b| c(Color32::from_rgb(r, g, b));
     if dark {
@@ -256,8 +256,8 @@ fn css(color: Color32) -> String {
     }
 }
 
-fn style(relief: bool, dark: bool) -> walkers::Style {
-    let waymark = Waymark::new(palette(dark));
+fn style(relief: bool, palette: &theme::Palette) -> walkers::Style {
+    let waymark = Waymark::new(self::palette(palette));
     if relief {
         waymark.hillshade("terrain").contours("terrain").build()
     } else {
@@ -400,9 +400,9 @@ pub fn ui(ui: &mut Ui, view: &mut MapView, session: &Session, units: Units, call
         view.track = Some(Track::new(flight, view.color_by));
     }
     let relief = view.basemap == Basemap::Terrain;
-    let dark = theme::palette().dark;
-    if relief != view.relief || dark != view.dark {
-        view.restyle(relief, dark);
+    let palette = theme::palette();
+    if relief != view.relief || palette != view.palette {
+        view.restyle(relief, palette);
     }
     let size = ui.available_size();
     if new_flight {
@@ -781,7 +781,7 @@ fn draw_events(painter: &egui::Painter, projector: &Projector, flight: &FlightLo
 
 /// An arrow pointing to the heading, a dot without heading
 fn draw_aircraft(painter: &egui::Painter, at: Pos2, heading: Option<f32>) {
-    painter.circle_filled(at, 16.0, theme::ACCENT.gamma_multiply(0.18));
+    painter.circle_filled(at, 16.0, theme::accent().gamma_multiply(0.18));
     let Some(heading) = heading else {
         painter.circle(at, 5.0, theme::ink(), Stroke::new(2.0, theme::sunken()));
         return;

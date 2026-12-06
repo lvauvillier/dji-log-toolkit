@@ -61,7 +61,7 @@ pub fn ui(toasts: &[Toast], ui: &Ui) -> Option<Action> {
                             let color = match toast.tone {
                                 Tone::Error => theme::error(),
                                 Tone::Warning => theme::warning(),
-                                Tone::Accent => theme::ACCENT,
+                                Tone::Accent => theme::accent(),
                                 Tone::Neutral => theme::ink_3(),
                             };
                             let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
