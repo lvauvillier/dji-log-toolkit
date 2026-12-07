@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use wgpu::util::DeviceExt as _;
 
-use crate::buildings::Buildings;
+use crate::buildings::{BuildingVertex, Buildings};
 use crate::camera::OrbitCamera;
 use crate::imagery::Imagery;
 use crate::math::{self, Mat4, Vec3};
@@ -85,8 +85,9 @@ pub struct Frame {
     pub ground: Arc<Ground>,
     /// The land around the ground, from the nearest ring out, as they come
     pub rings: Vec<Arc<Ring>>,
-    /// The buildings on the ground and on the rings, as they come
-    pub buildings: Vec<Arc<Buildings>>,
+    /// The buildings on the ground and on the rings, as they come, each set with how far it has
+    /// risen: from 0, flat on the ground, to 1, at its heights
+    pub buildings: Vec<(Arc<Buildings>, f32)>,
     pub track: Arc<Track>,
     pub shown: TrackShown,
     pub camera: OrbitCamera,
@@ -210,9 +211,11 @@ struct GroundGpu {
     image: Option<wgpu::BindGroup>,
 }
 
+/// A set of buildings on the GPU, with its own uniforms: how far it has risen
 struct BuildingsGpu {
     of: Arc<Buildings>,
     mesh: Buffers,
+    slot: Slot,
 }
 
 /// A ring on the GPU, with its own uniforms: whether it has imagery
@@ -298,7 +301,6 @@ struct Slots {
     home: Slot,
     stem: Slot,
     hidden: Slot,
-    buildings: Slot,
 }
 
 impl Renderer {
@@ -377,6 +379,7 @@ impl Renderer {
         use wgpu::VertexFormat::{Float32, Float32x2, Float32x3, Unorm8x4};
         let terrain_attributes = attributes(&[Float32x3, Float32x3, Float32x2]);
         let solid_attributes = attributes(&[Float32x3, Float32x3, Unorm8x4]);
+        let building_attributes = attributes(&[Float32x3, Float32x3, Unorm8x4, Float32]);
         let line_attributes = attributes(&[Float32x3, Float32x3, Float32x2, Unorm8x4, Float32]);
 
         let premultiplied = wgpu::BlendState {
@@ -514,10 +517,10 @@ impl Renderer {
         });
         let buildings = pipeline(Spec {
             layout: &solid_layout,
-            vertex: "vs_solid",
+            vertex: "vs_building",
             fragment: "fs_building",
-            attributes: &solid_attributes,
-            stride: std::mem::size_of::<SolidVertex>() as u64,
+            attributes: &building_attributes,
+            stride: std::mem::size_of::<BuildingVertex>() as u64,
             blend: None,
             depth_write: true,
             cull: Some(wgpu::Face::Back),
@@ -681,7 +684,7 @@ impl Renderer {
         let buildings: Vec<BuildingsGpu> = frame
             .buildings
             .iter()
-            .map(|buildings| {
+            .map(|(buildings, _)| {
                 match old_buildings
                     .iter()
                     .position(|b| Arc::ptr_eq(&b.of, buildings))
@@ -690,6 +693,7 @@ impl Renderer {
                     None => BuildingsGpu {
                         of: buildings.clone(),
                         mesh: Buffers::of(device, &buildings.mesh),
+                        slot: self.slot(device),
                     },
                 }
             })
@@ -823,14 +827,17 @@ impl Renderer {
         let (sy, cy) = frame.camera.yaw.sin_cos();
         let (back, left) = ([-sy, -cy], [-cy, sy]);
         let (s35, c35) = 0.6f32.sin_cos();
-        let mut lit = uniforms(Mat4::IDENTITY, none, 0.0);
-        lit.light = [
-            back[0] * c35 + left[0] * s35,
-            back[1] * c35 + left[1] * s35,
-            0.0,
-            0.0,
-        ];
-        write(&slots.buildings, lit);
+        // How far each set has risen, in the light's last value
+        for (gpu, (_, risen)) in view.buildings.iter().zip(&frame.buildings) {
+            let mut lit = uniforms(Mat4::IDENTITY, none, 0.0);
+            lit.light = [
+                back[0] * c35 + left[0] * s35,
+                back[1] * c35 + left[1] * s35,
+                0.0,
+                risen.clamp(0.0, 1.0),
+            ];
+            write(&gpu.slot, lit);
+        }
         let mut draw_aircraft = None;
         if let Some(pose) = frame.aircraft {
             let k = per_pixel(pose.position) * style.model_pixels;
@@ -953,10 +960,12 @@ impl Renderer {
             models.stem.draw(&mut pass, u32::MAX);
         }
 
-        pass.set_bind_group(0, &slots.buildings.group, &[]);
         pass.set_pipeline(&self.buildings);
-        for buildings in &view.buildings {
-            buildings.mesh.draw(&mut pass, u32::MAX);
+        for (gpu, (_, risen)) in view.buildings.iter().zip(&frame.buildings) {
+            if *risen > 0.0 {
+                pass.set_bind_group(0, &gpu.slot.group, &[]);
+                gpu.mesh.draw(&mut pass, u32::MAX);
+            }
         }
         // The track where the buildings or the terrain hide it
         if let Some((track, segments)) = shown {
@@ -1095,7 +1104,6 @@ impl Renderer {
             home: slot(),
             stem: slot(),
             hidden: slot(),
-            buildings: slot(),
         }
     }
 

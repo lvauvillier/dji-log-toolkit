@@ -65,6 +65,17 @@ const CHASE_PITCH: f32 = 0.3;
 const FOLLOW_DISTANCE: f32 = 200.0;
 /// Meters the camera keeps above the ground under it
 const CLEARANCE: f32 = 4.0;
+/// The tilt the free camera takes from a 2D map
+const TILT: f32 = 0.7;
+/// Seconds the buildings take to rise from the ground, or to sink into it
+const RISE: f32 = 0.8;
+
+/// How far the buildings have risen, from how far into their rise they are: fast, then slowing
+/// down to their heights
+fn rise(progress: f32) -> f32 {
+    let t = progress.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
 
 /// The ground of a flight: being fetched, there, or failed
 enum Status {
@@ -84,9 +95,12 @@ pub struct SceneView {
     jobs: Jobs<Result<Ground, String>>,
     /// The buildings of the ground and of its rings, as they come, for the ground they stand on
     building_jobs: Jobs<(usize, Buildings)>,
-    buildings: Vec<Arc<Buildings>>,
-    /// Whether the buildings are shown
+    /// each with how far it has risen since it came, from 0 to 1
+    buildings: Vec<(Arc<Buildings>, f32)>,
+    /// Whether the buildings are shown, and how far they have risen since they were shown, or sunk
+    /// since they were hidden, from 0 to 1
     pub show_buildings: bool,
+    risen: f32,
     /// The tiles of the rings around a ground, all fetched at once once it is there, for the
     /// ground they surround; each ring is built on the one inside it, as soon as their tiles are
     /// there
@@ -105,6 +119,11 @@ pub struct SceneView {
     /// The chase camera's heading, smoothed, and how far the user turned it from there
     heading: Option<f32>,
     offset: f32,
+    /// While the map goes from 2D to 3D or back: another camera, and the share of it in the
+    /// camera drawn; the user doesn't move the camera meanwhile
+    pub(super) blend: Option<(OrbitCamera, f32)>,
+    /// The camera last drawn
+    drawn: Option<OrbitCamera>,
 }
 
 impl SceneView {
@@ -124,6 +143,7 @@ impl SceneView {
             building_jobs: Jobs::new(ctx),
             buildings: Vec::new(),
             show_buildings: true,
+            risen: 1.0,
             ring_jobs: Jobs::new(ctx),
             ring_tiles: Vec::new(),
             rings: Vec::new(),
@@ -135,7 +155,64 @@ impl SceneView {
             applied: MapCamera::default(),
             heading: None,
             offset: 0.0,
+            blend: None,
+            drawn: None,
         }
+    }
+
+    /// The ground shown, once fetched
+    pub(super) fn ground(&self) -> Option<&Arc<Ground>> {
+        match &self.status {
+            Status::Ready(ground) => Some(ground),
+            _ => None,
+        }
+    }
+
+    /// The camera last drawn
+    pub(super) fn drawn_camera(&self) -> Option<OrbitCamera> {
+        self.drawn
+    }
+
+    /// Looking straight down at a position, north up, at a map's scale on a view `height` points
+    /// high, as a 2D map shows it
+    pub(super) fn top_camera(
+        &self,
+        (lat, lon): (f64, f64),
+        meters_per_point: f32,
+        height: f32,
+    ) -> Option<OrbitCamera> {
+        let ground = self.ground()?;
+        let target = ground.position(lat, lon, ground.ground_at(lat, lon));
+        let distance = OrbitCamera::distance_for(meters_per_point, height);
+        // Not so far that the view leaves the scene behind
+        Some(OrbitCamera::top(
+            target,
+            distance.min(ground.radius() * 40.0),
+        ))
+    }
+
+    /// Where a camera looks, and its scale on a view `height` points high, for a 2D map
+    pub(super) fn map_view(&self, camera: &OrbitCamera, height: f32) -> Option<((f64, f64), f32)> {
+        let ground = self.ground()?;
+        let at = ground
+            .local
+            .to_geo(f64::from(camera.target[0]), f64::from(camera.target[1]));
+        Some((at, camera.meters_per_point(height)))
+    }
+
+    /// The free camera tilted from one looking down: over the same point of the flight's area,
+    /// as far, north up
+    pub(super) fn tilt_from(&mut self, top: &OrbitCamera) {
+        let Some(ground) = self.ground().cloned() else {
+            return;
+        };
+        let target = within_area(&ground, top.target);
+        self.camera = Some(OrbitCamera {
+            target: [target[0], target[1], ground.ground_at_local(target)],
+            yaw: 0.0,
+            pitch: TILT,
+            distance: top.distance.clamp(5.0, ground.radius() * 8.0),
+        });
     }
 
     /// Whether the ground or the rings around it are being fetched
@@ -143,6 +220,13 @@ impl SceneView {
         self.flight.is_some() && matches!(self.status, Status::Loading)
             || self.ring_jobs.is_busy()
             || self.building_jobs.is_busy()
+            || self.is_moving()
+    }
+
+    /// Whether buildings are rising or sinking
+    fn is_moving(&self) -> bool {
+        let target = if self.show_buildings { 1.0 } else { 0.0 };
+        self.risen != target || self.show_buildings && self.buildings.iter().any(|(_, r)| *r < 1.0)
     }
 
     /// Back to the view of the whole track
@@ -224,7 +308,7 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
     for ended in view.building_jobs.poll() {
         if let (Ok((of, buildings)), Status::Ready(ground)) = (ended, &view.status) {
             if of == Arc::as_ptr(ground) as usize && !buildings.mesh.indices.is_empty() {
-                view.buildings.push(Arc::new(buildings));
+                view.buildings.push((Arc::new(buildings), 0.0));
             }
         }
     }
@@ -297,7 +381,10 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
     // on the aircraft, the camera doesn't pan: every drag turns it around the aircraft.
     let free = view.mode == MapCamera::Free;
     let modifier = ui.input(|i| i.modifiers.shift || i.modifiers.ctrl || i.modifiers.command);
-    if response.dragged_by(PointerButton::Secondary)
+    let still = view.blend.is_some();
+    if still {
+        // The map goes from 2D to 3D or back: no move of the user's
+    } else if response.dragged_by(PointerButton::Secondary)
         || response.dragged_by(PointerButton::Middle)
         || (response.dragged_by(PointerButton::Primary) && (modifier || !free))
     {
@@ -307,15 +394,10 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
         let delta = response.drag_delta();
         camera.pan(delta.x, delta.y, size.y);
         // Within the flight's area: the land around it is only there to be seen
-        let (south_west, north_east) = (
-            ground.position(ground.area.south, ground.area.west, 0.0),
-            ground.position(ground.area.north, ground.area.east, 0.0),
-        );
-        camera.target[0] = camera.target[0].clamp(south_west[0], north_east[0]);
-        camera.target[1] = camera.target[1].clamp(south_west[1], north_east[1]);
+        camera.target = within_area(&ground, camera.target);
     }
     let limits = (5.0, ground.radius() * 8.0);
-    if response.hovered() {
+    if response.hovered() && !still {
         let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
         if scroll != 0.0 {
             camera.zoom((-scroll * 0.002).exp(), limits);
@@ -326,7 +408,7 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
     }
     // The whole track, in the free camera only: the others stay on the aircraft until the user
     // leaves them from the controls
-    if response.double_clicked() && free {
+    if response.double_clicked() && free && !still {
         *camera = fit(&ground, &track);
     }
     if response.dragged() {
@@ -369,7 +451,22 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
         }
         camera.keep_above(|eye| ground.ground_at_local(eye), CLEARANCE);
     }
-    let camera = *camera;
+    let camera = match view.blend {
+        Some((other, share)) => camera.between(&other, share),
+        None => *camera,
+    };
+    view.drawn = Some(camera);
+
+    // The buildings rise as they come and as they are shown, and sink as they are hidden
+    if view.is_moving() {
+        let step = ui.input(|i| i.stable_dt).min(0.1) / RISE;
+        let target = if view.show_buildings { 1.0 } else { 0.0 };
+        view.risen += (target - view.risen).clamp(-step, step);
+        for (_, risen) in &mut view.buildings {
+            *risen = (*risen + step).min(1.0);
+        }
+        ui.ctx().request_repaint();
+    }
 
     let pixels_per_point = ui.ctx().pixels_per_point();
     let pixels = [
@@ -384,11 +481,12 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
         fog: Some(FOG.map(|share| share * outer)),
         ground,
         rings: view.rings.clone(),
-        buildings: if view.show_buildings {
-            view.buildings.clone()
-        } else {
-            Vec::new()
-        },
+        buildings: view
+            .buildings
+            .iter()
+            .map(|(buildings, risen)| (buildings.clone(), rise(risen.min(view.risen))))
+            .filter(|(_, risen)| *risen > 0.0)
+            .collect(),
         track: track.clone(),
         shown: input.shown,
         camera,
@@ -416,6 +514,19 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     None
+}
+
+/// A point of the scene moved into the flight's area, at its height
+fn within_area(ground: &Ground, point: [f32; 3]) -> [f32; 3] {
+    let (south_west, north_east) = (
+        ground.position(ground.area.south, ground.area.west, 0.0),
+        ground.position(ground.area.north, ground.area.east, 0.0),
+    );
+    [
+        point[0].clamp(south_west[0], north_east[0]),
+        point[1].clamp(south_west[1], north_east[1]),
+        point[2],
+    ]
 }
 
 /// A line of text in the middle of the view

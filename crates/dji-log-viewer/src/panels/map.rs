@@ -32,7 +32,9 @@ const PICK_DISTANCE: f32 = 10.0;
 /// Colors of the track gradient: segments of close values share one line
 const BUCKETS: usize = 24;
 /// The opacity of the aircraft where the log lost it
-const GHOST: f32 = 0.7;
+const GHOST: f32 = 0.45;
+/// Points per unit of the aircraft's model: about 35 points across
+const AIRCRAFT_SCALE: f32 = 18.0;
 /// Seconds of the Gaussian that smooths the track: the noise of the position, a meter or so
 /// back and forth, goes away, and the turns stay
 const SMOOTHING: f64 = 0.6;
@@ -340,6 +342,8 @@ pub struct MapView {
     pub sticks: bool,
     /// The map in 3D: the terrain of the area, the track at its height
     pub three_d: bool,
+    /// From 2D to 3D or back, while it goes
+    transition: Option<Transition>,
     scene: SceneView,
     track: Option<Track>,
 }
@@ -395,6 +399,7 @@ impl MapView {
             smooth: true,
             sticks: true,
             three_d: false,
+            transition: None,
             scene: SceneView::new(
                 ctx,
                 sources.elevation.clone(),
@@ -405,8 +410,23 @@ impl MapView {
         }
     }
 
+    /// To 3D or back to 2D, the camera going from one to the other
+    fn switch_dimension(&mut self, three_d: bool) {
+        if three_d != self.three_d {
+            self.three_d = three_d;
+            self.transition = Some(Transition {
+                to_3d: three_d,
+                started: None,
+                top: None,
+            });
+        }
+    }
+
     /// Whether tiles are being fetched or drawn
     pub fn is_loading(&self) -> bool {
+        if self.transition.is_some() {
+            return true;
+        }
         if self.three_d {
             return self.scene.is_loading();
         }
@@ -822,10 +842,23 @@ pub fn ui(
     if new_flight {
         fit(view, size);
     }
-    if view.three_d {
-        three_d(ui, view, session, units, switches, calls);
-        return;
+    if view.transition.is_some() {
+        transition(ui, view, session, units, switches, calls);
+    } else if view.three_d {
+        let rect = three_d(ui, view, session, calls);
+        chrome(ui, view, session, units, switches, rect, true);
+    } else {
+        let rect = two_d(ui, view, session, calls);
+        chrome(ui, view, session, units, switches, rect, false);
     }
+}
+
+/// The map in 2D, without its overlays; the rectangle it takes
+fn two_d(ui: &mut Ui, view: &mut MapView, session: &Session, calls: &mut Vec<Call>) -> Rect {
+    let Some(flight) = session.flight() else {
+        return Rect::NOTHING;
+    };
+    let shown = view.shown();
     let playhead = session.playhead();
     let aircraft = aircraft_at(flight, view.track.as_ref(), playhead);
     let MapView {
@@ -834,20 +867,12 @@ pub fn ui(
         memory,
         track,
         shown: track_shown,
-        sticks,
         ..
     } = view;
-    let sticks = *sticks;
     let track_shown = *track_shown;
     let Some(track) = track.as_ref() else {
-        return;
+        return Rect::NOTHING;
     };
-    let attributions = match shown {
-        Some(Basemap::Map | Basemap::Terrain) => tiles.as_ref().map(|t| t.attributions()),
-        Some(Basemap::Satellite) => satellite.as_ref().map(|t| vec![t.attribution()]),
-        None => None,
-    }
-    .unwrap_or_default();
     let mut seek = None;
     let mut follow = None;
 
@@ -880,9 +905,10 @@ pub fn ui(
             if let Some(home) = home_at(flight, playhead) {
                 draw_home(&painter, projector.project(home).to_pos2());
             }
-            if let Some((position, heading, ghost)) = aircraft {
+            if let Some((position, _, ghost)) = aircraft {
                 let at = projector.project(position).to_pos2();
-                draw_aircraft(&painter, at, heading, ghost);
+                let attitude = super::attitude::attitude_at(flight, playhead, ghost);
+                draw_aircraft(&painter, at, attitude.as_ref(), ghost);
                 // While playing, the map follows the aircraft once it nears the edge
                 if session.is_playing() && !response.rect.shrink(48.0).contains(at) {
                     follow = Some(position);
@@ -903,11 +929,6 @@ pub fn ui(
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
             }
-            legend(ui, response.rect, track, units);
-            if sticks {
-                super::sticks::overlay(ui, response.rect, flight, playhead);
-            }
-            attribution(ui, response.rect, &attributions);
         })
         .response
         .rect;
@@ -917,11 +938,60 @@ pub fn ui(
     if let Some(t) = seek {
         calls.push(Call::new("playback_seek", json!({ "t": t })));
     }
-    controls(ui, view, map, switches);
+    map
 }
 
-/// The map in 3D, with the same overlays
-fn three_d(
+/// The overlays of the map, in 2D or 3D: the legend, the sticks, the credits and the controls
+fn chrome(
+    ui: &mut Ui,
+    view: &mut MapView,
+    session: &Session,
+    units: Units,
+    switches: Switches,
+    rect: Rect,
+    three_d: bool,
+) {
+    let (Some(flight), Some(track)) = (session.flight(), view.track.as_ref()) else {
+        return;
+    };
+    legend(ui, rect, track, units);
+    if view.sticks {
+        super::sticks::overlay(ui, rect, flight, session.playhead());
+    }
+    let credits: Vec<Attribution> = if three_d {
+        view.scene
+            .servers()
+            .into_iter()
+            .map(|server| Urls::new(server).credit)
+            .collect()
+    } else {
+        match view.shown() {
+            Some(Basemap::Map | Basemap::Terrain) => view.tiles.as_ref().map(|t| t.attributions()),
+            Some(Basemap::Satellite) => view.satellite.as_ref().map(|t| vec![t.attribution()]),
+            None => None,
+        }
+        .unwrap_or_default()
+    };
+    attribution(ui, rect, &credits);
+    controls(ui, view, rect, switches);
+}
+
+/// Seconds from 2D to 3D or back
+const TRANSITION: f64 = 1.2;
+
+/// From 2D to 3D or back, as on web maps: the 3D camera looks straight down at what the 2D map
+/// shows, north up and at its scale, and tilts to the 3D view, or comes back from it; the 2D map
+/// fades out once the camera starts tilting, or in once it is back
+struct Transition {
+    to_3d: bool,
+    /// When it started: to 3D, once the ground is there, the 2D map staying until then
+    started: Option<f64>,
+    /// The camera looking down, as the 2D map shows the ground
+    top: Option<flight_scene::OrbitCamera>,
+}
+
+/// The map while it goes from 2D to 3D or back: both, the 2D map over the 3D one
+fn transition(
     ui: &mut Ui,
     view: &mut MapView,
     session: &Session,
@@ -929,10 +999,115 @@ fn three_d(
     switches: Switches,
     calls: &mut Vec<Call>,
 ) {
-    let (Some(flight), Some(track)) = (session.flight(), view.track.as_ref()) else {
+    let Some(mut transition) = view.transition.take() else {
         return;
     };
     let rect = ui.available_rect_before_wrap();
+    let now = ui.input(|i| i.time);
+    // Back to 2D: from where the 3D camera looks, the 2D map set to show the same
+    if !transition.to_3d && transition.started.is_none() {
+        let from = view.scene.drawn_camera();
+        let Some((camera, (at, meters_per_point))) =
+            from.and_then(|c| Some((c, view.scene.map_view(&c, rect.height())?)))
+        else {
+            // Never drawn in 3D: nothing to go from
+            let rect = two_d(ui, view, session, calls);
+            chrome(ui, view, session, units, switches, rect, false);
+            return;
+        };
+        view.memory.center_at(lon_lat(at.1, at.0));
+        let _ = view
+            .memory
+            .set_zoom(zoom_for(meters_per_point, at.0).clamp(2.0, 21.0));
+        transition.top = Some(flight_scene::OrbitCamera::top(
+            camera.target,
+            camera.distance,
+        ));
+        transition.started = Some(now);
+    }
+    let progress = transition.started.map_or(0.0, |started| {
+        ((now - started) / TRANSITION).clamp(0.0, 1.0)
+    });
+    let eased = ease_in_out(progress) as f32;
+    view.scene.blend = transition.top.map(|top| {
+        let share = if transition.to_3d { 1.0 - eased } else { eased };
+        (top, share)
+    });
+    ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+        three_d(ui, view, session, calls);
+    });
+    // To 3D: once the ground is there, the camera looking down at what the 2D map shows
+    if transition.to_3d && transition.started.is_none() && view.scene.ground().is_some() {
+        let center = view.memory.detached().unwrap_or_else(|| {
+            view.track
+                .as_ref()
+                .and_then(|t| t.bounds)
+                .map_or(lon_lat(0.0, 0.0), |(sw, ne)| middle(sw, ne))
+        });
+        let meters_per_point = meters_per_point(view.memory.zoom(), center.y());
+        if let Some(top) =
+            view.scene
+                .top_camera((center.y(), center.x()), meters_per_point, rect.height())
+        {
+            view.scene.tilt_from(&top);
+            view.scene.blend = Some((top, 1.0));
+            transition.top = Some(top);
+            transition.started = Some(now);
+        }
+    }
+    // The 2D map, fading out as the camera tilts, or in as it comes back down
+    let opacity = match (transition.to_3d, transition.started) {
+        (true, None) => 1.0,
+        (true, Some(_)) => 1.0 - smoothstep(0.0, 0.35, progress),
+        (false, _) => smoothstep(0.6, 1.0, progress),
+    } as f32;
+    if opacity > 0.0 {
+        ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+            ui.multiply_opacity(opacity);
+            two_d(ui, view, session, calls);
+        });
+    }
+    chrome(ui, view, session, units, switches, rect, transition.to_3d);
+    if progress >= 1.0 {
+        view.scene.blend = None;
+    } else {
+        view.transition = Some(transition);
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Meters per point of the 2D map at a latitude: Web Mercator, the world 256 points wide at zoom 0
+fn meters_per_point(zoom: f64, lat: f64) -> f32 {
+    (EQUATOR * lat.to_radians().cos() / (256.0 * zoom.exp2())) as f32
+}
+
+/// The zoom of the 2D map at that many meters per point at a latitude
+fn zoom_for(meters_per_point: f32, lat: f64) -> f64 {
+    (EQUATOR * lat.to_radians().cos() / (256.0 * f64::from(meters_per_point).max(1e-6))).log2()
+}
+
+/// Meters around the equator, in Web Mercator
+const EQUATOR: f64 = 40_075_016.686;
+
+fn ease_in_out(t: f64) -> f64 {
+    if t < 0.5 {
+        4.0 * t * t * t
+    } else {
+        1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+    }
+}
+
+fn smoothstep(from: f64, to: f64, t: f64) -> f64 {
+    let x = ((t - from) / (to - from)).clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// The map in 3D, without its overlays; the rectangle it takes
+fn three_d(ui: &mut Ui, view: &mut MapView, session: &Session, calls: &mut Vec<Call>) -> Rect {
+    let rect = ui.available_rect_before_wrap();
+    let (Some(flight), Some(track)) = (session.flight(), view.track.as_ref()) else {
+        return rect;
+    };
     let playhead = session.playhead();
     let dark = theme::palette().dark;
     let path = || -> Vec<flight_scene::PathPoint> {
@@ -978,21 +1153,10 @@ fn three_d(
         },
     };
     let seek = scene::ui(ui, &mut view.scene, rect, &input);
-    legend(ui, rect, track, units);
-    if view.sticks {
-        super::sticks::overlay(ui, rect, flight, playhead);
-    }
-    let credits: Vec<Attribution> = view
-        .scene
-        .servers()
-        .into_iter()
-        .map(|server| Urls::new(server).credit)
-        .collect();
-    attribution(ui, rect, &credits);
     if let Some(t) = seek {
         calls.push(Call::new("playback_seek", json!({ "t": t })));
     }
-    controls(ui, view, rect, switches);
+    rect
 }
 
 /// The choices over the map's top-right corner
@@ -1083,7 +1247,7 @@ fn controls(ui: &mut Ui, view: &mut MapView, map: Rect, switches: Switches) {
                         &["2D", "3D"],
                         usize::from(view.three_d),
                     ) {
-                        view.three_d = index == 1;
+                        view.switch_dimension(index == 1);
                     }
                     if widgets::compact_icon_button(ui, Icon::Fit, "Fit the track").clicked() {
                         fit_clicked = true;
@@ -1460,53 +1624,31 @@ fn draw_events(painter: &egui::Painter, projector: &Projector, flight: &FlightLo
     }
 }
 
-/// An arrow pointing to the heading, a dot without heading
-fn draw_aircraft(painter: &egui::Painter, at: Pos2, heading: Option<f32>, ghost: bool) {
-    // Where the log lost it, a ghost: hollow and faint, without its halo
-    let ink = if ghost {
-        theme::ink().gamma_multiply(GHOST)
-    } else {
-        painter.circle_filled(at, 16.0, theme::accent().gamma_multiply(0.18));
-        theme::ink()
-    };
-    let Some(heading) = heading else {
+/// The aircraft seen from above, as on the 3D map, with its camera; a dot without attitude in
+/// the log. Where the log lost it, a ghost: faint, without its halo.
+fn draw_aircraft(
+    painter: &egui::Painter,
+    at: Pos2,
+    attitude: Option<&super::attitude::Attitude>,
+    ghost: bool,
+) {
+    if !ghost {
+        painter.circle_filled(at, 22.0, theme::accent().gamma_multiply(0.18));
+    }
+    let Some(attitude) = attitude else {
         if ghost {
-            painter.circle_stroke(at, 5.0, Stroke::new(2.0, ink));
+            painter.circle_stroke(
+                at,
+                5.0,
+                Stroke::new(2.0, theme::ink().gamma_multiply(GHOST)),
+            );
         } else {
-            painter.circle(at, 5.0, ink, Stroke::new(2.0, theme::sunken()));
+            painter.circle(at, 5.0, theme::ink(), Stroke::new(2.0, theme::sunken()));
         }
         return;
     };
-    let (sin, cos) = heading.to_radians().sin_cos();
-    // Clockwise from north, screen y down
-    let turn = |x: f32, y: f32| at + vec2(x * cos - y * sin, x * sin + y * cos);
-    let (tip, right, notch, left) = (
-        turn(0.0, -11.0),
-        turn(7.0, 8.0),
-        turn(0.0, 4.0),
-        turn(-7.0, 8.0),
-    );
-    if ghost {
-        painter.add(Shape::closed_line(
-            vec![tip, right, notch, left],
-            Stroke::new(2.0, ink),
-        ));
-        return;
-    }
-    painter.add(Shape::closed_line(
-        vec![tip, right, notch, left],
-        Stroke::new(3.0, theme::sunken()),
-    ));
-    painter.add(Shape::convex_polygon(
-        vec![tip, right, notch],
-        ink,
-        Stroke::NONE,
-    ));
-    painter.add(Shape::convex_polygon(
-        vec![tip, notch, left],
-        ink,
-        Stroke::NONE,
-    ));
+    let opacity = if ghost { GHOST } else { 1.0 };
+    super::attitude::from_above(painter, at, AIRCRAFT_SCALE, attitude, opacity);
 }
 
 /// The time of the track point nearest to the pointer, when close enough

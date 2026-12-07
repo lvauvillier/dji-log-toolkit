@@ -101,6 +101,24 @@ fn vs_solid(
     return out;
 }
 
+// Buildings rising from the ground they stand on, by the light's last value: 0 flat on it, 1
+// at their heights
+@vertex
+fn vs_building(
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) color: vec4<f32>,
+    @location(3) floor: f32,
+) -> SolidOut {
+    let risen = vec3<f32>(position.xy, floor + (position.z - floor) * u.light.w);
+    var out: SolidOut;
+    out.clip = u.view_proj * vec4<f32>(risen, 1.0);
+    out.world = risen;
+    out.normal = normal;
+    out.color = vec4<f32>(linear(color.rgb), color.a);
+    return out;
+}
+
 @fragment
 fn fs_solid(in: SolidOut) -> @location(0) vec4<f32> {
     var rgb = in.color.rgb;

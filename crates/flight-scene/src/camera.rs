@@ -6,6 +6,9 @@ use crate::math::{add, scale, Mat4, Vec3};
 const PITCH: (f32, f32) = (0.08, 1.52);
 /// Vertical field of view, in radians
 pub const FOV_Y: f32 = 0.8;
+/// The tilt looking straight down, as a 2D map shows the ground: just short of it, where the
+/// view would have no up
+pub const TOP: f32 = std::f32::consts::FRAC_PI_2 - 1e-3;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OrbitCamera {
@@ -28,6 +31,40 @@ impl OrbitCamera {
             yaw: 0.0,
             pitch: 0.6,
             distance,
+        }
+    }
+
+    /// Looking straight down at a point, north up, from `distance` meters
+    pub fn top(target: Vec3, distance: f32) -> Self {
+        OrbitCamera {
+            target,
+            yaw: 0.0,
+            pitch: TOP,
+            distance,
+        }
+    }
+
+    /// Meters per point at the target, on a view `height` points high: the scale of a map
+    pub fn meters_per_point(&self, height: f32) -> f32 {
+        2.0 * self.distance * (FOV_Y / 2.0).tan() / height.max(1.0)
+    }
+
+    /// The distance at which the target is seen at `meters_per_point` on a view `height` points
+    /// high
+    pub fn distance_for(meters_per_point: f32, height: f32) -> f32 {
+        meters_per_point * height.max(1.0) / (2.0 * (FOV_Y / 2.0).tan())
+    }
+
+    /// The camera a share of the way to another: its target in a line, its distance by the same
+    /// factor at each step, its turn the short way round
+    pub fn between(&self, other: &OrbitCamera, share: f32) -> OrbitCamera {
+        let share = share.clamp(0.0, 1.0);
+        let lerp = |a: f32, b: f32| a + (b - a) * share;
+        OrbitCamera {
+            target: [0, 1, 2].map(|k| lerp(self.target[k], other.target[k])),
+            yaw: turn_toward(self.yaw, other.yaw, share),
+            pitch: lerp(self.pitch, other.pitch),
+            distance: (lerp(self.distance.max(1e-3).ln(), other.distance.max(1e-3).ln())).exp(),
         }
     }
 
@@ -151,6 +188,32 @@ mod tests {
         let half = turn_toward(a, b, 0.5);
         assert!(half.to_degrees().abs() < 1e-3 || (half.to_degrees() - 360.0).abs() < 1e-3);
         assert!((turn_toward(b, a, 1.0) - a).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_camera_goes_to_another_and_sees_as_a_map_from_the_top() {
+        let top = OrbitCamera::top([0.0, 0.0, 10.0], 1000.0);
+        // From the top, north up: the north further up the screen, the east on the right
+        let [x, y] = top.project([0.0, 100.0, 10.0], [800.0, 600.0]).unwrap();
+        assert!((x - 400.0).abs() < 0.5 && y < 300.0);
+        let [x, _] = top.project([100.0, 0.0, 10.0], [800.0, 600.0]).unwrap();
+        assert!(x > 400.0);
+        // At the scale of a map: 100 meters east are that many points from the middle
+        let mpp = top.meters_per_point(600.0);
+        assert!((x - 400.0 - 100.0 / mpp).abs() < 0.5, "{x} {mpp}");
+        assert!((OrbitCamera::distance_for(mpp, 600.0) - 1000.0).abs() < 1e-2);
+        // Halfway: the target in the middle, the distance by the same factor
+        let tilted = OrbitCamera {
+            target: [100.0, 0.0, 10.0],
+            yaw: 6.0,
+            pitch: 0.6,
+            distance: 10.0,
+        };
+        let half = top.between(&tilted, 0.5);
+        assert_eq!(half.target, [50.0, 0.0, 10.0]);
+        assert!((half.distance - 100.0).abs() < 1e-2);
+        assert!(half.yaw > 6.0, "the short way round: {}", half.yaw);
+        assert_eq!(top.between(&tilted, 1.0), tilted);
     }
 
     #[test]

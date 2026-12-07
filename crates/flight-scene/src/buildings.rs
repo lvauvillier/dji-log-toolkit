@@ -7,7 +7,7 @@
 use crate::geo::Area;
 use crate::imagery::Imagery;
 use crate::math;
-use crate::scene::{Ground, Mesh, Ring, SolidVertex};
+use crate::scene::{Ground, Mesh, Ring};
 use crate::terrain::Heightmap;
 
 /// A building given by its host: its outline and heights
@@ -20,11 +20,23 @@ pub struct Footprint {
     pub min_height: f32,
 }
 
+/// A vertex of a building: as a lit model's, with the height of the ground it stands on, from
+/// which the buildings rise as they appear
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct BuildingVertex {
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+    /// sRGB, opaque
+    pub color: [u8; 4],
+    pub floor: f32,
+}
+
 /// The buildings of the ground, ready to draw
 #[derive(Debug, Clone, Default)]
 pub struct Buildings {
     /// Their roofs and walls, opaque
-    pub mesh: Mesh<SolidVertex>,
+    pub mesh: Mesh<BuildingVertex>,
 }
 
 /// Meters the walls go into the ground, so that no gap shows under them on a slope
@@ -124,10 +136,11 @@ impl Buildings {
         let mesh = &mut self.mesh;
         let first = mesh.vertices.len() as u32;
         for p in &points {
-            mesh.vertices.push(SolidVertex {
+            mesh.vertices.push(BuildingVertex {
                 position: [p[0], p[1], top],
                 normal: [0.0, 0.0, 1.0],
                 color: rgba(1.0),
+                floor,
             });
         }
         for [a, b, c] in triangulate(&points) {
@@ -155,10 +168,11 @@ impl Buildings {
             let first = mesh.vertices.len() as u32;
             for &z in &levels {
                 for p in [a, b] {
-                    mesh.vertices.push(SolidVertex {
+                    mesh.vertices.push(BuildingVertex {
                         position: [p[0], p[1], z],
                         normal,
                         color: rgba(foot_shade(z)),
+                        floor,
                     });
                 }
             }

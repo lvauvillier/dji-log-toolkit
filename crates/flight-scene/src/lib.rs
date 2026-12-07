@@ -12,7 +12,7 @@ mod render;
 pub mod scene;
 pub mod terrain;
 
-pub use buildings::{Buildings, Footprint};
+pub use buildings::{BuildingVertex, Buildings, Footprint};
 pub use camera::OrbitCamera;
 pub use render::{Frame, Pose, Renderer, Style, TrackShown};
 pub use scene::{AircraftColors, Ground, PathPoint, Ring, Track};
