@@ -9,11 +9,17 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+async-channel.workspace = true
 egui.workspace = true
+egui-wgpu = "0.38"
+# Tiles for the 3D view, natively and in the browser
+ehttp = "0.7"
+
 egui_tiles.workspace = true
 egui_plot.workspace = true
 flight-session.workspace = true
 flight-model.workspace = true
+flight-scene.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 walkers = { workspace = true, features = ["mvt"] }

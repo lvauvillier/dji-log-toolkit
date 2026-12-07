@@ -17,6 +17,7 @@ use walkers::{
     Position, Projector, StyledSources, TileId, Tiles, Waymark,
 };
 
+use super::scene::{self, SceneView};
 use crate::theme;
 use crate::ui::icons::Icon;
 use crate::ui::widgets;
@@ -30,6 +31,9 @@ const FIT_MAX_ZOOM: f64 = 18.0;
 const PICK_DISTANCE: f32 = 10.0;
 /// Colors of the track gradient: segments of close values share one line
 const BUCKETS: usize = 24;
+/// Seconds of the Gaussian that smooths the track: the noise of the position, a meter or so
+/// back and forth, goes away, and the turns stay
+const SMOOTHING: f64 = 0.6;
 
 /// What the track is colored by
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -251,6 +255,44 @@ impl TileUrls for Urls {
     }
 }
 
+/// How much of the track the map draws
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Shown {
+    #[default]
+    Full,
+    /// The part flown up to the playhead
+    Flown,
+    /// The last seconds up to the playhead, fading out
+    Trail,
+    None,
+}
+
+impl Shown {
+    const ALL: [Shown; 4] = [Shown::Full, Shown::Flown, Shown::Trail, Shown::None];
+
+    fn label(self) -> &'static str {
+        match self {
+            Shown::Full => "Full track",
+            Shown::Flown => "Flown track",
+            Shown::Trail => "Trail",
+            Shown::None => "No track",
+        }
+    }
+
+    /// Whether the point of the track at a time is drawn, with the playhead at `now`
+    fn shows(self, t: f64, now: f64) -> bool {
+        match self {
+            Shown::Full => true,
+            Shown::Flown => t <= now,
+            Shown::Trail => t <= now && t >= now - TRAIL,
+            Shown::None => false,
+        }
+    }
+}
+
+/// Seconds of the trail
+const TRAIL: f64 = 5.0;
+
 /// The map's state between frames
 pub struct MapView {
     /// The vector tiles and the elevation, if given
@@ -264,10 +306,15 @@ pub struct MapView {
     /// Whether the style of the vector tiles draws the relief, and in the colors of which palette
     relief: bool,
     palette: theme::Palette,
-    /// Only the part of the track flown up to the playhead
-    flown_only: bool,
+    /// How much of the track is drawn
+    shown: Shown,
+    /// The track without the noise of the position
+    smooth: bool,
     /// The sticks of the remote controller over the map
     pub sticks: bool,
+    /// The map in 3D: the terrain of the area, the track at its height
+    pub three_d: bool,
+    scene: SceneView,
     track: Option<Track>,
 }
 
@@ -300,14 +347,20 @@ impl MapView {
             color_by: ColorBy::Speed,
             relief,
             palette,
-            flown_only: false,
+            shown: Shown::default(),
+            smooth: true,
             sticks: true,
+            three_d: false,
+            scene: SceneView::new(ctx, sources.elevation.clone(), sources.satellite.clone()),
             track: None,
         }
     }
 
     /// Whether tiles are being fetched or drawn
     pub fn is_loading(&self) -> bool {
+        if self.three_d {
+            return self.scene.is_loading();
+        }
         match self.shown() {
             Some(Basemap::Map | Basemap::Terrain) => self
                 .tiles
@@ -448,6 +501,7 @@ fn style(relief: bool, palette: &theme::Palette) -> walkers::Style {
 struct Track {
     flight: Arc<FlightLog>,
     color_by: ColorBy,
+    smooth: bool,
     points: Vec<TrackPoint>,
     /// The lowest and highest values, for the gradient
     range: Option<(f32, f32)>,
@@ -460,6 +514,8 @@ struct Track {
 struct TrackPoint {
     t: f64,
     position: Position,
+    /// Meters above the takeoff, NaN when unknown
+    height: f32,
     /// NaN when unknown
     value: f32,
     /// The line breaks before this point: a gap in the log or frames without position
@@ -467,15 +523,18 @@ struct TrackPoint {
 }
 
 impl Track {
-    fn new(flight: &Arc<FlightLog>, color_by: ColorBy) -> Self {
+    fn new(flight: &Arc<FlightLog>, color_by: ColorBy, smooth: bool) -> Self {
         let channel = color_by
             .channels()
             .iter()
             .copied()
             .find(|&c| flight.series(c).is_some_and(|s| s.has_values()));
         let series = channel.and_then(|c| flight.series(c));
+        let heights = flight
+            .series(Channel::HeightAboveTakeoff)
+            .filter(|s| s.has_values());
         let mut previous: Option<usize> = None;
-        let points: Vec<TrackPoint> = flight
+        let mut points: Vec<TrackPoint> = flight
             .track()
             .into_iter()
             .map(|p| {
@@ -484,11 +543,15 @@ impl Track {
                 TrackPoint {
                     t: p.t,
                     position: lon_lat(p.longitude, p.latitude),
+                    height: heights.map_or(f32::NAN, |s| s.get(p.frame) as f32),
                     value: series.map_or(f32::NAN, |s| s.get(p.frame) as f32),
                     breaks,
                 }
             })
             .collect();
+        if smooth {
+            smoothed(&mut points);
+        }
         let range = points.iter().map(|p| p.value).filter(|v| !v.is_nan()).fold(
             None,
             |range: Option<(f32, f32)>, v| {
@@ -510,11 +573,33 @@ impl Track {
         Track {
             flight: flight.clone(),
             color_by,
+            smooth,
             points,
             range,
             quantity: channel.map(|c| c.info().quantity),
             bounds,
         }
+    }
+
+    /// Where the track is at a time, between its points; at a break, at the last point before it
+    fn position_at(&self, t: f64) -> Option<Position> {
+        let (first, last) = (self.points.first()?, self.points.last()?);
+        if t < first.t || t > last.t {
+            return None;
+        }
+        let next = self
+            .points
+            .partition_point(|p| p.t <= t)
+            .min(self.points.len() - 1);
+        let (a, b) = (&self.points[next.saturating_sub(1)], &self.points[next]);
+        if b.breaks || b.t <= a.t || t <= a.t {
+            return Some(if t >= b.t { b.position } else { a.position });
+        }
+        let f = (t - a.t) / (b.t - a.t);
+        Some(lon_lat(
+            a.position.x() + (b.position.x() - a.position.x()) * f,
+            a.position.y() + (b.position.y() - a.position.y()) * f,
+        ))
     }
 
     /// The color bucket of a value in the gradient
@@ -534,6 +619,48 @@ impl Track {
         } else {
             0.5
         })
+    }
+}
+
+/// The positions and heights averaged over a Gaussian in time, run by run between the breaks
+fn smoothed(points: &mut [TrackPoint]) {
+    let reach = 3.0 * SMOOTHING;
+    let weight = |dt: f64| (-dt * dt / (2.0 * SMOOTHING * SMOOTHING)).exp();
+    let mut start = 0;
+    while start < points.len() {
+        let end = (start + 1..points.len())
+            .find(|&i| points[i].breaks)
+            .unwrap_or(points.len());
+        let run = &points[start..end];
+        let averaged: Vec<(f64, f64, f32)> = (0..run.len())
+            .map(|i| {
+                let t = run[i].t;
+                let from = run.partition_point(|p| p.t < t - reach);
+                let (mut x, mut y, mut sum) = (0.0, 0.0, 0.0);
+                let (mut h, mut h_sum) = (0.0, 0.0);
+                for p in run[from..].iter().take_while(|p| p.t <= t + reach) {
+                    let w = weight(p.t - t);
+                    x += p.position.x() * w;
+                    y += p.position.y() * w;
+                    sum += w;
+                    if p.height.is_finite() {
+                        h += f64::from(p.height) * w;
+                        h_sum += w;
+                    }
+                }
+                let height = if h_sum > 0.0 {
+                    (h / h_sum) as f32
+                } else {
+                    f32::NAN
+                };
+                (x / sum, y / sum, height)
+            })
+            .collect();
+        for (point, (x, y, height)) in points[start..end].iter_mut().zip(averaged) {
+            point.position = lon_lat(x, y);
+            point.height = height;
+        }
+        start = end;
     }
 }
 
@@ -588,9 +715,9 @@ pub fn ui(
         || view
             .track
             .as_ref()
-            .is_some_and(|t| t.color_by != view.color_by)
+            .is_some_and(|t| t.color_by != view.color_by || t.smooth != view.smooth)
     {
-        view.track = Some(Track::new(flight, view.color_by));
+        view.track = Some(Track::new(flight, view.color_by, view.smooth));
     }
     let shown = view.shown();
     let relief = shown == Some(Basemap::Terrain);
@@ -602,19 +729,23 @@ pub fn ui(
     if new_flight {
         fit(view, size);
     }
+    if view.three_d {
+        three_d(ui, view, session, units, switches, calls);
+        return;
+    }
     let playhead = session.playhead();
-    let aircraft = aircraft_at(flight, playhead);
+    let aircraft = aircraft_at(flight, view.track.as_ref(), playhead);
     let MapView {
         tiles,
         satellite,
         memory,
         track,
-        flown_only,
+        shown: track_shown,
         sticks,
         ..
     } = view;
     let sticks = *sticks;
-    let until = flown_only.then_some(playhead);
+    let track_shown = *track_shown;
     let Some(track) = track.as_ref() else {
         return;
     };
@@ -646,7 +777,12 @@ pub fn ui(
                 Some(Basemap::Satellite) => theme::DARK.sunken,
                 _ => theme::sunken(),
             };
-            draw_track(&painter, projector, track, until, casing);
+            match track_shown {
+                Shown::Full => draw_track(&painter, projector, track, None, casing),
+                Shown::Flown => draw_track(&painter, projector, track, Some(playhead), casing),
+                Shown::Trail => draw_trail(&painter, projector, track, playhead, casing),
+                Shown::None => {}
+            }
             draw_events(&painter, projector, flight, track);
             if let Some(home) = home_at(flight, playhead) {
                 draw_home(&painter, projector.project(home).to_pos2());
@@ -661,10 +797,16 @@ pub fn ui(
             }
             if response.clicked() {
                 if let Some(pointer) = response.interact_pointer_pos() {
-                    seek = pick(projector, track, pointer);
+                    seek = pick(projector, track, pointer, |t| {
+                        track_shown.shows(t, playhead)
+                    });
                 }
             } else if let Some(pointer) = response.hover_pos() {
-                if pick(projector, track, pointer).is_some() {
+                if pick(projector, track, pointer, |t| {
+                    track_shown.shows(t, playhead)
+                })
+                .is_some()
+                {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
             }
@@ -683,6 +825,81 @@ pub fn ui(
         calls.push(Call::new("playback_seek", json!({ "t": t })));
     }
     controls(ui, view, map, switches);
+}
+
+/// The map in 3D, with the same overlays
+fn three_d(
+    ui: &mut Ui,
+    view: &mut MapView,
+    session: &Session,
+    units: Units,
+    switches: Switches,
+    calls: &mut Vec<Call>,
+) {
+    let (Some(flight), Some(track)) = (session.flight(), view.track.as_ref()) else {
+        return;
+    };
+    let rect = ui.available_rect_before_wrap();
+    let playhead = session.playhead();
+    let dark = theme::palette().dark;
+    let path = || -> Vec<flight_scene::PathPoint> {
+        track
+            .points
+            .iter()
+            .map(|p| flight_scene::PathPoint {
+                t: p.t,
+                lat: p.position.y(),
+                lon: p.position.x(),
+                height: p.height,
+                // Continuous, unlike the buckets of the 2D track: the curtain blends them
+                color: track
+                    .level(p.value)
+                    .map_or(theme::ink_3(), ramp)
+                    .to_srgba_unmultiplied(),
+                breaks: p.breaks,
+            })
+            .collect()
+    };
+    let path_key = {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (Arc::as_ptr(flight) as usize).hash(&mut hasher);
+        (track.color_by as u8).hash(&mut hasher);
+        track.smooth.hash(&mut hasher);
+        dark.hash(&mut hasher);
+        hasher.finish()
+    };
+    let input = scene::Input {
+        flight,
+        path: &path,
+        path_key,
+        playhead,
+        shown: match view.shown {
+            Shown::Full => flight_scene::TrackShown::All,
+            Shown::Flown => flight_scene::TrackShown::Until(playhead),
+            Shown::Trail => flight_scene::TrackShown::Trail {
+                now: playhead,
+                seconds: TRAIL,
+            },
+            Shown::None => flight_scene::TrackShown::Hidden,
+        },
+    };
+    let seek = scene::ui(ui, &mut view.scene, rect, &input);
+    legend(ui, rect, track, units);
+    if view.sticks {
+        super::sticks::overlay(ui, rect, flight, playhead);
+    }
+    let credits: Vec<Attribution> = view
+        .scene
+        .servers()
+        .into_iter()
+        .map(|server| Urls::new(server).credit)
+        .collect();
+    attribution(ui, rect, &credits);
+    if let Some(t) = seek {
+        calls.push(Call::new("playback_seek", json!({ "t": t })));
+    }
+    controls(ui, view, rect, switches);
 }
 
 /// The choices over the map's top-right corner
@@ -710,14 +927,22 @@ fn controls(ui: &mut Ui, view: &mut MapView, map: Rect, switches: Switches) {
                             view.sticks = index == 0;
                         }
                     }
-                    // The whole track, or only the part flown up to the playhead
+                    // The whole track, the part flown up to the playhead, its last seconds, or none
+                    let labels = Shown::ALL.map(Shown::label);
+                    let selected = Shown::ALL
+                        .iter()
+                        .position(|&s| s == view.shown)
+                        .unwrap_or(0);
+                    if let Some(index) = widgets::dropdown(ui, "map_track", &labels, selected) {
+                        view.shown = Shown::ALL[index];
+                    }
                     if let Some(index) = widgets::dropdown(
                         ui,
-                        "map_track",
-                        &["Full track", "Flown track"],
-                        usize::from(view.flown_only),
+                        "map_smooth",
+                        &["Smooth track", "Raw track"],
+                        usize::from(!view.smooth),
                     ) {
-                        view.flown_only = index == 1;
+                        view.smooth = index == 0;
                     }
                     let labels = ColorBy::ALL.map(ColorBy::label);
                     let selected = ColorBy::ALL
@@ -728,7 +953,7 @@ fn controls(ui: &mut Ui, view: &mut MapView, map: Rect, switches: Switches) {
                         view.color_by = ColorBy::ALL[index];
                     }
                     let available = view.available();
-                    if switches.basemap && available.len() > 1 {
+                    if switches.basemap && available.len() > 1 && !view.three_d {
                         let labels: Vec<_> = available.iter().map(|b| b.label()).collect();
                         let shown = view.shown();
                         let selected = available
@@ -740,6 +965,14 @@ fn controls(ui: &mut Ui, view: &mut MapView, map: Rect, switches: Switches) {
                             view.basemap = available[index];
                         }
                     }
+                    if let Some(index) = widgets::dropdown(
+                        ui,
+                        "map_dimension",
+                        &["2D", "3D"],
+                        usize::from(view.three_d),
+                    ) {
+                        view.three_d = index == 1;
+                    }
                     if widgets::compact_icon_button(ui, Icon::Fit, "Fit the track").clicked() {
                         fit_clicked = true;
                     }
@@ -748,7 +981,11 @@ fn controls(ui: &mut Ui, view: &mut MapView, map: Rect, switches: Switches) {
         },
     );
     if fit_clicked {
-        fit(view, map.size());
+        if view.three_d {
+            view.scene.reset_camera();
+        } else {
+            fit(view, map.size());
+        }
     }
 }
 
@@ -819,8 +1056,12 @@ fn draw_home(painter: &egui::Painter, at: Pos2) {
     painter.line_segment([egui::pos2(x0, at.y), egui::pos2(x1, at.y)], ink);
 }
 
-/// The position and heading of the aircraft at a time
-fn aircraft_at(flight: &FlightLog, t: f64) -> Option<(Position, Option<f32>)> {
+/// The position and heading of the aircraft at a time: on the track, smoothed as it is
+fn aircraft_at(
+    flight: &FlightLog,
+    track: Option<&Track>,
+    t: f64,
+) -> Option<(Position, Option<f32>)> {
     let lat = flight.value_at(Channel::Latitude, t)?;
     let lon = flight.value_at(Channel::Longitude, t)?;
     if lat.is_nan() || lon.is_nan() {
@@ -830,7 +1071,11 @@ fn aircraft_at(flight: &FlightLog, t: f64) -> Option<(Position, Option<f32>)> {
         .value_at(Channel::Attitude(Angle::Yaw), t)
         .filter(|h| !h.is_nan())
         .map(|h| h as f32);
-    Some((lon_lat(lon, lat), heading))
+    let position = track
+        .filter(|track| track.smooth)
+        .and_then(|track| track.position_at(t))
+        .unwrap_or_else(|| lon_lat(lon, lat));
+    Some((position, heading))
 }
 
 /// The track, all of it or up to a time
@@ -914,6 +1159,118 @@ fn draw_track(
     painter.extend(shapes);
 }
 
+/// The last seconds of the track up to `now`, fading out with age: one strip of triangles per run
+/// between breaks, so that its joints don't add up where it is transparent
+fn draw_trail(
+    painter: &egui::Painter,
+    projector: &Projector,
+    track: &Track,
+    now: f64,
+    edge: Color32,
+) {
+    let width = 3.5;
+    let from = now - TRAIL;
+    let color_of = |value: f32| track.level(value).map_or(theme::ink_3(), ramp);
+    let fade = |color: Color32, t: f64| {
+        let age = ((now - t) / TRAIL).clamp(0.0, 1.0) as f32;
+        color.gamma_multiply(1.0 - age)
+    };
+    let points = &track.points;
+    let start = points.partition_point(|p| p.t <= from);
+    let end = points.partition_point(|p| p.t <= now);
+    // On the segment that ends at index `next`, at a time; none across a break
+    let between = |next: usize, t: f64| {
+        let (a, b) = (points.get(next.checked_sub(1)?)?, points.get(next)?);
+        if b.breaks || b.t <= a.t {
+            return None;
+        }
+        let f = ((t - a.t) / (b.t - a.t)).clamp(0.0, 1.0);
+        let position = lon_lat(
+            a.position.x() + (b.position.x() - a.position.x()) * f,
+            a.position.y() + (b.position.y() - a.position.y()) * f,
+        );
+        let color = lerp_color(color_of(a.value), color_of(b.value), f as f32);
+        Some((projector.project(position).to_pos2(), color, t, false))
+    };
+    let mut runs: Vec<Vec<(Pos2, Color32)>> = vec![Vec::new()];
+    let all = between(start, from)
+        .into_iter()
+        .chain(points[start..end.max(start)].iter().map(|p| {
+            (
+                projector.project(p.position).to_pos2(),
+                color_of(p.value),
+                p.t,
+                p.breaks,
+            )
+        }));
+    for (at, color, t, breaks) in all.chain(between(end, now)) {
+        let run = runs.last_mut().expect("a run");
+        if breaks && !run.is_empty() {
+            runs.push(Vec::new());
+        }
+        let run = runs.last_mut().expect("a run");
+        // Points closer than half a point apart add nothing
+        if run
+            .last()
+            .is_some_and(|&(last, _)| last.distance_sq(at) < 0.25)
+        {
+            continue;
+        }
+        run.push((at, fade(color, t)));
+    }
+    for run in &runs {
+        let casing: Vec<_> = run
+            .iter()
+            .map(|&(at, color)| (at, edge.gamma_multiply(f32::from(color.a()) / 255.0)))
+            .collect();
+        painter.add(strip(&casing, width + 3.0));
+    }
+    for run in &runs {
+        painter.add(strip(run, width));
+    }
+}
+
+/// A line of varying color as one mesh, mitered at its joints
+fn strip(points: &[(Pos2, Color32)], width: f32) -> Shape {
+    let mut mesh = egui::Mesh::default();
+    if points.len() < 2 {
+        return Shape::Noop;
+    }
+    let direction = |i: usize, j: usize| (points[j].0 - points[i].0).normalized();
+    for (i, &(at, color)) in points.iter().enumerate() {
+        let before = (i > 0).then(|| direction(i - 1, i));
+        let after = (i + 1 < points.len()).then(|| direction(i, i + 1));
+        let (normal, scale) = match (before, after) {
+            (Some(b), Some(a)) => {
+                let normal = (b + a).normalized().rot90();
+                let cos = normal.dot(b.rot90()).max(0.5);
+                (normal, 1.0 / cos)
+            }
+            (Some(d), None) | (None, Some(d)) => (d.rot90(), 1.0),
+            (None, None) => (vec2(0.0, 1.0), 1.0),
+        };
+        let offset = normal * (width / 2.0 * scale);
+        mesh.colored_vertex(at + offset, color);
+        mesh.colored_vertex(at - offset, color);
+        if i > 0 {
+            let k = (i as u32) * 2;
+            mesh.add_triangle(k - 2, k - 1, k);
+            mesh.add_triangle(k - 1, k + 1, k);
+        }
+    }
+    Shape::mesh(mesh)
+}
+
+fn lerp_color(a: Color32, b: Color32, f: f32) -> Color32 {
+    let mix = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * f).round() as u8;
+    Color32::from_rgba_premultiplied(
+        mix(a.r(), b.r()),
+        mix(a.g(), b.g()),
+        mix(a.b(), b.b()),
+        mix(a.a(), b.a()),
+    )
+}
+
 /// The points of a line drawn round: both ends, and the turns sharper than a right angle
 fn round_points(line: &[Pos2]) -> Vec<Pos2> {
     let mut points = Vec::new();
@@ -964,7 +1321,7 @@ fn draw_events(painter: &egui::Painter, projector: &Projector, flight: &FlightLo
         } else {
             track.points.iter().rev().find(|p| p.t <= event.t)
         };
-        let Some(position) = aircraft_at(flight, event.t)
+        let Some(position) = aircraft_at(flight, Some(track), event.t)
             .map(|(position, _)| position)
             .or(nearest.map(|p| p.position))
         else {
@@ -1015,10 +1372,16 @@ fn draw_aircraft(painter: &egui::Painter, at: Pos2, heading: Option<f32>) {
 }
 
 /// The time of the track point nearest to the pointer, when close enough
-fn pick(projector: &Projector, track: &Track, pointer: Pos2) -> Option<f64> {
+fn pick(
+    projector: &Projector,
+    track: &Track,
+    pointer: Pos2,
+    shows: impl Fn(f64) -> bool,
+) -> Option<f64> {
     track
         .points
         .iter()
+        .filter(|p| shows(p.t))
         .map(|p| {
             (
                 p.t,
@@ -1139,6 +1502,30 @@ fn credit_link(ui: &mut Ui, credit: &walkers::sources::Attribution) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn smoothing_takes_the_noise_away_but_not_across_a_break() {
+        // Along a parallel, back and forth across it at each frame, and a jump after a break
+        let mut points: Vec<TrackPoint> = (0..100)
+            .map(|i| TrackPoint {
+                t: f64::from(i) * 0.1,
+                position: lon_lat(
+                    f64::from(i) * 1e-5 + if i >= 50 { 1.0 } else { 0.0 },
+                    45.0 + if i % 2 == 0 { 1e-5 } else { -1e-5 },
+                ),
+                height: if i % 2 == 0 { 11.0 } else { 9.0 },
+                value: 0.0,
+                breaks: i == 0 || i == 50,
+            })
+            .collect();
+        smoothed(&mut points);
+        for p in &points[10..40] {
+            assert!((p.position.y() - 45.0).abs() < 1e-6, "{}", p.position.y());
+            assert!((p.height - 10.0).abs() < 0.1, "{}", p.height);
+        }
+        // Each side of the break keeps its place
+        assert!(points[49].position.x() < 0.1 && points[50].position.x() > 0.9);
+    }
 
     #[test]
     fn a_server_puts_the_tile_in_its_url() {

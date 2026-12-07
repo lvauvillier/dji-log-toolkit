@@ -7,6 +7,7 @@ members = [
     "crates/flight-import",
     "crates/flight-session",
     "crates/flight-export",
+    "crates/flight-scene",
     "crates/dji-log-viewer",
     "crates/dji-log-viewer-js",
     "apps/cli",
@@ -45,6 +46,7 @@ flight-model = { path = "crates/flight-model" }
 flight-import = { path = "crates/flight-import" }
 flight-session = { path = "crates/flight-session" }
 flight-export = { path = "crates/flight-export" }
+flight-scene = { path = "crates/flight-scene" }
 dji-log-viewer = { path = "crates/dji-log-viewer" }
 aes = "0.9.4"
 async-channel = "2.5"

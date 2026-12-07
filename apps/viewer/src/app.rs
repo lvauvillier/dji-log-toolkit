@@ -87,6 +87,7 @@ fn stored_apart(cc: &eframe::CreationContext<'_>) -> ViewerState {
         layouts: stored(cc, "layouts"),
         basemap: stored(cc, "basemap").unwrap_or(default.basemap),
         sticks: stored(cc, "sticks").unwrap_or(default.sticks),
+        ..default
     }
 }
 
@@ -104,6 +105,10 @@ fn launch_state(mut state: ViewerState) -> ViewerState {
         .and_then(|b| dji_log_viewer::panels::map::Basemap::from_name(b.to_str()?))
     {
         state.basemap = basemap;
+    }
+    // The map in 3D, or in 2D with 0
+    if let Some(three_d) = var_os("VIEWER_3D") {
+        state.map_3d = three_d != "0";
     }
     // Layouts by template name, `empty` for an empty one, the last one open
     if let Some(names) = var_os("VIEWER_LAYOUTS").and_then(|n| n.into_string().ok()) {

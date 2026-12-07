@@ -19,6 +19,7 @@ mod events;
 pub use events::kind_label as event_label;
 pub mod map;
 mod pyramid;
+pub(crate) mod scene;
 mod states;
 mod sticks;
 mod telemetry;

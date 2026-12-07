@@ -1886,10 +1886,14 @@ dependencies = [
 name = "dji-log-viewer"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "egui",
+ "egui-wgpu",
  "egui_plot",
  "egui_tiles",
+ "ehttp",
  "flight-model",
+ "flight-scene",
  "flight-session",
  "pollster 0.4.0",
  "serde",
@@ -2464,6 +2468,16 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "serde",
+]
+
+[[package]]
+name = "flight-scene"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "image",
+ "naga",
+ "wgpu",
 ]
 
 [[package]]

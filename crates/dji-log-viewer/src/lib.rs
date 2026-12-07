@@ -21,6 +21,15 @@ pub use features::{Feature, Features, Fixed};
 pub use shortcuts::{shortcut_keys, shortcut_tip, NEW_LAYOUT};
 pub use timeline::clock;
 pub use viewer::{flight_title, title, Event, Viewer, ViewerOptions, ViewerState};
-/// Gives the map its renderer: once, before the first viewer, with the render state of egui's
-/// wgpu backend
-pub use walkers::install_renderer as install_map_renderer;
+/// Gives the map its renderers, in 2D and in 3D: once, before the first viewer, with the render
+/// state of egui's wgpu backend
+///
+/// # Panics
+///
+/// Without a render state: egui doesn't draw with wgpu.
+pub fn install_map_renderer(render_state: Option<&egui_wgpu::RenderState>) {
+    walkers::install_renderer(render_state);
+    if let Some(render_state) = render_state {
+        panels::scene::install_renderer(render_state);
+    }
+}

@@ -56,6 +56,8 @@ pub struct ViewerState {
     pub basemap: Basemap,
     /// The sticks of the remote controller over the map
     pub sticks: bool,
+    /// The map in 3D
+    pub map_3d: bool,
 }
 
 impl Default for ViewerState {
@@ -66,6 +68,7 @@ impl Default for ViewerState {
             layouts: None,
             basemap: Basemap::default(),
             sticks: true,
+            map_3d: false,
         }
     }
 }
@@ -176,6 +179,7 @@ impl Viewer {
         let mut map = MapView::new(ctx, &options.map);
         map.basemap = fixed.basemap.unwrap_or(given.basemap);
         map.sticks = fixed.sticks.unwrap_or(given.sticks);
+        map.three_d = given.map_3d;
         let mut viewer = Viewer {
             session,
             layouts,
@@ -234,6 +238,7 @@ impl Viewer {
             },
             basemap: mine(fixed.basemap.is_some(), given.basemap, self.map.basemap),
             sticks: mine(fixed.sticks.is_some(), given.sticks, self.map.sticks),
+            map_3d: self.map.three_d,
         }
     }
 
@@ -900,6 +905,7 @@ mod tests {
             units: Units::Imperial,
             basemap: Basemap::Satellite,
             sticks: false,
+            map_3d: true,
             ..ViewerState::default()
         };
         let json = serde_json::to_string(&state).unwrap();
@@ -908,6 +914,7 @@ mod tests {
         assert_eq!(back.units, Units::Imperial);
         assert_eq!(back.basemap, Basemap::Satellite);
         assert!(!back.sticks);
+        assert!(back.map_3d);
         assert!(back.layouts.is_none());
     }
 

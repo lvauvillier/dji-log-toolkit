@@ -1,0 +1,129 @@
+//! The camera: it orbits a point of the scene, the user turns it, tilts it, pans and zooms.
+
+use crate::math::{add, scale, Mat4, Vec3};
+
+/// The lowest and highest tilts above the horizon, in radians
+const PITCH: (f32, f32) = (0.08, 1.52);
+/// Vertical field of view, in radians
+pub const FOV_Y: f32 = 0.8;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OrbitCamera {
+    /// The point it looks at
+    pub target: Vec3,
+    /// Radians clockwise from the north: the direction the camera looks to
+    pub yaw: f32,
+    /// Radians above the horizon
+    pub pitch: f32,
+    /// Meters from the target
+    pub distance: f32,
+}
+
+impl OrbitCamera {
+    /// Looking at a point from the south, tilted, from far enough to see `radius` meters around it
+    pub fn fit(target: Vec3, radius: f32) -> Self {
+        let distance = radius.max(10.0) / (FOV_Y / 2.0).tan() * 1.1;
+        OrbitCamera {
+            target,
+            yaw: 0.0,
+            pitch: 0.6,
+            distance,
+        }
+    }
+
+    /// Where it is
+    pub fn eye(&self) -> Vec3 {
+        let (sy, cy) = self.yaw.sin_cos();
+        let (sp, cp) = self.pitch.sin_cos();
+        // Back from the target, against the direction it looks to
+        let back = [-sy * cp, -cy * cp, sp];
+        add(self.target, scale(back, self.distance))
+    }
+
+    /// From the scene to the clip space, for an image `aspect` times wider than high
+    pub fn view_projection(&self, aspect: f32) -> Mat4 {
+        let view = Mat4::look_at(self.eye(), self.target, [0.0, 0.0, 1.0]);
+        let near = (self.distance * 0.01).max(0.1);
+        let far = self.distance * 20.0 + 50_000.0;
+        Mat4::perspective(FOV_Y, aspect.max(0.01), near, far).mul(&view)
+    }
+
+    /// Turns around the target and tilts, by points dragged on a view `height` points high
+    pub fn orbit(&mut self, dx: f32, dy: f32, height: f32) {
+        let per_point = std::f32::consts::PI / height.max(1.0);
+        self.yaw = (self.yaw - dx * per_point).rem_euclid(std::f32::consts::TAU);
+        self.pitch = (self.pitch + dy * per_point).clamp(PITCH.0, PITCH.1);
+    }
+
+    /// Moves the target along the ground, by points dragged on a view `height` points high: the
+    /// ground follows the pointer
+    pub fn pan(&mut self, dx: f32, dy: f32, height: f32) {
+        let meters_per_point = 2.0 * self.distance * (FOV_Y / 2.0).tan() / height.max(1.0);
+        let (sy, cy) = self.yaw.sin_cos();
+        let right = [cy, -sy, 0.0];
+        let forward = [sy, cy, 0.0];
+        // Tilted, the ground seen up the screen is further
+        let forward_scale = 1.0 / self.pitch.sin().max(0.2);
+        let moved = add(
+            scale(right, -dx * meters_per_point),
+            scale(forward, dy * meters_per_point * forward_scale),
+        );
+        self.target = add(self.target, moved);
+    }
+
+    /// Nearer for a factor below 1, further above
+    pub fn zoom(&mut self, factor: f32, limits: (f32, f32)) {
+        self.distance = (self.distance * factor).clamp(limits.0, limits.1);
+    }
+
+    /// Where a point of the scene is on a view of that size, from its top-left corner; `None`
+    /// behind the camera
+    pub fn project(&self, point: Vec3, size: [f32; 2]) -> Option<[f32; 2]> {
+        let clip = self
+            .view_projection(size[0] / size[1].max(1.0))
+            .transform(point);
+        if clip[3] <= 1e-6 {
+            return None;
+        }
+        let (x, y) = (clip[0] / clip[3], clip[1] / clip[3]);
+        Some([(x + 1.0) / 2.0 * size[0], (1.0 - y) / 2.0 * size[1]])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_target_is_in_the_middle_of_the_view() {
+        let camera = OrbitCamera::fit([100.0, 50.0, 10.0], 500.0);
+        let [x, y] = camera.project([100.0, 50.0, 10.0], [800.0, 600.0]).unwrap();
+        assert!((x - 400.0).abs() < 1e-2 && (y - 300.0).abs() < 1e-2);
+        // Looking north, the east is on the right and the north further up
+        let [x, _] = camera.project([200.0, 50.0, 10.0], [800.0, 600.0]).unwrap();
+        assert!(x > 400.0);
+        let [_, y] = camera
+            .project([100.0, 150.0, 10.0], [800.0, 600.0])
+            .unwrap();
+        assert!(y < 300.0);
+        // Behind the camera
+        let behind = camera.eye();
+        let behind = [behind[0], behind[1] - 100.0, behind[2]];
+        assert!(camera.project(behind, [800.0, 600.0]).is_none());
+    }
+
+    #[test]
+    fn the_camera_turns_tilts_and_zooms_within_limits() {
+        let mut camera = OrbitCamera::fit([0.0; 3], 100.0);
+        camera.orbit(0.0, 10_000.0, 500.0);
+        assert_eq!(camera.pitch, PITCH.1);
+        camera.orbit(250.0, 0.0, 500.0);
+        assert!((camera.yaw - (std::f32::consts::TAU - std::f32::consts::FRAC_PI_2)).abs() < 1e-4);
+        camera.zoom(0.0, (5.0, 1000.0));
+        assert_eq!(camera.distance, 5.0);
+        let before = camera.target;
+        camera.pan(10.0, 0.0, 500.0);
+        assert_ne!(camera.target, before);
+        assert_eq!(camera.target[2], before[2]);
+    }
+}
