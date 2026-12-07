@@ -14,7 +14,7 @@ use crate::features::{Feature, Features, Fixed};
 use crate::jobs::Jobs;
 use crate::layouts::{self, LayoutSpec, Layouts, Removed};
 use crate::panels::charts::ChartsView;
-use crate::panels::map::{self, Basemap, MapSources, MapView};
+use crate::panels::map::{self, Basemap, MapCamera, MapSources, MapView};
 use crate::panels::{self, Edit, Pane, Panels, Template};
 use crate::shortcuts::NEW_LAYOUT;
 use crate::theme;
@@ -58,6 +58,8 @@ pub struct ViewerState {
     pub sticks: bool,
     /// The map in 3D
     pub map_3d: bool,
+    /// How the 3D map's camera moves with the aircraft
+    pub map_camera: MapCamera,
 }
 
 impl Default for ViewerState {
@@ -69,6 +71,7 @@ impl Default for ViewerState {
             basemap: Basemap::default(),
             sticks: true,
             map_3d: false,
+            map_camera: MapCamera::default(),
         }
     }
 }
@@ -180,6 +183,7 @@ impl Viewer {
         map.basemap = fixed.basemap.unwrap_or(given.basemap);
         map.sticks = fixed.sticks.unwrap_or(given.sticks);
         map.three_d = given.map_3d;
+        map.set_camera(given.map_camera);
         let mut viewer = Viewer {
             session,
             layouts,
@@ -239,6 +243,7 @@ impl Viewer {
             basemap: mine(fixed.basemap.is_some(), given.basemap, self.map.basemap),
             sticks: mine(fixed.sticks.is_some(), given.sticks, self.map.sticks),
             map_3d: self.map.three_d,
+            map_camera: self.map.camera(),
         }
     }
 
@@ -906,6 +911,7 @@ mod tests {
             basemap: Basemap::Satellite,
             sticks: false,
             map_3d: true,
+            map_camera: MapCamera::Chase,
             ..ViewerState::default()
         };
         let json = serde_json::to_string(&state).unwrap();
@@ -915,6 +921,7 @@ mod tests {
         assert_eq!(back.basemap, Basemap::Satellite);
         assert!(!back.sticks);
         assert!(back.map_3d);
+        assert_eq!(back.map_camera, MapCamera::Chase);
         assert!(back.layouts.is_none());
     }
 

@@ -71,6 +71,17 @@ impl OrbitCamera {
         self.target = add(self.target, moved);
     }
 
+    /// Tilts up until it is `clearance` meters above the ground under it, or as high as it goes
+    pub fn keep_above(&mut self, ground: impl Fn(Vec3) -> f32, clearance: f32) {
+        for _ in 0..80 {
+            let eye = self.eye();
+            if eye[2] >= ground(eye) + clearance || self.pitch >= PITCH.1 {
+                return;
+            }
+            self.pitch = (self.pitch + 0.02).min(PITCH.1);
+        }
+    }
+
     /// Nearer for a factor below 1, further above
     pub fn zoom(&mut self, factor: f32, limits: (f32, f32)) {
         self.distance = (self.distance * factor).clamp(limits.0, limits.1);
@@ -88,6 +99,13 @@ impl OrbitCamera {
         let (x, y) = (clip[0] / clip[3], clip[1] / clip[3]);
         Some([(x + 1.0) / 2.0 * size[0], (1.0 - y) / 2.0 * size[1]])
     }
+}
+
+/// An angle in radians a share of the way to another, the short way round
+pub fn turn_toward(from: f32, to: f32, share: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    let delta = (to - from + PI).rem_euclid(TAU) - PI;
+    (from + delta * share.clamp(0.0, 1.0)).rem_euclid(TAU)
 }
 
 #[cfg(test)]
@@ -125,5 +143,26 @@ mod tests {
         camera.pan(10.0, 0.0, 500.0);
         assert_ne!(camera.target, before);
         assert_eq!(camera.target[2], before[2]);
+    }
+
+    #[test]
+    fn a_turn_goes_the_short_way_round() {
+        let (a, b) = (350f32.to_radians(), 10f32.to_radians());
+        let half = turn_toward(a, b, 0.5);
+        assert!(half.to_degrees().abs() < 1e-3 || (half.to_degrees() - 360.0).abs() < 1e-3);
+        assert!((turn_toward(b, a, 1.0) - a).abs() < 1e-5);
+    }
+
+    #[test]
+    fn the_camera_rises_over_a_hill_behind_it() {
+        let mut camera = OrbitCamera::fit([0.0; 3], 100.0);
+        camera.pitch = 0.1;
+        camera.distance = 100.0;
+        // A hill 30 meters high everywhere but at the target
+        camera.keep_above(|_| 30.0, 5.0);
+        assert!(camera.eye()[2] >= 35.0, "{:?}", camera.eye());
+        let pitch = camera.pitch;
+        camera.keep_above(|_| 0.0, 5.0);
+        assert_eq!(camera.pitch, pitch);
     }
 }

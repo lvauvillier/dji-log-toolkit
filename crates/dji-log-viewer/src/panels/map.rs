@@ -61,6 +61,30 @@ impl ColorBy {
     }
 }
 
+/// How the 3D map's camera moves with the aircraft
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum MapCamera {
+    /// Where the user puts it
+    #[default]
+    Free,
+    /// Around the aircraft, wherever it goes: the user still turns, tilts and zooms
+    Follow,
+    /// Behind the aircraft, turning with its heading
+    Chase,
+}
+
+impl MapCamera {
+    const ALL: [MapCamera; 3] = [MapCamera::Free, MapCamera::Follow, MapCamera::Chase];
+
+    fn label(self) -> &'static str {
+        match self {
+            MapCamera::Free => "Free camera",
+            MapCamera::Follow => "Follow",
+            MapCamera::Chase => "Chase",
+        }
+    }
+}
+
 /// What the map shows under the track. Named as in the commands; the names of the first saved
 /// states are read too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -319,6 +343,15 @@ pub struct MapView {
 }
 
 impl MapView {
+    /// How the 3D map's camera moves with the aircraft
+    pub fn camera(&self) -> MapCamera {
+        self.scene.mode
+    }
+
+    pub fn set_camera(&mut self, camera: MapCamera) {
+        self.scene.mode = camera;
+    }
+
     pub fn new(ctx: &egui::Context, sources: &MapSources) -> Self {
         let elevation = sources.vector.is_some() && sources.elevation.is_some();
         let relief = elevation;
@@ -963,6 +996,17 @@ fn controls(ui: &mut Ui, view: &mut MapView, map: Rect, switches: Switches) {
                         if let Some(index) = widgets::dropdown(ui, "map_basemap", &labels, selected)
                         {
                             view.basemap = available[index];
+                        }
+                    }
+                    if view.three_d {
+                        let labels = MapCamera::ALL.map(MapCamera::label);
+                        let selected = MapCamera::ALL
+                            .iter()
+                            .position(|&c| c == view.scene.mode)
+                            .unwrap_or(0);
+                        if let Some(index) = widgets::dropdown(ui, "map_camera", &labels, selected)
+                        {
+                            view.scene.mode = MapCamera::ALL[index];
                         }
                     }
                     if let Some(index) = widgets::dropdown(

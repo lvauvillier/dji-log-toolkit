@@ -1,7 +1,9 @@
 //! The map in 3D: the ground of the flight's area from the elevation tiles, the aerial imagery
 //! draped on it, the track at its height and the aircraft as it was turned, drawn by
 //! `flight-scene` into an image of its own. The tiles are fetched once per flight, off the UI
-//! thread; the user turns the camera around the scene, tilts it, pans and zooms.
+//! thread. As on web maps, the user pans with a drag, zooms with the wheel or a pinch, and turns
+//! and tilts the camera with a drag and Shift, Ctrl or Cmd, or with the right button. The follow
+//! and chase cameras stay on the aircraft: there a drag turns and tilts.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -15,7 +17,7 @@ use flight_scene::{
     Frame, Ground, OrbitCamera, PathPoint, Pose, Renderer, Style, Track, TrackShown,
 };
 
-use super::map::TileServer;
+use super::map::{MapCamera, TileServer};
 use crate::jobs::Jobs;
 use crate::theme;
 
@@ -34,6 +36,16 @@ const PARALLEL: usize = 12;
 const FALLBACKS: u8 = 6;
 /// How far from the track a click still picks it, in points
 const PICK_DISTANCE: f32 = 10.0;
+/// Seconds the chase camera takes to turn most of the way to the aircraft's heading: it follows
+/// the turns without the jitter of the heading
+const CHASE_LAG: f32 = 0.5;
+/// Meters behind the aircraft and tilt when the chase starts
+const CHASE_DISTANCE: f32 = 45.0;
+const CHASE_PITCH: f32 = 0.3;
+/// The farthest the follow camera starts from the aircraft, in meters
+const FOLLOW_DISTANCE: f32 = 200.0;
+/// Meters the camera keeps above the ground under it
+const CLEARANCE: f32 = 4.0;
 
 /// The ground of a flight: being fetched, there, or failed
 enum Status {
@@ -55,6 +67,12 @@ pub struct SceneView {
     /// The track in the scene, for the key of what it was built from
     track: Option<(u64, Arc<Track>)>,
     camera: Option<OrbitCamera>,
+    /// How the camera moves with the aircraft, and the mode its camera was last set for
+    pub mode: MapCamera,
+    applied: MapCamera,
+    /// The chase camera's heading, smoothed, and how far the user turned it from there
+    heading: Option<f32>,
+    offset: f32,
 }
 
 impl SceneView {
@@ -73,6 +91,10 @@ impl SceneView {
             status: Status::Loading,
             track: None,
             camera: None,
+            mode: MapCamera::default(),
+            applied: MapCamera::default(),
+            heading: None,
+            offset: 0.0,
         }
     }
 
@@ -84,6 +106,7 @@ impl SceneView {
     /// Back to the view of the whole track
     pub fn reset_camera(&mut self) {
         self.camera = None;
+        self.mode = MapCamera::Free;
     }
 
     /// The servers whose tiles the scene shows, for their credits
@@ -161,16 +184,19 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
     };
     let camera = view.camera.get_or_insert_with(|| fit(&ground, &track));
     let size = rect.size();
-    let shift = ui.input(|i| i.modifiers.shift);
+    // As on web maps: a drag pans, and turns and tilts with a modifier or another button. Locked
+    // on the aircraft, the camera doesn't pan: every drag turns it around the aircraft.
+    let free = view.mode == MapCamera::Free;
+    let modifier = ui.input(|i| i.modifiers.shift || i.modifiers.ctrl || i.modifiers.command);
     if response.dragged_by(PointerButton::Secondary)
         || response.dragged_by(PointerButton::Middle)
-        || (response.dragged_by(PointerButton::Primary) && shift)
+        || (response.dragged_by(PointerButton::Primary) && (modifier || !free))
     {
         let delta = response.drag_delta();
-        camera.pan(delta.x, delta.y, size.y);
+        camera.orbit(delta.x, delta.y, size.y);
     } else if response.dragged_by(PointerButton::Primary) {
         let delta = response.drag_delta();
-        camera.orbit(delta.x, delta.y, size.y);
+        camera.pan(delta.x, delta.y, size.y);
     }
     let limits = (5.0, ground.radius() * 8.0);
     if response.hovered() {
@@ -182,11 +208,50 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
             camera.zoom(1.0 / pinch, limits);
         }
     }
-    if response.double_clicked() {
+    // The whole track, in the free camera only: the others stay on the aircraft until the user
+    // leaves them from the controls
+    if response.double_clicked() && free {
         *camera = fit(&ground, &track);
     }
     if response.dragged() {
         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+    }
+
+    let aircraft = pose_at(&ground, &track, flight, input.playhead);
+    if view.applied != view.mode {
+        // The camera of the new mode, from where the old one left it
+        match view.mode {
+            MapCamera::Free => {}
+            MapCamera::Follow => camera.distance = camera.distance.min(FOLLOW_DISTANCE),
+            MapCamera::Chase => {
+                camera.distance = CHASE_DISTANCE;
+                camera.pitch = CHASE_PITCH;
+                view.offset = 0.0;
+                view.heading = aircraft.map(|pose| pose.yaw);
+                if let Some(pose) = aircraft {
+                    camera.yaw = pose.yaw.rem_euclid(std::f32::consts::TAU);
+                }
+            }
+        }
+        view.applied = view.mode;
+    }
+    if let (Some(pose), true) = (aircraft, view.mode != MapCamera::Free) {
+        camera.target = pose.position;
+        if view.mode == MapCamera::Chase {
+            let dt = ui.input(|i| i.stable_dt).min(0.1);
+            let heading = view.heading.unwrap_or(pose.yaw);
+            // What the user turned since the last frame turns the camera from the heading
+            view.offset = camera.yaw - heading;
+            let share = 1.0 - (-dt / CHASE_LAG).exp();
+            let next = flight_scene::camera::turn_toward(heading, pose.yaw, share);
+            view.heading = Some(next);
+            camera.yaw = (next + view.offset).rem_euclid(std::f32::consts::TAU);
+            let left = flight_scene::camera::turn_toward(next, pose.yaw, 1.0) - next;
+            if left.abs() > 1e-3 && left.abs() < std::f32::consts::TAU - 1e-3 {
+                ui.ctx().request_repaint();
+            }
+        }
+        camera.keep_above(|eye| ground.ground_at_local(eye), CLEARANCE);
     }
     let camera = *camera;
 
@@ -196,7 +261,7 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
         (size.y * pixels_per_point).round().max(1.0) as u32,
     ];
     let frame = Frame {
-        aircraft: pose_at(&ground, &track, flight, input.playhead),
+        aircraft,
         home: home_at(&ground, flight, input.playhead),
         ground,
         track: track.clone(),

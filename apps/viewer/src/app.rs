@@ -110,6 +110,14 @@ fn launch_state(mut state: ViewerState) -> ViewerState {
     if let Some(three_d) = var_os("VIEWER_3D") {
         state.map_3d = three_d != "0";
     }
+    // The 3D camera: free, follow or chase
+    if let Some(camera) = var_os("VIEWER_CAMERA").and_then(|c| c.into_string().ok()) {
+        state.map_camera = match camera.as_str() {
+            "follow" => dji_log_viewer::panels::map::MapCamera::Follow,
+            "chase" => dji_log_viewer::panels::map::MapCamera::Chase,
+            _ => dji_log_viewer::panels::map::MapCamera::Free,
+        };
+    }
     // Layouts by template name, `empty` for an empty one, the last one open
     if let Some(names) = var_os("VIEWER_LAYOUTS").and_then(|n| n.into_string().ok()) {
         let templates: Vec<_> = names
