@@ -31,6 +31,8 @@ const FIT_MAX_ZOOM: f64 = 18.0;
 const PICK_DISTANCE: f32 = 10.0;
 /// Colors of the track gradient: segments of close values share one line
 const BUCKETS: usize = 24;
+/// The opacity of the aircraft where the log lost it
+const GHOST: f32 = 0.7;
 /// Seconds of the Gaussian that smooths the track: the noise of the position, a meter or so
 /// back and forth, goes away, and the turns stay
 const SMOOTHING: f64 = 0.6;
@@ -352,6 +354,15 @@ impl MapView {
         self.scene.mode = camera;
     }
 
+    /// Whether the 3D map shows the buildings
+    pub fn buildings(&self) -> bool {
+        self.scene.show_buildings
+    }
+
+    pub fn set_buildings(&mut self, shown: bool) {
+        self.scene.show_buildings = shown;
+    }
+
     pub fn new(ctx: &egui::Context, sources: &MapSources) -> Self {
         let elevation = sources.vector.is_some() && sources.elevation.is_some();
         let relief = elevation;
@@ -384,7 +395,12 @@ impl MapView {
             smooth: true,
             sticks: true,
             three_d: false,
-            scene: SceneView::new(ctx, sources.elevation.clone(), sources.satellite.clone()),
+            scene: SceneView::new(
+                ctx,
+                sources.elevation.clone(),
+                sources.satellite.clone(),
+                sources.vector.clone(),
+            ),
             track: None,
         }
     }
@@ -614,8 +630,9 @@ impl Track {
         }
     }
 
-    /// Where the track is at a time, between its points; at a break, at the last point before it
-    fn position_at(&self, t: f64) -> Option<Position> {
+    /// Where the track is at a time, between its points; across a break too, on its dashes,
+    /// and then whether it is there: where the log lost the aircraft
+    fn locate(&self, t: f64) -> Option<(Position, bool)> {
         let (first, last) = (self.points.first()?, self.points.last()?);
         if t < first.t || t > last.t {
             return None;
@@ -625,14 +642,15 @@ impl Track {
             .partition_point(|p| p.t <= t)
             .min(self.points.len() - 1);
         let (a, b) = (&self.points[next.saturating_sub(1)], &self.points[next]);
-        if b.breaks || b.t <= a.t || t <= a.t {
-            return Some(if t >= b.t { b.position } else { a.position });
+        if b.t <= a.t || t <= a.t || t >= b.t {
+            return Some((if t >= b.t { b.position } else { a.position }, false));
         }
         let f = (t - a.t) / (b.t - a.t);
-        Some(lon_lat(
+        let position = lon_lat(
             a.position.x() + (b.position.x() - a.position.x()) * f,
             a.position.y() + (b.position.y() - a.position.y()) * f,
-        ))
+        );
+        Some((position, b.breaks))
     }
 
     /// The color bucket of a value in the gradient
@@ -655,7 +673,10 @@ impl Track {
     }
 }
 
-/// The positions and heights averaged over a Gaussian in time, run by run between the breaks
+/// The positions and heights fitted by a line over a Gaussian in time, run by run between the
+/// breaks: in a run, the mean of the points around; at its ends, where only one side is there, the
+/// line goes on as the aircraft did, where a mean would lag behind it, and the aircraft would seem
+/// to slow down before the break and to rush across it
 fn smoothed(points: &mut [TrackPoint]) {
     let reach = 3.0 * SMOOTHING;
     let weight = |dt: f64| (-dt * dt / (2.0 * SMOOTHING * SMOOTHING)).exp();
@@ -665,35 +686,74 @@ fn smoothed(points: &mut [TrackPoint]) {
             .find(|&i| points[i].breaks)
             .unwrap_or(points.len());
         let run = &points[start..end];
-        let averaged: Vec<(f64, f64, f32)> = (0..run.len())
+        let fitted: Vec<(f64, f64, f32)> = (0..run.len())
             .map(|i| {
-                let t = run[i].t;
+                let (t, origin) = (run[i].t, run[i].position);
                 let from = run.partition_point(|p| p.t < t - reach);
-                let (mut x, mut y, mut sum) = (0.0, 0.0, 0.0);
-                let (mut h, mut h_sum) = (0.0, 0.0);
-                for p in run[from..].iter().take_while(|p| p.t <= t + reach) {
-                    let w = weight(p.t - t);
-                    x += p.position.x() * w;
-                    y += p.position.y() * w;
-                    sum += w;
-                    if p.height.is_finite() {
-                        h += f64::from(p.height) * w;
-                        h_sum += w;
-                    }
-                }
-                let height = if h_sum > 0.0 {
-                    (h / h_sum) as f32
-                } else {
-                    f32::NAN
-                };
-                (x / sum, y / sum, height)
+                let near = run[from..].iter().take_while(|p| p.t <= t + reach);
+                // From the point itself, for the precision of the sums
+                let x = Fit::of(
+                    near.clone()
+                        .map(|p| (p.t - t, p.position.x() - origin.x(), weight(p.t - t))),
+                );
+                let y = Fit::of(
+                    near.clone()
+                        .map(|p| (p.t - t, p.position.y() - origin.y(), weight(p.t - t))),
+                );
+                let height = Fit::of(
+                    near.filter(|p| p.height.is_finite())
+                        .map(|p| (p.t - t, f64::from(p.height), weight(p.t - t))),
+                );
+                (
+                    origin.x() + x.map_or(0.0, |f| f.at(0.0)),
+                    origin.y() + y.map_or(0.0, |f| f.at(0.0)),
+                    height.map_or(f32::NAN, |f| f.at(0.0) as f32),
+                )
             })
             .collect();
-        for (point, (x, y, height)) in points[start..end].iter_mut().zip(averaged) {
+        for (point, (x, y, height)) in points[start..end].iter_mut().zip(fitted) {
             point.position = lon_lat(x, y);
             point.height = height;
         }
         start = end;
+    }
+}
+
+/// A line fitted to weighted values by least squares
+struct Fit {
+    mean_t: f64,
+    mean_v: f64,
+    slope: f64,
+}
+
+impl Fit {
+    /// The line through `(t, value, weight)`; flat through a single time, none without weight
+    fn of(points: impl Iterator<Item = (f64, f64, f64)> + Clone) -> Option<Fit> {
+        let sum: f64 = points.clone().map(|(_, _, w)| w).sum();
+        if sum <= 0.0 {
+            return None;
+        }
+        let mean_t = points.clone().map(|(t, _, w)| t * w).sum::<f64>() / sum;
+        let mean_v = points.clone().map(|(_, v, w)| v * w).sum::<f64>() / sum;
+        let (mut covariance, mut variance) = (0.0, 0.0);
+        for (t, v, w) in points {
+            covariance += w * (t - mean_t) * (v - mean_v);
+            variance += w * (t - mean_t) * (t - mean_t);
+        }
+        let slope = if variance > 1e-12 * sum {
+            covariance / variance
+        } else {
+            0.0
+        };
+        Some(Fit {
+            mean_t,
+            mean_v,
+            slope,
+        })
+    }
+
+    fn at(&self, t: f64) -> f64 {
+        self.mean_v + self.slope * (t - self.mean_t)
     }
 }
 
@@ -820,9 +880,9 @@ pub fn ui(
             if let Some(home) = home_at(flight, playhead) {
                 draw_home(&painter, projector.project(home).to_pos2());
             }
-            if let Some((position, heading)) = aircraft {
+            if let Some((position, heading, ghost)) = aircraft {
                 let at = projector.project(position).to_pos2();
-                draw_aircraft(&painter, at, heading);
+                draw_aircraft(&painter, at, heading, ghost);
                 // While playing, the map follows the aircraft once it nears the edge
                 if session.is_playing() && !response.rect.shrink(48.0).contains(at) {
                     follow = Some(position);
@@ -1008,6 +1068,14 @@ fn controls(ui: &mut Ui, view: &mut MapView, map: Rect, switches: Switches) {
                         {
                             view.scene.mode = MapCamera::ALL[index];
                         }
+                        if let Some(index) = widgets::dropdown(
+                            ui,
+                            "map_buildings",
+                            &["Buildings", "No buildings"],
+                            usize::from(!view.scene.show_buildings),
+                        ) {
+                            view.scene.show_buildings = index == 0;
+                        }
                     }
                     if let Some(index) = widgets::dropdown(
                         ui,
@@ -1100,26 +1168,35 @@ fn draw_home(painter: &egui::Painter, at: Pos2) {
     painter.line_segment([egui::pos2(x0, at.y), egui::pos2(x1, at.y)], ink);
 }
 
-/// The position and heading of the aircraft at a time: on the track, smoothed as it is
+/// Where the aircraft is at a time, its heading, and whether it is a ghost: on the track,
+/// smoothed as it is; where the log lost it, on the dashes across the break, its heading guessed
 fn aircraft_at(
     flight: &FlightLog,
     track: Option<&Track>,
     t: f64,
-) -> Option<(Position, Option<f32>)> {
-    let lat = flight.value_at(Channel::Latitude, t)?;
-    let lon = flight.value_at(Channel::Longitude, t)?;
-    if lat.is_nan() || lon.is_nan() {
-        return None;
+) -> Option<(Position, Option<f32>, bool)> {
+    let located = track.and_then(|track| Some((track.locate(t)?, track.smooth)));
+    let ghost = located.is_some_and(|((_, lost), _)| lost);
+    let position = match located {
+        Some(((position, lost), smooth)) if lost || smooth => position,
+        _ => {
+            let lat = flight.value_at(Channel::Latitude, t)?;
+            let lon = flight.value_at(Channel::Longitude, t)?;
+            if lat.is_nan() || lon.is_nan() {
+                return None;
+            }
+            lon_lat(lon, lat)
+        }
+    };
+    let yaw = Channel::Attitude(Angle::Yaw);
+    let heading = if ghost {
+        flight.value_guessed_at(yaw, t)
+    } else {
+        flight.value_at(yaw, t)
     }
-    let heading = flight
-        .value_at(Channel::Attitude(Angle::Yaw), t)
-        .filter(|h| !h.is_nan())
-        .map(|h| h as f32);
-    let position = track
-        .filter(|track| track.smooth)
-        .and_then(|track| track.position_at(t))
-        .unwrap_or_else(|| lon_lat(lon, lat));
-    Some((position, heading))
+    .filter(|h| !h.is_nan())
+    .map(|h| h as f32);
+    Some((position, heading, ghost))
 }
 
 /// The track, all of it or up to a time
@@ -1366,7 +1443,7 @@ fn draw_events(painter: &egui::Painter, projector: &Projector, flight: &FlightLo
             track.points.iter().rev().find(|p| p.t <= event.t)
         };
         let Some(position) = aircraft_at(flight, Some(track), event.t)
-            .map(|(position, _)| position)
+            .map(|(position, ..)| position)
             .or(nearest.map(|p| p.position))
         else {
             continue;
@@ -1384,10 +1461,20 @@ fn draw_events(painter: &egui::Painter, projector: &Projector, flight: &FlightLo
 }
 
 /// An arrow pointing to the heading, a dot without heading
-fn draw_aircraft(painter: &egui::Painter, at: Pos2, heading: Option<f32>) {
-    painter.circle_filled(at, 16.0, theme::accent().gamma_multiply(0.18));
+fn draw_aircraft(painter: &egui::Painter, at: Pos2, heading: Option<f32>, ghost: bool) {
+    // Where the log lost it, a ghost: hollow and faint, without its halo
+    let ink = if ghost {
+        theme::ink().gamma_multiply(GHOST)
+    } else {
+        painter.circle_filled(at, 16.0, theme::accent().gamma_multiply(0.18));
+        theme::ink()
+    };
     let Some(heading) = heading else {
-        painter.circle(at, 5.0, theme::ink(), Stroke::new(2.0, theme::sunken()));
+        if ghost {
+            painter.circle_stroke(at, 5.0, Stroke::new(2.0, ink));
+        } else {
+            painter.circle(at, 5.0, ink, Stroke::new(2.0, theme::sunken()));
+        }
         return;
     };
     let (sin, cos) = heading.to_radians().sin_cos();
@@ -1399,18 +1486,25 @@ fn draw_aircraft(painter: &egui::Painter, at: Pos2, heading: Option<f32>) {
         turn(0.0, 4.0),
         turn(-7.0, 8.0),
     );
+    if ghost {
+        painter.add(Shape::closed_line(
+            vec![tip, right, notch, left],
+            Stroke::new(2.0, ink),
+        ));
+        return;
+    }
     painter.add(Shape::closed_line(
         vec![tip, right, notch, left],
         Stroke::new(3.0, theme::sunken()),
     ));
     painter.add(Shape::convex_polygon(
         vec![tip, right, notch],
-        theme::ink(),
+        ink,
         Stroke::NONE,
     ));
     painter.add(Shape::convex_polygon(
         vec![tip, notch, left],
-        theme::ink(),
+        ink,
         Stroke::NONE,
     ));
 }
@@ -1567,8 +1661,51 @@ mod tests {
             assert!((p.position.y() - 45.0).abs() < 1e-6, "{}", p.position.y());
             assert!((p.height - 10.0).abs() < 0.1, "{}", p.height);
         }
-        // Each side of the break keeps its place
+        // Each side of the break keeps its place, and its ends stay where the aircraft was: a
+        // mean would pull them back into their runs, by about half a second of flight
         assert!(points[49].position.x() < 0.1 && points[50].position.x() > 0.9);
+        assert!(
+            (points[49].position.x() - 49e-5).abs() < 2e-7,
+            "{}",
+            points[49].position.x()
+        );
+        assert!((points[50].position.x() - (1.0 + 50e-5)).abs() < 2e-7);
+        assert!(
+            (points[49].height - 10.0).abs() < 1.0,
+            "{}",
+            points[49].height
+        );
+    }
+
+    #[test]
+    fn the_aircraft_is_a_ghost_where_the_log_lost_it() {
+        use flight_model::{FlightData, Series, Timeline};
+        use std::collections::BTreeMap;
+        // Four frames, ten seconds lost between the second and the third, heading through north
+        let mut series = BTreeMap::new();
+        series.insert(
+            Channel::Latitude,
+            Series::F64(vec![45.0, 45.0, 45.001, 45.001]),
+        );
+        series.insert(Channel::Longitude, Series::F64(vec![6.0; 4]));
+        series.insert(
+            Channel::Attitude(Angle::Yaw),
+            Series::F32(vec![350.0, 350.0, 30.0, 30.0]),
+        );
+        let flight = Arc::new(FlightLog::new(FlightData {
+            timeline: Timeline::new(None, vec![0.0, 0.1, 10.1, 10.2]),
+            series,
+            ..FlightData::default()
+        }));
+        let track = Track::new(&flight, ColorBy::Speed, false);
+        let (position, heading, ghost) = aircraft_at(&flight, Some(&track), 5.1).unwrap();
+        assert!(ghost);
+        assert!((position.y() - 45.0005).abs() < 1e-9, "{}", position.y());
+        assert!((heading.unwrap() - 10.0).abs() < 1e-3, "{heading:?}");
+        // Where the log has it
+        let (position, heading, ghost) = aircraft_at(&flight, Some(&track), 0.05).unwrap();
+        assert!(!ghost);
+        assert_eq!((position.y(), heading), (45.0, Some(350.0)));
     }
 
     #[test]

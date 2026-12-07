@@ -60,6 +60,8 @@ pub struct ViewerState {
     pub map_3d: bool,
     /// How the 3D map's camera moves with the aircraft
     pub map_camera: MapCamera,
+    /// The buildings on the 3D map
+    pub map_buildings: bool,
 }
 
 impl Default for ViewerState {
@@ -72,6 +74,7 @@ impl Default for ViewerState {
             sticks: true,
             map_3d: false,
             map_camera: MapCamera::default(),
+            map_buildings: true,
         }
     }
 }
@@ -184,6 +187,7 @@ impl Viewer {
         map.sticks = fixed.sticks.unwrap_or(given.sticks);
         map.three_d = given.map_3d;
         map.set_camera(given.map_camera);
+        map.set_buildings(given.map_buildings);
         let mut viewer = Viewer {
             session,
             layouts,
@@ -244,6 +248,7 @@ impl Viewer {
             sticks: mine(fixed.sticks.is_some(), given.sticks, self.map.sticks),
             map_3d: self.map.three_d,
             map_camera: self.map.camera(),
+            map_buildings: self.map.buildings(),
         }
     }
 
@@ -912,6 +917,7 @@ mod tests {
             sticks: false,
             map_3d: true,
             map_camera: MapCamera::Chase,
+            map_buildings: false,
             ..ViewerState::default()
         };
         let json = serde_json::to_string(&state).unwrap();
@@ -922,6 +928,7 @@ mod tests {
         assert!(!back.sticks);
         assert!(back.map_3d);
         assert_eq!(back.map_camera, MapCamera::Chase);
+        assert!(!back.map_buildings);
         assert!(back.layouts.is_none());
     }
 

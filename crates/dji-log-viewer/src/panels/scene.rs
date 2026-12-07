@@ -2,19 +2,22 @@
 //! draped on it, the track at its height and the aircraft as it was turned, drawn by
 //! `flight-scene` into an image of its own. The tiles are fetched once per flight, off the UI
 //! thread. As on web maps, the user pans with a drag, zooms with the wheel or a pinch, and turns
-//! and tilts the camera with a drag and Shift, Ctrl or Cmd, or with the right button. The follow
-//! and chase cameras stay on the aircraft: there a drag turns and tilts.
+//! and tilts the camera with a drag and Shift, Ctrl or Cmd, or with the right button, panning
+//! within the flight's area only. The follow and chase cameras stay on the aircraft: there a
+//! drag turns and tilts. Rings of land go on to the horizon, where they fade into the
+//! background; each comes as soon as its tiles are there, then its buildings.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use egui::{Align2, Color32, CursorIcon, PointerButton, Pos2, Rect, Sense, Ui};
 use flight_model::{Angle, Channel, FlightLog};
-use flight_scene::geo::{Area, TileId};
+use flight_scene::geo::{mercator_inverse, Area, TileId};
 use flight_scene::imagery::Imagery;
 use flight_scene::terrain::{ElevationTiles, Heightmap};
 use flight_scene::{
-    Frame, Ground, OrbitCamera, PathPoint, Pose, Renderer, Style, Track, TrackShown,
+    Buildings, Footprint, Frame, Ground, OrbitCamera, PathPoint, Pose, Renderer, Ring, Style,
+    Track, TrackShown,
 };
 
 use super::map::{MapCamera, TileServer};
@@ -25,6 +28,22 @@ use crate::theme;
 const IMAGERY_PIXELS: f64 = 2048.0;
 /// Pixels of elevation across the area, at most
 const ELEVATION_PIXELS: f64 = 512.0;
+/// Rings of land around the area, each three times as wide as the last, and the pixels of
+/// elevation across each: the grid of a ring has about a hundred points on a side
+const RINGS: usize = 3;
+const RING_ELEVATION_PIXELS: f64 = 256.0;
+/// The zoom of the vector tiles whose buildings are raised, and the walls' color: a light stone,
+/// that reads on the imagery in both themes
+const BUILDINGS_ZOOM: u8 = 14;
+/// On each ring: the zoom of its vector tiles, the lowest that gives the heights, and the meters
+/// a building must reach to be seen from that far
+const RING_BUILDINGS: [(u8, f32); RINGS] = [(14, 0.0), (14, 12.0), (14, 40.0)];
+/// Where the land fades into the background, in shares of the half width of the outer ring,
+/// from the middle of the ground: its edge is gone before it shows
+const FOG: [f32; 2] = [0.25, 0.9];
+const WALLS: [u8; 4] = [0xe2, 0xde, 0xd6, 0xff];
+/// Meters high of a building whose tiles don't tell
+const BUILDING_HEIGHT: f32 = 8.0;
 /// Points of the terrain's grid on its longer side
 const GRID: usize = 256;
 /// Room around the track, in meters, and the smallest area
@@ -60,7 +79,20 @@ pub struct SceneView {
     id: u64,
     elevation: Option<TileServer>,
     imagery: Option<TileServer>,
+    /// The vector tiles, for the buildings
+    vector: Option<TileServer>,
     jobs: Jobs<Result<Ground, String>>,
+    /// The buildings of the ground and of its rings, as they come, for the ground they stand on
+    building_jobs: Jobs<(usize, Buildings)>,
+    buildings: Vec<Arc<Buildings>>,
+    /// Whether the buildings are shown
+    pub show_buildings: bool,
+    /// The tiles of the rings around a ground, all fetched at once once it is there, for the
+    /// ground they surround; each ring is built on the one inside it, as soon as their tiles are
+    /// there
+    ring_jobs: Jobs<RingTiles>,
+    ring_tiles: Vec<Option<RingTiles>>,
+    rings: Vec<Arc<Ring>>,
     /// The flight whose ground is shown, and its ground
     flight: Option<Arc<FlightLog>>,
     status: Status,
@@ -80,13 +112,21 @@ impl SceneView {
         ctx: &egui::Context,
         elevation: Option<TileServer>,
         imagery: Option<TileServer>,
+        vector: Option<TileServer>,
     ) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         SceneView {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             elevation,
             imagery,
+            vector,
             jobs: Jobs::new(ctx),
+            building_jobs: Jobs::new(ctx),
+            buildings: Vec::new(),
+            show_buildings: true,
+            ring_jobs: Jobs::new(ctx),
+            ring_tiles: Vec::new(),
+            rings: Vec::new(),
             flight: None,
             status: Status::Loading,
             track: None,
@@ -98,9 +138,11 @@ impl SceneView {
         }
     }
 
-    /// Whether the ground is being fetched
+    /// Whether the ground or the rings around it are being fetched
     pub fn is_loading(&self) -> bool {
         self.flight.is_some() && matches!(self.status, Status::Loading)
+            || self.ring_jobs.is_busy()
+            || self.building_jobs.is_busy()
     }
 
     /// Back to the view of the whole track
@@ -148,14 +190,81 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
         view.status = Status::Loading;
         view.track = None;
         view.camera = None;
+        view.rings = Vec::new();
+        view.ring_tiles = Vec::new();
+        view.buildings = Vec::new();
         view.jobs
             .spawn(load(flight, view.elevation.clone(), view.imagery.clone()));
     }
     for ended in view.jobs.poll() {
         view.status = match ended {
-            Ok(Ok(ground)) => Status::Ready(Arc::new(ground)),
+            Ok(Ok(ground)) => {
+                let ground = Arc::new(ground);
+                if let Some(vector) = &view.vector {
+                    view.building_jobs
+                        .spawn(load_buildings(ground.clone(), vector.clone()));
+                }
+                let mut area = ground.heightmap.area;
+                for index in 0..RINGS {
+                    area = Ring::around(area);
+                    view.ring_jobs.spawn(load_ring_tiles(
+                        Arc::as_ptr(&ground) as usize,
+                        index,
+                        area,
+                        view.elevation.clone(),
+                        view.imagery.clone(),
+                    ));
+                }
+                view.ring_tiles = (0..RINGS).map(|_| None).collect();
+                Status::Ready(ground)
+            }
             Ok(Err(error)) | Err(error) => Status::Failed(error),
         };
+    }
+    for ended in view.building_jobs.poll() {
+        if let (Ok((of, buildings)), Status::Ready(ground)) = (ended, &view.status) {
+            if of == Arc::as_ptr(ground) as usize && !buildings.mesh.indices.is_empty() {
+                view.buildings.push(Arc::new(buildings));
+            }
+        }
+    }
+    for ended in view.ring_jobs.poll() {
+        // Those of the ground shown only: another flight may have been opened meanwhile
+        if let (Ok(tiles), Status::Ready(ground)) = (ended, &view.status) {
+            if tiles.of == Arc::as_ptr(ground) as usize {
+                if let Some(slot) = view.ring_tiles.get_mut(tiles.index) {
+                    *slot = Some(tiles);
+                }
+            }
+        }
+    }
+    if let Status::Ready(ground) = &view.status {
+        // Each ring as soon as its tiles and the ring inside it are there
+        while let Some(tiles) = view
+            .ring_tiles
+            .get_mut(view.rings.len())
+            .and_then(Option::take)
+        {
+            let inside = view
+                .rings
+                .last()
+                .map_or(&ground.heightmap, |ring| &ring.heightmap);
+            let ring = Arc::new(Ring::new(
+                ground,
+                inside,
+                tiles.elevation.as_ref(),
+                tiles.imagery,
+            ));
+            if let Some(vector) = &view.vector {
+                view.building_jobs.spawn(load_ring_buildings(
+                    ground.clone(),
+                    ring.clone(),
+                    vector.clone(),
+                    RING_BUILDINGS[tiles.index],
+                ));
+            }
+            view.rings.push(ring);
+        }
     }
     let response = ui.allocate_rect(rect, Sense::click_and_drag());
     let painter = ui.painter().with_clip_rect(rect);
@@ -197,6 +306,13 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
     } else if response.dragged_by(PointerButton::Primary) {
         let delta = response.drag_delta();
         camera.pan(delta.x, delta.y, size.y);
+        // Within the flight's area: the land around it is only there to be seen
+        let (south_west, north_east) = (
+            ground.position(ground.area.south, ground.area.west, 0.0),
+            ground.position(ground.area.north, ground.area.east, 0.0),
+        );
+        camera.target[0] = camera.target[0].clamp(south_west[0], north_east[0]);
+        camera.target[1] = camera.target[1].clamp(south_west[1], north_east[1]);
     }
     let limits = (5.0, ground.radius() * 8.0);
     if response.hovered() {
@@ -260,10 +376,19 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
         (size.x * pixels_per_point).round().max(1.0) as u32,
         (size.y * pixels_per_point).round().max(1.0) as u32,
     ];
+    let (width, height) = ground.area.size();
+    let outer = (width.min(height) / 2.0) as f32 * 3f32.powi(RINGS as i32);
     let frame = Frame {
         aircraft,
         home: home_at(&ground, flight, input.playhead),
+        fog: Some(FOG.map(|share| share * outer)),
         ground,
+        rings: view.rings.clone(),
+        buildings: if view.show_buildings {
+            view.buildings.clone()
+        } else {
+            Vec::new()
+        },
         track: track.clone(),
         shown: input.shown,
         camera,
@@ -380,23 +505,39 @@ fn style(pixels_per_point: f32) -> Style {
     }
 }
 
-/// The aircraft at a time, in the scene: on the track, smoothed as it is
+/// The aircraft at a time, in the scene: on the track, smoothed as it is; a ghost where the log
+/// lost it, between the points around the break
 fn pose_at(ground: &Ground, track: &Track, flight: &FlightLog, t: f64) -> Option<Pose> {
-    let value = |channel| flight.value_at(channel, t).filter(|v| !v.is_nan());
-    let (lat, lon) = (value(Channel::Latitude)?, value(Channel::Longitude)?);
-    let height =
-        value(Channel::HeightAboveTakeoff).map_or_else(|| ground.ground_at(lat, lon), |h| h as f32);
+    // Where the log lost the aircraft: on the dashes across the break, its angles guessed too
+    let located = track.locate(t);
+    let ghost = located.is_some_and(|(_, lost)| lost.is_some());
+    let value = |channel| {
+        if ghost {
+            flight.value_guessed_at(channel, t)
+        } else {
+            flight.value_at(channel, t)
+        }
+        .filter(|v| !v.is_nan())
+    };
+    let position = match located {
+        Some((position, _)) => position,
+        None => {
+            let (lat, lon) = (value(Channel::Latitude)?, value(Channel::Longitude)?);
+            let height = value(Channel::HeightAboveTakeoff)
+                .map_or_else(|| ground.ground_at(lat, lon), |h| h as f32);
+            ground.position(lat, lon, height)
+        }
+    };
     let angle = |a| value(Channel::Attitude(a)).map_or(0.0, |v| (v as f32).to_radians());
     Some(Pose {
-        position: track
-            .position_at(t)
-            .unwrap_or_else(|| ground.position(lat, lon, height)),
+        position,
         yaw: angle(Angle::Yaw),
         pitch: angle(Angle::Pitch),
         roll: angle(Angle::Roll),
         gimbal: value(Channel::Gimbal(Angle::Pitch))
             .zip(value(Channel::Gimbal(Angle::Yaw)))
             .map(|(pitch, yaw)| ((pitch as f32).to_radians(), (yaw as f32).to_radians())),
+        ghost,
     })
 }
 
@@ -484,28 +625,242 @@ fn load(
         }
         .unwrap_or_else(|| Heightmap::flat(area, GRID));
         let imagery = match &imagery {
-            Some(server) => {
-                let z = area.zoom_for(IMAGERY_PIXELS, f64::from(server.tile_size), server.max_zoom);
-                let tiles: Vec<(TileId, Vec<u8>)> = fetch(area.tiles(z), &server.url)
-                    .await
-                    .into_iter()
-                    .filter_map(|(id, bytes)| Some((id, bytes.ok()?)))
-                    .collect();
-                Imagery::mosaic(area, z, &tiles)
-            }
+            Some(server) => mosaic(area, server).await,
             None => None,
         };
         Ok(Ground::new(area, heightmap, imagery, takeoff))
     }
 }
 
+/// The tiles of a ring of land around a ground: its elevation and imagery, from tiles of its own
+/// zooms
+struct RingTiles {
+    /// The ground it surrounds, and its place from the nearest ring out
+    of: usize,
+    index: usize,
+    elevation: Option<ElevationTiles>,
+    imagery: Option<Imagery>,
+}
+
+async fn load_ring_tiles(
+    of: usize,
+    index: usize,
+    area: Area,
+    elevation: Option<TileServer>,
+    imagery: Option<TileServer>,
+) -> RingTiles {
+    let elevation = match &elevation {
+        Some(server) => elevation_tiles(area, server, RING_ELEVATION_PIXELS).await,
+        None => None,
+    };
+    let imagery = match &imagery {
+        Some(server) => mosaic(area, server).await,
+        None => None,
+    };
+    RingTiles {
+        of,
+        index,
+        elevation,
+        imagery,
+    }
+}
+
+/// The buildings of the vector tiles over the ground's area
+async fn load_buildings(ground: Arc<Ground>, vector: TileServer) -> (usize, Buildings) {
+    let area = ground.area;
+    let z = BUILDINGS_ZOOM.min(vector.max_zoom);
+    let mut footprints = Vec::new();
+    for (id, bytes) in fetch(area.tiles(z), &vector.url).await {
+        if let Ok(bytes) = bytes {
+            footprints.extend(building_footprints(id, bytes, area, None, 0.0));
+        }
+    }
+    let buildings = Buildings::new(&ground, &footprints, WALLS);
+    (Arc::as_ptr(&ground) as usize, buildings)
+}
+
+/// The buildings of the vector tiles over a ring, at least `lowest` meters high: those of its
+/// hole are the ground's or the inner ring's
+async fn load_ring_buildings(
+    ground: Arc<Ground>,
+    ring: Arc<Ring>,
+    vector: TileServer,
+    (z, lowest): (u8, f32),
+) -> (usize, Buildings) {
+    let (area, hole) = (ring.area, ring.hole);
+    let z = z.min(vector.max_zoom);
+    // Not the tiles all in the hole
+    let tiles: Vec<TileId> = area
+        .tiles(z)
+        .into_iter()
+        .filter(|id| {
+            let n = f64::from(1u32 << z);
+            let (north, west) = mercator_inverse(f64::from(id.x) / n, f64::from(id.y) / n);
+            let (south, east) = mercator_inverse(f64::from(id.x + 1) / n, f64::from(id.y + 1) / n);
+            !(south >= hole.south && north <= hole.north && west >= hole.west && east <= hole.east)
+        })
+        .collect();
+    let mut footprints = Vec::new();
+    for (id, bytes) in fetch(tiles, &vector.url).await {
+        if let Ok(bytes) = bytes {
+            footprints.extend(building_footprints(id, bytes, area, Some(hole), lowest));
+        }
+    }
+    let buildings = Buildings::on_ring(&ground, &ring, &footprints, WALLS);
+    (Arc::as_ptr(&ground) as usize, buildings)
+}
+
+/// The buildings of a vector tile in the OpenMapTiles schema that stand in the area and not in
+/// its hole, at least `lowest` meters high: each part cut at the tile's edge, where the next
+/// tile takes it on
+fn building_footprints(
+    id: TileId,
+    bytes: Vec<u8>,
+    area: Area,
+    hole: Option<Area>,
+    lowest: f32,
+) -> Vec<Footprint> {
+    use mvt_reader::feature::Value;
+
+    let Ok(reader) = mvt_reader::Reader::new(bytes) else {
+        return Vec::new();
+    };
+    let Some(layer) = reader
+        .get_layer_metadata()
+        .ok()
+        .and_then(|layers| layers.into_iter().find(|l| l.name == "building"))
+    else {
+        return Vec::new();
+    };
+    let Ok(features) = reader.get_features(layer.layer_index) else {
+        return Vec::new();
+    };
+    let extent = f64::from(layer.extent.max(1));
+    let tiles = f64::from(1u32 << id.z);
+    let number = |value: Option<&Value>| match value? {
+        Value::Float(v) => Some(f64::from(*v)),
+        Value::Double(v) => Some(*v),
+        Value::Int(v) | Value::SInt(v) => Some(*v as f64),
+        Value::UInt(v) => Some(*v as f64),
+        _ => None,
+    };
+    let mut footprints = Vec::new();
+    for feature in features {
+        let properties = feature.properties.unwrap_or_default();
+        if properties.get("hide_3d") == Some(&Value::Bool(true)) {
+            continue;
+        }
+        let height = number(properties.get("render_height")).map_or(BUILDING_HEIGHT, |h| h as f32);
+        if height < lowest {
+            continue;
+        }
+        let min_height = number(properties.get("render_min_height")).map_or(0.0, |h| h as f32);
+        let polygons = match feature.geometry {
+            geo_types::Geometry::Polygon(polygon) => vec![polygon],
+            geo_types::Geometry::MultiPolygon(polygons) => polygons.0,
+            _ => continue,
+        };
+        for polygon in polygons {
+            let ring: Vec<[f64; 2]> = polygon
+                .exterior()
+                .coords()
+                .map(|c| [f64::from(c.x), f64::from(c.y)])
+                .collect();
+            let ring = clip_to_square(&ring, extent);
+            let outline: Vec<(f64, f64)> = ring
+                .iter()
+                .map(|&[x, y]| {
+                    mercator_inverse(
+                        (f64::from(id.x) + x / extent) / tiles,
+                        (f64::from(id.y) + y / extent) / tiles,
+                    )
+                })
+                .collect();
+            let within = |area: &Area, (lat, lon): (f64, f64)| {
+                (area.south..=area.north).contains(&lat) && (area.west..=area.east).contains(&lon)
+            };
+            // A building on the edge of the hole is the one of what the ring surrounds
+            let inside = outline.iter().any(|&p| within(&area, p))
+                && !hole.is_some_and(|hole| outline.iter().any(|&p| within(&hole, p)));
+            if outline.len() >= 3 && inside {
+                footprints.push(Footprint {
+                    outline,
+                    height,
+                    min_height,
+                });
+            }
+        }
+    }
+    footprints
+}
+
+/// A polygon cut to the square from 0 to `side`, by each of its edges in turn
+fn clip_to_square(polygon: &[[f64; 2]], side: f64) -> Vec<[f64; 2]> {
+    let mut points = polygon.to_vec();
+    if points.first() == points.last() {
+        points.pop();
+    }
+    // Inside of an edge: an axis, a limit, and whether the inside is below it
+    for (axis, limit, below) in [
+        (0, 0.0, false),
+        (0, side, true),
+        (1, 0.0, false),
+        (1, side, true),
+    ] {
+        let inside = |p: [f64; 2]| {
+            if below {
+                p[axis] <= limit
+            } else {
+                p[axis] >= limit
+            }
+        };
+        let cut = |a: [f64; 2], b: [f64; 2]| {
+            let t = (limit - a[axis]) / (b[axis] - a[axis]);
+            [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+        };
+        let mut kept = Vec::with_capacity(points.len() + 4);
+        for i in 0..points.len() {
+            let (a, b) = (points[i], points[(i + 1) % points.len()]);
+            match (inside(a), inside(b)) {
+                (true, true) => kept.push(b),
+                (true, false) => kept.push(cut(a, b)),
+                (false, true) => {
+                    kept.push(cut(a, b));
+                    kept.push(b);
+                }
+                (false, false) => {}
+            }
+        }
+        points = kept;
+        if points.is_empty() {
+            break;
+        }
+    }
+    points
+}
+
+/// The imagery of an area, at the highest zoom that keeps it within [`IMAGERY_PIXELS`]
+async fn mosaic(area: Area, server: &TileServer) -> Option<Imagery> {
+    let z = area.zoom_for(IMAGERY_PIXELS, f64::from(server.tile_size), server.max_zoom);
+    let tiles: Vec<(TileId, Vec<u8>)> = fetch(area.tiles(z), &server.url)
+        .await
+        .into_iter()
+        .filter_map(|(id, bytes)| Some((id, bytes.ok()?)))
+        .collect();
+    Imagery::mosaic(area, z, &tiles)
+}
+
 /// The heights of the area, from the highest zoom whose tiles are all there
 async fn heights(area: Area, server: &TileServer) -> Option<Heightmap> {
-    let first = area.zoom_for(
-        ELEVATION_PIXELS,
-        f64::from(server.tile_size),
-        server.max_zoom,
-    );
+    elevation_tiles(area, server, ELEVATION_PIXELS)
+        .await
+        .map(|tiles| Heightmap::sample(&tiles, area, GRID))
+}
+
+/// The elevation tiles of the area, at most `pixels` across, from the highest zoom whose tiles
+/// are all there
+async fn elevation_tiles(area: Area, server: &TileServer, pixels: f64) -> Option<ElevationTiles> {
+    let first = area.zoom_for(pixels, f64::from(server.tile_size), server.max_zoom);
     let mut best: Option<ElevationTiles> = None;
     for z in (first.saturating_sub(FALLBACKS)..=first).rev() {
         let mut tiles = ElevationTiles::new(z);
@@ -523,7 +878,7 @@ async fn heights(area: Area, server: &TileServer) -> Option<Heightmap> {
             best = Some(tiles);
         }
     }
-    best.map(|tiles| Heightmap::sample(&tiles, area, GRID))
+    best
 }
 
 /// The tiles from a server, a few at a time, in the order asked
@@ -555,4 +910,27 @@ async fn fetch(tiles: Vec<TileId>, template: &str) -> Vec<(TileId, Result<Vec<u8
         }
     }
     fetched
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_building_is_cut_at_the_edge_of_its_tile() {
+        // A square astride the right edge of a tile of 4096
+        let square = [
+            [4000.0, 100.0],
+            [4200.0, 100.0],
+            [4200.0, 300.0],
+            [4000.0, 300.0],
+        ];
+        let cut = clip_to_square(&square, 4096.0);
+        assert_eq!(cut.len(), 4);
+        assert!(cut.iter().all(|p| p[0] <= 4096.0));
+        assert!(cut.iter().any(|p| p[0] == 4096.0));
+        // Out of the tile: nothing
+        let out = [[5000.0, 0.0], [5100.0, 0.0], [5100.0, 100.0]];
+        assert!(clip_to_square(&out, 4096.0).is_empty());
+    }
 }

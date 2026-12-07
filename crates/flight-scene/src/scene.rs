@@ -5,7 +5,7 @@
 use crate::geo::{Area, Local};
 use crate::imagery::Imagery;
 use crate::math::{self, Vec3};
-use crate::terrain::Heightmap;
+use crate::terrain::{ElevationTiles, Heightmap};
 
 /// A vertex of the terrain
 #[repr(C)]
@@ -69,7 +69,7 @@ impl Ground {
     ) -> Ground {
         let local = Local::new(takeoff.0, takeoff.1);
         let base = heightmap.height_at(takeoff.0, takeoff.1);
-        let terrain = terrain_mesh(&heightmap, &local, base, imagery.as_ref());
+        let terrain = terrain_mesh(&heightmap, &local, base, imagery.as_ref(), None);
         let bottom = heightmap.lowest() - base - (area.size().0.max(area.size().1) as f32 * 0.03);
         let sides = sides_mesh(&terrain, heightmap.cols, heightmap.rows, bottom);
         Ground {
@@ -113,11 +113,109 @@ impl Ground {
     }
 }
 
+/// Cells of the first ring across the area, on its longer side; each ring has as many across the
+/// one inside it, and as many again on each side of it: it is three times as wide
+const RING_CELLS: usize = 32;
+
+/// A ring of ground around the area, or around a smaller ring, so that the land goes on to the
+/// horizon: three times as wide as what it surrounds, as many cells across, from tiles of lower
+/// zooms. Its inner edge takes the heights of what it surrounds, so that the two meet.
+#[derive(Debug, Clone)]
+pub struct Ring {
+    pub area: Area,
+    /// What it surrounds
+    pub hole: Area,
+    pub heightmap: Heightmap,
+    pub terrain: Mesh<TerrainVertex>,
+    /// The walls of its outer edge
+    pub sides: Mesh<SolidVertex>,
+    pub imagery: Option<Imagery>,
+}
+
+impl Ring {
+    /// The area of the ring around `hole`
+    pub fn around(hole: Area) -> Area {
+        let (width, height) = (hole.east - hole.west, hole.north - hole.south);
+        Area {
+            south: hole.south - height,
+            west: hole.west - width,
+            north: hole.north + height,
+            east: hole.east + width,
+        }
+    }
+
+    /// Its cells across its hole: [`RING_CELLS`] on the longer side of the ground's area, and on
+    /// the other as many as keep them about square
+    fn cells(ground: &Ground) -> (usize, usize) {
+        let (width, height) = ground.area.size();
+        let other = |a: f64, b: f64| ((RING_CELLS as f64 * a / b).round() as usize).max(4);
+        if width >= height {
+            (RING_CELLS, other(height, width))
+        } else {
+            (other(width, height), RING_CELLS)
+        }
+    }
+
+    /// The ring around `inside`, the heightmap of the ground or of the ring it surrounds. Where
+    /// its tiles have no height, the land of `inside` goes on from its edge.
+    pub fn new(
+        ground: &Ground,
+        inside: &Heightmap,
+        elevation: Option<&ElevationTiles>,
+        imagery: Option<Imagery>,
+    ) -> Ring {
+        let hole = inside.area;
+        let area = Ring::around(hole);
+        let (nx, ny) = Ring::cells(ground);
+        let (cols, rows) = (3 * nx + 1, 3 * ny + 1);
+        let in_hole =
+            |col: usize, row: usize| (nx..=2 * nx).contains(&col) && (ny..=2 * ny).contains(&row);
+        let mut heightmap = Heightmap {
+            area,
+            cols,
+            rows,
+            heights: Vec::with_capacity(cols * rows),
+        };
+        for row in 0..rows {
+            for col in 0..cols {
+                let (lat, lon) = heightmap.point(col, row);
+                let own = elevation.and_then(|tiles| tiles.height_at(lat, lon));
+                let height = match own {
+                    Some(h) if !in_hole(col, row) => h,
+                    _ => inside.height_at(lat, lon),
+                };
+                heightmap.heights.push(height);
+            }
+        }
+        let terrain = terrain_mesh(
+            &heightmap,
+            &ground.local,
+            ground.base,
+            imagery.as_ref(),
+            Some((nx, 2 * nx, ny, 2 * ny)),
+        );
+        let bottom =
+            heightmap.lowest() - ground.base - (area.size().0.max(area.size().1) as f32 * 0.03);
+        let sides = sides_mesh(&terrain, cols, rows, bottom);
+        Ring {
+            area,
+            hole,
+            heightmap,
+            terrain,
+            sides,
+            imagery,
+        }
+    }
+}
+
+/// The terrain of a heightmap; without the cells from columns `c0` to `c1` and rows `r0` to `r1`
+/// when `hole` gives them
 fn terrain_mesh(
     map: &Heightmap,
     local: &Local,
     base: f32,
     imagery: Option<&Imagery>,
+    hole: Option<(usize, usize, usize, usize)>,
 ) -> Mesh<TerrainVertex> {
     let (cols, rows) = (map.cols, map.rows);
     let mut positions = Vec::with_capacity(cols * rows);
@@ -148,8 +246,14 @@ fn terrain_mesh(
         }
     }
     let mut indices = Vec::with_capacity((cols - 1) * (rows - 1) * 6);
+    // The vertices of the hole stay: their heights shape the normals at its edge
     for row in 0..rows - 1 {
         for col in 0..cols - 1 {
+            if hole
+                .is_some_and(|(c0, c1, r0, r1)| (c0..c1).contains(&col) && (r0..r1).contains(&row))
+            {
+                continue;
+            }
             let i = (row * cols + col) as u32;
             let (right, below) = (i + 1, i + cols as u32);
             // Counterclockwise seen from above: rows go south
@@ -276,6 +380,29 @@ impl Track {
             a.position,
             math::scale(math::sub(b.position, a.position), f),
         ))
+    }
+
+    /// Where the aircraft is at a time, between the points of the track; across a break too, on
+    /// its dashes, where the log lost it: then also the times of the points on both sides
+    pub fn locate(&self, t: f64) -> Option<(Vec3, Option<(f64, f64)>)> {
+        let (first, last) = (self.points.first()?, self.points.last()?);
+        if t < first.t || t > last.t {
+            return None;
+        }
+        let next = self
+            .points
+            .partition_point(|p| p.t <= t)
+            .min(self.points.len() - 1);
+        let (a, b) = (self.points[next.saturating_sub(1)], self.points[next]);
+        if b.t <= a.t || t <= a.t || t >= b.t {
+            return Some((if t >= b.t { b.position } else { a.position }, None));
+        }
+        let f = ((t - a.t) / (b.t - a.t)) as f32;
+        let position = math::add(
+            a.position,
+            math::scale(math::sub(b.position, a.position), f),
+        );
+        Some((position, b.breaks.then_some((a.t, b.t))))
     }
 
     /// The part flown in the `seconds` up to `now`, fading out with age: from fully opaque at
@@ -838,10 +965,10 @@ fn add_ball(mesh: &mut Mesh<SolidVertex>, center: Vec3, radius: f32, color: [u8;
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn ground() -> Ground {
+    pub(crate) fn ground() -> Ground {
         let area = Area {
             south: 45.0,
             west: 6.0,
@@ -856,6 +983,43 @@ mod tests {
             }
         }
         Ground::new(area, map, None, (45.005, 6.0))
+    }
+
+    #[test]
+    fn a_ring_surrounds_the_ground_and_meets_it() {
+        let ground = ground();
+        let ring = Ring::new(&ground, &ground.heightmap, None, None);
+        let (a, hole) = (ring.area, ring.hole);
+        assert_eq!(hole, ground.area);
+        assert!(((a.east - a.west) / (hole.east - hole.west) - 3.0).abs() < 1e-9);
+        assert!(((a.north - a.south) / (hole.north - hole.south) - 3.0).abs() < 1e-9);
+        let (cols, rows) = (ring.heightmap.cols, ring.heightmap.rows);
+        assert_eq!(ring.terrain.vertices.len(), cols * rows);
+        // No cell in the hole, where the ground is
+        for t in ring.terrain.indices.as_chunks::<3>().0 {
+            let c = t
+                .iter()
+                .map(|&i| ring.terrain.vertices[i as usize].position);
+            let (x, y) = c.fold((0.0, 0.0), |(x, y), p| (x + p[0] / 3.0, y + p[1] / 3.0));
+            let (lat, lon) = ground.local.to_geo(f64::from(x), f64::from(y));
+            let inside = lat > hole.south + 1e-4
+                && lat < hole.north - 1e-4
+                && lon > hole.west + 1e-4
+                && lon < hole.east - 1e-4;
+            assert!(!inside, "a cell at {lat}, {lon}");
+        }
+        // Its inner edge has the heights of the ground's edge, and without tiles, the land goes
+        // on from the ground's edge
+        for row in 0..rows {
+            for col in 0..cols {
+                let (lat, lon) = ring.heightmap.point(col, row);
+                let expected = ground.heightmap.height_at(lat, lon);
+                assert!((ring.heightmap.get(col, row) - expected).abs() < 1e-3);
+            }
+        }
+        // A ring around the ring
+        let outer = Ring::new(&ground, &ring.heightmap, None, None);
+        assert_eq!(outer.hole, ring.area);
     }
 
     #[test]
@@ -926,6 +1090,13 @@ mod tests {
         assert!((half[0] - (a[0] + b[0]) / 2.0).abs() < 1e-3);
         assert_eq!(track.position_at(1.5), Some(b));
         assert_eq!(track.position_at(5.0), None);
+        // Where the log lost it: on the dashes, between the points around the break
+        let (lost, around) = track.locate(1.5).unwrap();
+        let c = track.points[2].position;
+        assert!((lost[0] - (b[0] + c[0]) / 2.0).abs() < 1e-3);
+        assert_eq!(around, Some((1.0, 2.0)));
+        assert_eq!(track.locate(0.5).unwrap().1, None);
+        assert_eq!(track.locate(1.0), Some((b, None)));
     }
 
     #[test]

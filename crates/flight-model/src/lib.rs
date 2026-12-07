@@ -168,11 +168,21 @@ impl FlightLog {
     /// The value of a sampled channel at a time, interpolated between the frames around it,
     /// except across a gap. None for a state channel or out of the log.
     pub fn value_at(&self, channel: Channel, t: f64) -> Option<f64> {
+        self.interpolated(channel, t, false)
+    }
+
+    /// The value of a frame channel at a time, interpolated across the gaps of the log too: a
+    /// guess there, for what is drawn where the log lost the aircraft
+    pub fn value_guessed_at(&self, channel: Channel, t: f64) -> Option<f64> {
+        self.interpolated(channel, t, true)
+    }
+
+    fn interpolated(&self, channel: Channel, t: f64, across_gaps: bool) -> Option<f64> {
         let series = self.series.get(&channel)?;
         let timeline = &self.timeline;
         let i = timeline.frame_at(t)?;
         let a = series.get(i);
-        if i + 1 >= timeline.len() || timeline.is_gap(i) {
+        if i + 1 >= timeline.len() || (timeline.is_gap(i) && !across_gaps) {
             return (i + 1 < timeline.len() || t <= timeline.t[i]).then_some(a);
         }
         let b = series.get(i + 1);
@@ -428,6 +438,33 @@ mod tests {
         assert!((height - 15.0).abs() < 1e-3, "{height}");
         assert_eq!(log.value_at(Channel::HeightAboveTakeoff, -1.0), None);
         assert_eq!(log.value_at(Channel::HeightAboveTakeoff, 100.0), None);
+    }
+
+    #[test]
+    fn a_value_is_held_across_a_gap_and_guessed_on_demand() {
+        // Four frames, a gap of ten seconds between the second and the third
+        let mut series = BTreeMap::new();
+        series.insert(
+            Channel::HeightAboveTakeoff,
+            Series::F32(vec![10.0, 10.0, 30.0, 30.0]),
+        );
+        series.insert(
+            Channel::Attitude(Angle::Yaw),
+            Series::F32(vec![350.0, 350.0, 30.0, 30.0]),
+        );
+        let log = FlightLog::new(FlightData {
+            timeline: Timeline::new(None, vec![0.0, 0.1, 10.1, 10.2]),
+            series,
+            ..FlightData::default()
+        });
+        assert_eq!(log.value_at(Channel::HeightAboveTakeoff, 5.1), Some(10.0));
+        let guessed = log.value_guessed_at(Channel::HeightAboveTakeoff, 5.1);
+        assert!((guessed.unwrap() - 20.0).abs() < 1e-6, "{guessed:?}");
+        // The short way round, through the north
+        let yaw = log
+            .value_guessed_at(Channel::Attitude(Angle::Yaw), 5.1)
+            .unwrap();
+        assert!((yaw - 10.0).abs() < 1e-6, "{yaw}");
     }
 
     #[test]

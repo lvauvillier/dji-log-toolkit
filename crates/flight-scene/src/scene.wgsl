@@ -9,10 +9,16 @@ struct Uniforms {
     // Lines: the color over the vertices', with their opacity, when its alpha isn't zero. Terrain: its color
     // without imagery. Linear.
     color: vec4<f32>,
-    // The direction to the sun, and whether the terrain has imagery
+    // The direction to the sun, and whether the terrain has imagery. Lines: their opacity, when
+    // it is between 0 and 1
     light: vec4<f32>,
     // The size of the image in pixels, the width of lines in pixels, and pixels per point
     viewport: vec4<f32>,
+    // The background, linear, that the land fades into toward the horizon
+    fog_color: vec4<f32>,
+    // The middle of the ground, and the meters from it where the land starts to fade and where
+    // it is gone
+    fog: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -31,12 +37,20 @@ fn gamma(rgb: vec3<f32>) -> vec3<f32> {
     return select(high, low, rgb <= vec3<f32>(0.0031308));
 }
 
+// A color faded into the background by its distance from the middle of the ground: the land
+// ends in the sky at the horizon, its edge unseen
+fn fogged(rgb: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
+    let far = smoothstep(u.fog.z, u.fog.w, distance(world.xy, u.fog.xy));
+    return mix(rgb, u.fog_color.rgb, far);
+}
+
 // Terrain
 
 struct TerrainOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) normal: vec3<f32>,
     @location(1) uv: vec2<f32>,
+    @location(2) world: vec3<f32>,
 };
 
 @vertex
@@ -49,6 +63,7 @@ fn vs_terrain(
     out.clip = u.view_proj * vec4<f32>(position, 1.0);
     out.normal = normal;
     out.uv = uv;
+    out.world = position;
     return out;
 }
 
@@ -59,7 +74,7 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
     // Imagery has its own shadows: a light touch of shading shows the relief on it
     let lambert = max(dot(normalize(in.normal), u.light.xyz), 0.0);
     let shade = mix(0.45 + 0.55 * lambert, 0.8 + 0.3 * lambert, u.light.w);
-    return vec4<f32>(base * shade, 1.0);
+    return vec4<f32>(fogged(base * shade, in.world), 1.0);
 }
 
 // Models and curtains
@@ -68,6 +83,7 @@ struct SolidOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) normal: vec3<f32>,
     @location(1) color: vec4<f32>,
+    @location(2) world: vec3<f32>,
 };
 
 @vertex
@@ -77,7 +93,9 @@ fn vs_solid(
     @location(2) color: vec4<f32>,
 ) -> SolidOut {
     var out: SolidOut;
-    out.clip = u.view_proj * u.model * vec4<f32>(position, 1.0);
+    let world = u.model * vec4<f32>(position, 1.0);
+    out.clip = u.view_proj * world;
+    out.world = world.xyz;
     out.normal = (u.model * vec4<f32>(normal, 0.0)).xyz;
     out.color = vec4<f32>(linear(color.rgb), color.a);
     return out;
@@ -90,7 +108,48 @@ fn fs_solid(in: SolidOut) -> @location(0) vec4<f32> {
         let lambert = max(dot(normalize(in.normal), u.light.xyz), 0.0);
         rgb = rgb * (0.5 + 0.6 * lambert);
     }
+    rgb = fogged(rgb, in.world);
     // Premultiplied, as egui blends
+    return vec4<f32>(rgb * in.color.a, in.color.a);
+}
+
+// The aircraft as a ghost, where the log lost it: lit as a model, paler, and faint by the
+// light's last value
+@fragment
+fn fs_ghost(in: SolidOut) -> @location(0) vec4<f32> {
+    var rgb = in.color.rgb;
+    if (dot(in.normal, in.normal) > 0.0) {
+        let lambert = max(dot(normalize(in.normal), u.light.xyz), 0.0);
+        rgb = rgb * (0.5 + 0.6 * lambert);
+    }
+    rgb = mix(rgb, vec3<f32>(dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722))), 0.6);
+    let alpha = in.color.a * u.light.w;
+    return vec4<f32>(rgb * alpha, alpha);
+}
+
+// Buildings, as MapLibre lights `fill-extrusion`: `light.xy` is the direction to a light that
+// turns with the view, high in the sky. Roofs in their full color; walls darker, from under half the
+// color away from the light to near the full color facing it, with a little of a fill light
+// turned 100 degrees from it, so that two walls the light sees alike still differ.
+@fragment
+fn fs_building(in: SolidOut) -> @location(0) vec4<f32> {
+    let n = normalize(in.normal);
+    var shade = 1.0;
+    if (abs(n.z) < 0.5) {
+        let key = normalize(u.light.xy);
+        let turn = 1.7453293;
+        let fill = vec2<f32>(
+            cos(turn) * key.x - sin(turn) * key.y,
+            sin(turn) * key.x + cos(turn) * key.y,
+        );
+        // The light 30 degrees from the zenith: what of it a wall gets
+        let lit = max(dot(n.xy, key), 0.0) * 0.6;
+        let half_fill = dot(n.xy, fill) * 0.5 + 0.5;
+        shade = 0.45 + 0.6 * lit + 0.1 * half_fill;
+    }
+    // The shade applies to the color as seen, as MapLibre's does: in linear light it would look
+    // much flatter
+    let rgb = fogged(in.color.rgb * pow(shade, 2.2), in.world);
     return vec4<f32>(rgb * in.color.a, in.color.a);
 }
 
@@ -155,6 +214,11 @@ fn vs_line(
         out.color = vec4<f32>(u.color.rgb, u.color.a * color.a);
     } else {
         out.color = vec4<f32>(linear(color.rgb), color.a);
+    }
+    // Lines take their opacity from the light's last value, below one: the track where it is
+    // hidden
+    if (u.light.w > 0.0 && u.light.w < 1.0) {
+        out.color.a = out.color.a * u.light.w;
     }
     return out;
 }

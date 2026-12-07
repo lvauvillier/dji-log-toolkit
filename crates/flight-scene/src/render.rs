@@ -7,10 +7,12 @@ use std::sync::Arc;
 
 use wgpu::util::DeviceExt as _;
 
+use crate::buildings::Buildings;
 use crate::camera::OrbitCamera;
+use crate::imagery::Imagery;
 use crate::math::{self, Mat4, Vec3};
 use crate::scene::{
-    self, AircraftColors, Ground, LineVertex, Mesh, SolidVertex, TerrainVertex, Track,
+    self, AircraftColors, Ground, LineVertex, Mesh, Ring, SolidVertex, TerrainVertex, Track,
 };
 
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -35,6 +37,9 @@ pub struct Pose {
     /// The gimbal's pitch, up positive, and its heading clockwise from the north: its own
     /// angles, not the aircraft's
     pub gimbal: Option<(f32, f32)>,
+    /// Where the log lost the aircraft and the host guesses its pose: drawn as a ghost, faint
+    /// and pale, without its stem
+    pub ghost: bool,
 }
 
 /// The colors and sizes of a view, in sRGB
@@ -78,6 +83,10 @@ pub enum TrackShown {
 #[derive(Debug, Clone)]
 pub struct Frame {
     pub ground: Arc<Ground>,
+    /// The land around the ground, from the nearest ring out, as they come
+    pub rings: Vec<Arc<Ring>>,
+    /// The buildings on the ground and on the rings, as they come
+    pub buildings: Vec<Arc<Buildings>>,
     pub track: Arc<Track>,
     pub shown: TrackShown,
     pub camera: OrbitCamera,
@@ -86,6 +95,9 @@ pub struct Frame {
     pub aircraft: Option<Pose>,
     /// The home point, on the ground
     pub home: Option<Vec3>,
+    /// Meters from the middle of the ground where the land starts to fade into the background,
+    /// and where it is gone: the horizon
+    pub fog: Option<[f32; 2]>,
     pub style: Style,
 }
 
@@ -98,7 +110,14 @@ struct Uniforms {
     color: [f32; 4],
     light: [f32; 4],
     viewport: [f32; 4],
+    fog_color: [f32; 4],
+    fog: [f32; 4],
 }
+
+/// The opacity of the track where something hides it
+const HIDDEN_OPACITY: f32 = 0.35;
+/// The opacity of the aircraft as a ghost
+const GHOST_OPACITY: f32 = 0.45;
 
 /// Toward the sun: from the south-west, high
 const SUN: Vec3 = [-0.45, -0.55, 0.7];
@@ -110,6 +129,14 @@ pub struct Renderer {
     /// The edge of the track, under it: it leaves the depth to the line
     casing: wgpu::RenderPipeline,
     line: wgpu::RenderPipeline,
+    /// The buildings, opaque: the track shows faintly where they hide it
+    buildings: wgpu::RenderPipeline,
+    /// The track where something hides it
+    hidden: wgpu::RenderPipeline,
+    /// The aircraft as a ghost: its depth, then its color where it is the nearest, so that its
+    /// parts don't show through each other
+    ghost_depth: wgpu::RenderPipeline,
+    ghost: wgpu::RenderPipeline,
     blit: wgpu::RenderPipeline,
     uniform_layout: wgpu::BindGroupLayout,
     image_layout: wgpu::BindGroupLayout,
@@ -183,6 +210,20 @@ struct GroundGpu {
     image: Option<wgpu::BindGroup>,
 }
 
+struct BuildingsGpu {
+    of: Arc<Buildings>,
+    mesh: Buffers,
+}
+
+/// A ring on the GPU, with its own uniforms: whether it has imagery
+struct PatchGpu {
+    of: Arc<Ring>,
+    terrain: Buffers,
+    sides: Buffers,
+    image: Option<wgpu::BindGroup>,
+    slot: Slot,
+}
+
 struct TrackGpu {
     of: Arc<Track>,
     line: Buffers,
@@ -236,6 +277,8 @@ struct Target {
 struct View {
     last_frame: u64,
     ground: Option<GroundGpu>,
+    rings: Vec<PatchGpu>,
+    buildings: Vec<BuildingsGpu>,
     track: Option<TrackGpu>,
     trail: Option<TrailGpu>,
     models: Option<Models>,
@@ -254,6 +297,8 @@ struct Slots {
     camera: Slot,
     home: Slot,
     stem: Slot,
+    hidden: Slot,
+    buildings: Slot,
 }
 
 impl Renderer {
@@ -355,6 +400,10 @@ impl Renderer {
             blend: Option<wgpu::BlendState>,
             depth_write: bool,
             cull: Option<wgpu::Face>,
+            /// Draws where it is nearer than what is there, or with `Greater`, where it is hidden
+            compare: wgpu::CompareFunction,
+            /// False for a pass that writes the depth only
+            color: bool,
         }
         let pipeline = |spec: Spec| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -377,7 +426,11 @@ impl Renderer {
                     targets: &[Some(wgpu::ColorTargetState {
                         format: COLOR,
                         blend: spec.blend,
-                        write_mask: wgpu::ColorWrites::ALL,
+                        write_mask: if spec.color {
+                            wgpu::ColorWrites::ALL
+                        } else {
+                            wgpu::ColorWrites::empty()
+                        },
                     })],
                 }),
                 primitive: wgpu::PrimitiveState {
@@ -387,7 +440,7 @@ impl Renderer {
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH,
                     depth_write_enabled: Some(spec.depth_write),
-                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    depth_compare: Some(spec.compare),
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
@@ -408,6 +461,8 @@ impl Renderer {
             blend: None,
             depth_write: true,
             cull: None,
+            compare: wgpu::CompareFunction::LessEqual,
+            color: true,
         });
         let solid = pipeline(Spec {
             layout: &solid_layout,
@@ -418,6 +473,8 @@ impl Renderer {
             blend: Some(premultiplied),
             depth_write: true,
             cull: None,
+            compare: wgpu::CompareFunction::LessEqual,
+            color: true,
         });
         let curtain = pipeline(Spec {
             layout: &solid_layout,
@@ -428,6 +485,8 @@ impl Renderer {
             blend: Some(premultiplied),
             depth_write: false,
             cull: None,
+            compare: wgpu::CompareFunction::LessEqual,
+            color: true,
         });
         let casing = pipeline(Spec {
             layout: &solid_layout,
@@ -438,6 +497,8 @@ impl Renderer {
             blend: Some(premultiplied),
             depth_write: false,
             cull: None,
+            compare: wgpu::CompareFunction::LessEqual,
+            color: true,
         });
         let line = pipeline(Spec {
             layout: &solid_layout,
@@ -448,6 +509,57 @@ impl Renderer {
             blend: Some(premultiplied),
             depth_write: true,
             cull: None,
+            compare: wgpu::CompareFunction::LessEqual,
+            color: true,
+        });
+        let buildings = pipeline(Spec {
+            layout: &solid_layout,
+            vertex: "vs_solid",
+            fragment: "fs_building",
+            attributes: &solid_attributes,
+            stride: std::mem::size_of::<SolidVertex>() as u64,
+            blend: None,
+            depth_write: true,
+            cull: Some(wgpu::Face::Back),
+            compare: wgpu::CompareFunction::LessEqual,
+            color: true,
+        });
+        // The track where something hides it, faintly
+        let hidden = pipeline(Spec {
+            layout: &solid_layout,
+            vertex: "vs_line",
+            fragment: "fs_line",
+            attributes: &line_attributes,
+            stride: std::mem::size_of::<LineVertex>() as u64,
+            blend: Some(premultiplied),
+            depth_write: false,
+            cull: None,
+            compare: wgpu::CompareFunction::Greater,
+            color: true,
+        });
+        let ghost_depth = pipeline(Spec {
+            layout: &solid_layout,
+            vertex: "vs_solid",
+            fragment: "fs_ghost",
+            attributes: &solid_attributes,
+            stride: std::mem::size_of::<SolidVertex>() as u64,
+            blend: None,
+            depth_write: true,
+            cull: None,
+            compare: wgpu::CompareFunction::LessEqual,
+            color: false,
+        });
+        let ghost = pipeline(Spec {
+            layout: &solid_layout,
+            vertex: "vs_solid",
+            fragment: "fs_ghost",
+            attributes: &solid_attributes,
+            stride: std::mem::size_of::<SolidVertex>() as u64,
+            blend: Some(premultiplied),
+            depth_write: false,
+            cull: None,
+            compare: wgpu::CompareFunction::Equal,
+            color: true,
         });
         let blit = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("flight-scene copy"),
@@ -489,7 +601,7 @@ impl Renderer {
             ..Default::default()
         });
         let max_size = device.limits().max_texture_dimension_2d;
-        let white = upload_image(device, queue, 1, 1, &[255; 4], 1);
+        let white = upload_image(device, queue, &[(1, 1, &[255; 4])]);
         let blank = image_group(device, &image_layout, &sampler, &white);
         Renderer {
             terrain,
@@ -497,6 +609,10 @@ impl Renderer {
             curtain,
             casing,
             line,
+            buildings,
+            hidden,
+            ghost_depth,
+            ghost,
             blit,
             uniform_layout,
             image_layout,
@@ -528,6 +644,8 @@ impl Renderer {
             let view = View {
                 last_frame: host_frame,
                 ground: None,
+                rings: Vec::new(),
+                buildings: Vec::new(),
                 track: None,
                 trail: None,
                 models: None,
@@ -542,6 +660,40 @@ impl Renderer {
             .as_ref()
             .is_some_and(|g| Arc::ptr_eq(&g.of, &frame.ground));
         let ground = needs_ground.then(|| self.upload_ground(device, queue, &frame.ground));
+        // Each ring and buildings sent once, kept while the frames have them
+        let (mut old_rings, mut old_buildings) = match self.views.get_mut(&id) {
+            Some(view) => (
+                std::mem::take(&mut view.rings),
+                std::mem::take(&mut view.buildings),
+            ),
+            None => return,
+        };
+        let rings: Vec<PatchGpu> = frame
+            .rings
+            .iter()
+            .map(
+                |ring| match old_rings.iter().position(|p| Arc::ptr_eq(&p.of, ring)) {
+                    Some(i) => old_rings.swap_remove(i),
+                    None => self.upload_ring(device, queue, ring),
+                },
+            )
+            .collect();
+        let buildings: Vec<BuildingsGpu> = frame
+            .buildings
+            .iter()
+            .map(|buildings| {
+                match old_buildings
+                    .iter()
+                    .position(|b| Arc::ptr_eq(&b.of, buildings))
+                {
+                    Some(i) => old_buildings.swap_remove(i),
+                    None => BuildingsGpu {
+                        of: buildings.clone(),
+                        mesh: Buffers::of(device, &buildings.mesh),
+                    },
+                }
+            })
+            .collect();
         let needs_target = !self.views[&id]
             .target
             .as_ref()
@@ -554,6 +706,8 @@ impl Renderer {
         if let Some(ground) = ground {
             view.ground = Some(ground);
         }
+        view.rings = rings;
+        view.buildings = buildings;
         if let Some(target) = target {
             view.target = Some(target);
         }
@@ -616,6 +770,12 @@ impl Renderer {
             [l(c[0]), l(c[1]), l(c[2]), f32::from(c[3]) / 255.0]
         };
         let has_imagery = view.ground.as_ref().is_some_and(|g| g.image.is_some());
+        // From the middle of the ground; none: so far that nothing fades
+        let middle = frame.ground.center();
+        let fog = match frame.fog {
+            Some([start, end]) => [middle[0], middle[1], start, end.max(start + 1.0)],
+            None => [middle[0], middle[1], 1e30, 2e30],
+        };
         let uniforms = |model: Mat4, color: [f32; 4], width: f32| Uniforms {
             view_proj: view_proj.to_cols_array(),
             model: model.to_cols_array(),
@@ -628,6 +788,8 @@ impl Renderer {
                 width,
                 style.line_width / 3.5,
             ],
+            fog_color: linear(style.background),
+            fog,
         };
         let write = |slot: &Slot, u: Uniforms| {
             queue.write_buffer(&slot.buffer, 0, bytemuck::bytes_of(&u));
@@ -639,6 +801,11 @@ impl Renderer {
             uniforms(Mat4::IDENTITY, linear(style.ground), 0.0),
         );
         write(&slots.sides, uniforms(Mat4::IDENTITY, none, 0.0));
+        for patch in &view.rings {
+            let mut u = uniforms(Mat4::IDENTITY, linear(style.ground), 0.0);
+            u.light[3] = if patch.image.is_some() { 1.0 } else { 0.0 };
+            write(&patch.slot, u);
+        }
         write(&slots.curtain, uniforms(Mat4::IDENTITY, none, 0.0));
         write(
             &slots.casing,
@@ -648,6 +815,22 @@ impl Renderer {
             &slots.line,
             uniforms(Mat4::IDENTITY, none, style.line_width),
         );
+        // Lines take their opacity from the light's last value, below one
+        let mut hidden = uniforms(Mat4::IDENTITY, none, style.line_width * 0.7);
+        hidden.light = [0.0, 0.0, 0.0, HIDDEN_OPACITY];
+        write(&slots.hidden, hidden);
+        // The buildings' light turns with the view: from behind the viewer, on the left
+        let (sy, cy) = frame.camera.yaw.sin_cos();
+        let (back, left) = ([-sy, -cy], [-cy, sy]);
+        let (s35, c35) = 0.6f32.sin_cos();
+        let mut lit = uniforms(Mat4::IDENTITY, none, 0.0);
+        lit.light = [
+            back[0] * c35 + left[0] * s35,
+            back[1] * c35 + left[1] * s35,
+            0.0,
+            0.0,
+        ];
+        write(&slots.buildings, lit);
         let mut draw_aircraft = None;
         if let Some(pose) = frame.aircraft {
             let k = per_pixel(pose.position) * style.model_pixels;
@@ -656,7 +839,14 @@ impl Renderer {
                 .mul(&Mat4::rotation_x(pose.pitch))
                 .mul(&Mat4::rotation_y(pose.roll))
                 .mul(&Mat4::scaling([k, k, k]));
-            write(&slots.aircraft, uniforms(model, none, 0.0));
+            // A ghost takes its opacity from the light's last value
+            let ghostly = |mut u: Uniforms| {
+                if pose.ghost {
+                    u.light[3] = GHOST_OPACITY;
+                }
+                u
+            };
+            write(&slots.aircraft, ghostly(uniforms(model, none, 0.0)));
             if let Some((pitch, heading)) = pose.gimbal {
                 // On the aircraft, but turned by the gimbal alone
                 let lens = model.transform(scene::LENS);
@@ -664,11 +854,11 @@ impl Renderer {
                     .mul(&Mat4::rotation_z(-heading))
                     .mul(&Mat4::rotation_x(pitch.clamp(-1.6, 1.6)))
                     .mul(&Mat4::scaling([k, k, k]));
-                write(&slots.camera, uniforms(camera, none, 0.0));
+                write(&slots.camera, ghostly(uniforms(camera, none, 0.0)));
             }
             let floor = frame.ground.ground_at_local(pose.position);
             let height = pose.position[2] - floor;
-            if height > 0.5 {
+            if height > 0.5 && !pose.ghost {
                 let w = per_pixel(pose.position) * 1.5;
                 let stem = Mat4::translation([pose.position[0], pose.position[1], floor])
                     .mul(&Mat4::scaling([w, w, height]));
@@ -724,9 +914,18 @@ impl Renderer {
         pass.set_bind_group(1, ground.image.as_ref().unwrap_or(&self.blank), &[]);
         ground.terrain.draw(&mut pass, u32::MAX);
 
+        for patch in &view.rings {
+            pass.set_bind_group(0, &patch.slot.group, &[]);
+            pass.set_bind_group(1, patch.image.as_ref().unwrap_or(&self.blank), &[]);
+            patch.terrain.draw(&mut pass, u32::MAX);
+        }
+
         pass.set_pipeline(&self.solid);
         pass.set_bind_group(0, &slots.sides.group, &[]);
         ground.sides.draw(&mut pass, u32::MAX);
+        for patch in &view.rings {
+            patch.sides.draw(&mut pass, u32::MAX);
+        }
 
         let shown = match frame.shown {
             TrackShown::All => Some((track, u32::MAX)),
@@ -752,6 +951,18 @@ impl Renderer {
         if draw_aircraft == Some(true) {
             pass.set_bind_group(0, &slots.stem.group, &[]);
             models.stem.draw(&mut pass, u32::MAX);
+        }
+
+        pass.set_bind_group(0, &slots.buildings.group, &[]);
+        pass.set_pipeline(&self.buildings);
+        for buildings in &view.buildings {
+            buildings.mesh.draw(&mut pass, u32::MAX);
+        }
+        // The track where the buildings or the terrain hide it
+        if let Some((track, segments)) = shown {
+            pass.set_pipeline(&self.hidden);
+            pass.set_bind_group(0, &slots.hidden.group, &[]);
+            track.line.draw(&mut pass, segments.saturating_mul(6));
         }
 
         // Over everything opaque
@@ -787,13 +998,20 @@ impl Renderer {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        if draw_aircraft.is_some() {
-            pass.set_pipeline(&self.solid);
-            pass.set_bind_group(0, &slots.aircraft.group, &[]);
-            models.aircraft.draw(&mut pass, u32::MAX);
-            if frame.aircraft.is_some_and(|pose| pose.gimbal.is_some()) {
-                pass.set_bind_group(0, &slots.camera.group, &[]);
-                models.camera.draw(&mut pass, u32::MAX);
+        if let (Some(pose), true) = (frame.aircraft, draw_aircraft.is_some()) {
+            let pipelines = if pose.ghost {
+                vec![&self.ghost_depth, &self.ghost]
+            } else {
+                vec![&self.solid]
+            };
+            for pipeline in pipelines {
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &slots.aircraft.group, &[]);
+                models.aircraft.draw(&mut pass, u32::MAX);
+                if pose.gimbal.is_some() {
+                    pass.set_bind_group(0, &slots.camera.group, &[]);
+                    models.camera.draw(&mut pass, u32::MAX);
+                }
             }
         }
     }
@@ -806,6 +1024,46 @@ impl Renderer {
         pass.set_pipeline(&self.blit);
         pass.set_bind_group(1, &target.copy, &[]);
         pass.draw(0..3, 0..1);
+    }
+
+    fn slot(&self, device: &wgpu::Device) -> Slot {
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("flight-scene uniforms"),
+            size: std::mem::size_of::<Uniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("flight-scene uniforms"),
+            layout: &self.uniform_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            }],
+        });
+        Slot { buffer, group }
+    }
+
+    fn upload_ring(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        ring: &Arc<Ring>,
+    ) -> PatchGpu {
+        PatchGpu {
+            of: ring.clone(),
+            terrain: Buffers::of(device, &ring.terrain),
+            sides: Buffers::of(device, &ring.sides),
+            image: ring
+                .imagery
+                .as_ref()
+                .filter(|i| i.width <= self.max_size && i.height <= self.max_size)
+                .map(|i| {
+                    let view = upload_image(device, queue, &image_levels(i));
+                    self.image_group(device, &view)
+                }),
+            slot: self.slot(device),
+        }
     }
 
     fn slots(&self, device: &wgpu::Device) -> Slots {
@@ -836,6 +1094,8 @@ impl Renderer {
             camera: slot(),
             home: slot(),
             stem: slot(),
+            hidden: slot(),
+            buildings: slot(),
         }
     }
 
@@ -854,8 +1114,7 @@ impl Renderer {
             .as_ref()
             .filter(|i| i.width <= self.max_size && i.height <= self.max_size)
             .map(|i| {
-                let levels = mip_levels(i.width, i.height);
-                let view = upload_image(device, queue, i.width, i.height, &i.rgba, levels);
+                let view = upload_image(device, queue, &image_levels(i));
                 self.image_group(device, &view)
             });
         GroundGpu {
@@ -900,20 +1159,25 @@ impl Renderer {
     }
 }
 
-/// How many mipmap levels down to one pixel
-fn mip_levels(width: u32, height: u32) -> u32 {
-    32 - width.max(height).max(1).leading_zeros()
+/// The levels of an imagery, the image then its mipmaps
+fn image_levels(imagery: &Imagery) -> Vec<(u32, u32, &[u8])> {
+    std::iter::once((imagery.width, imagery.height, imagery.rgba.as_slice()))
+        .chain(
+            imagery
+                .mips
+                .iter()
+                .map(|(w, h, data)| (*w, *h, data.as_slice())),
+        )
+        .collect()
 }
 
-/// An RGBA image with its mipmaps, made by halving it, on the GPU
+/// An RGBA image on the GPU, from its levels: the image, then its mipmaps
 fn upload_image(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    width: u32,
-    height: u32,
-    rgba: &[u8],
-    levels: u32,
+    levels: &[(u32, u32, &[u8])],
 ) -> wgpu::TextureView {
+    let (width, height, _) = levels[0];
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("flight-scene imagery"),
         size: wgpu::Extent3d {
@@ -921,72 +1185,35 @@ fn upload_image(
             height,
             depth_or_array_layers: 1,
         },
-        mip_level_count: levels,
+        mip_level_count: levels.len() as u32,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: COLOR,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    {
-        let mut level = (width, height, rgba.to_vec());
-        for mip in 0..levels {
-            let (w, h, ref data) = level;
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &texture,
-                    mip_level: mip,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                data,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(4 * w),
-                    rows_per_image: None,
-                },
-                wgpu::Extent3d {
-                    width: w,
-                    height: h,
-                    depth_or_array_layers: 1,
-                },
-            );
-            level = halve(w, h, data);
-        }
+    for (mip, &(w, h, data)) in levels.iter().enumerate() {
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: mip as u32,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4 * w),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
     }
     texture.create_view(&wgpu::TextureViewDescriptor::default())
-}
-
-/// The image at half its size, each pixel the mean of four, in linear light
-pub(crate) fn halve(width: u32, height: u32, rgba: &[u8]) -> (u32, u32, Vec<u8>) {
-    let (w, h) = ((width / 2).max(1), (height / 2).max(1));
-    let to_linear = |v: u8| (f32::from(v) / 255.0).powf(2.2);
-    let to_srgb = |v: f32| (v.powf(1.0 / 2.2) * 255.0).round() as u8;
-    let mut out = Vec::with_capacity((w * h * 4) as usize);
-    for y in 0..h {
-        for x in 0..w {
-            for c in 0..4 {
-                let mut sum = 0.0;
-                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                    let sx = (x * 2 + dx).min(width - 1);
-                    let sy = (y * 2 + dy).min(height - 1);
-                    let v = rgba[((sy * width + sx) * 4 + c) as usize];
-                    sum += if c == 3 {
-                        f32::from(v) / 255.0
-                    } else {
-                        to_linear(v)
-                    };
-                }
-                let mean = sum / 4.0;
-                out.push(if c == 3 {
-                    (mean * 255.0).round() as u8
-                } else {
-                    to_srgb(mean)
-                });
-            }
-        }
-    }
-    (w, h, out)
 }
 
 fn image_group(
@@ -1009,26 +1236,6 @@ fn image_group(
             },
         ],
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn mipmaps_go_down_to_one_pixel() {
-        assert_eq!(mip_levels(1, 1), 1);
-        assert_eq!(mip_levels(2048, 1024), 12);
-        assert_eq!(mip_levels(3, 2), 2);
-        let (w, h, half) = halve(
-            2,
-            2,
-            &[255, 0, 0, 255, 0, 0, 0, 255, 255, 0, 0, 255, 0, 0, 0, 255],
-        );
-        assert_eq!((w, h), (1, 1));
-        // Half the light of red, brighter than half its value
-        assert!(half[0] > 128 && half[3] == 255, "{half:?}");
-    }
 }
 
 #[cfg(test)]
