@@ -14,7 +14,7 @@ use crate::features::{Feature, Features, Fixed};
 use crate::jobs::Jobs;
 use crate::layouts::{self, LayoutSpec, Layouts, Removed};
 use crate::panels::charts::ChartsView;
-use crate::panels::map::{self, Basemap, MapCamera, MapSources, MapView};
+use crate::panels::map::{self, Basemap, MapCamera, MapSources, MapView, TileServer};
 use crate::panels::{self, Edit, Pane, Panels, Template};
 use crate::shortcuts::NEW_LAYOUT;
 use crate::theme;
@@ -53,7 +53,6 @@ pub struct ViewerState {
     pub units: Units,
     /// The layouts as they were left: the host's when none, or saved by another version
     pub layouts: Option<Layouts>,
-    pub basemap: Basemap,
     /// The sticks of the remote controller over the map
     pub sticks: bool,
     /// The map in 3D
@@ -62,6 +61,8 @@ pub struct ViewerState {
     pub map_camera: MapCamera,
     /// The buildings on the 3D map
     pub map_buildings: bool,
+    /// What the map's land is painted with: aerial imagery, or a map of roads and land
+    pub map_basemap: Basemap,
 }
 
 impl Default for ViewerState {
@@ -70,11 +71,11 @@ impl Default for ViewerState {
             theme: theme::Choice::default(),
             units: Units::default(),
             layouts: None,
-            basemap: Basemap::default(),
             sticks: true,
             map_3d: false,
             map_camera: MapCamera::default(),
             map_buildings: true,
+            map_basemap: Basemap::default(),
         }
     }
 }
@@ -183,11 +184,11 @@ impl Viewer {
             .unwrap_or_else(|| default_layouts.clone());
         let open_layout = (layouts.active, layouts.tabs[layouts.active].name.clone());
         let mut map = MapView::new(ctx, &options.map);
-        map.basemap = fixed.basemap.unwrap_or(given.basemap);
         map.sticks = fixed.sticks.unwrap_or(given.sticks);
-        map.three_d = given.map_3d;
+        map.set_three_d(given.map_3d);
         map.set_camera(given.map_camera);
         map.set_buildings(given.map_buildings);
+        map.set_basemap(given.map_basemap);
         let mut viewer = Viewer {
             session,
             layouts,
@@ -244,11 +245,11 @@ impl Viewer {
             } else {
                 given.layouts.clone()
             },
-            basemap: mine(fixed.basemap.is_some(), given.basemap, self.map.basemap),
             sticks: mine(fixed.sticks.is_some(), given.sticks, self.map.sticks),
-            map_3d: self.map.three_d,
+            map_3d: self.map.three_d(),
             map_camera: self.map.camera(),
             map_buildings: self.map.buildings(),
+            map_basemap: self.map.basemap(),
         }
     }
 
@@ -269,6 +270,16 @@ impl Viewer {
     }
 
     /// Nothing when the host fixed the units
+    /// The imagery draped on the map's land, none for a plain color: the land is fetched again
+    pub fn set_map_imagery(&mut self, imagery: Option<TileServer>) {
+        self.map.set_imagery(imagery);
+    }
+
+    /// The imagery draped on the map's land
+    pub fn map_imagery(&self) -> Option<&TileServer> {
+        self.map.imagery()
+    }
+
     pub fn set_units(&mut self, units: Units) {
         if self.fixed.units.is_none() && units != self.units {
             self.units = units;
@@ -447,13 +458,19 @@ impl Viewer {
                 }
                 None => Err(invalid("`units` must be metric, kmh or imperial")),
             },
-            "basemap_set" => match Basemap::from_name(name("basemap")) {
-                Some(basemap) => {
-                    self.fixed.basemap = self.fixed.basemap.map(|_| basemap);
-                    self.map.basemap = basemap;
+            "map_imagery_set" => match call.params.get("imagery") {
+                Some(Value::Null) => {
+                    self.map.set_imagery(None);
                     Ok(json!({}))
                 }
-                None => Err(invalid("`basemap` must be map, terrain or satellite")),
+                Some(server) => match serde_json::from_value::<TileServer>(server.clone()) {
+                    Ok(server) => {
+                        self.map.set_imagery(Some(server));
+                        Ok(json!({}))
+                    }
+                    Err(error) => Err(invalid(&format!("not a tile server: {error}"))),
+                },
+                None => Err(invalid("`imagery` must be a tile server or null")),
             },
             _ => return None,
         })
@@ -662,7 +679,6 @@ impl Viewer {
             features: &self.features,
             catalog: self.catalog.as_deref(),
             switches: map::Switches {
-                basemap: self.fixed.basemap.is_none() && self.features.has(Feature::BasemapSwitch),
                 sticks: self.fixed.sticks.is_none(),
             },
             calls: &mut calls,
@@ -913,22 +929,22 @@ mod tests {
         let state = ViewerState {
             theme: theme::Choice::Light,
             units: Units::Imperial,
-            basemap: Basemap::Satellite,
             sticks: false,
             map_3d: true,
             map_camera: MapCamera::Chase,
             map_buildings: false,
+            map_basemap: Basemap::Map,
             ..ViewerState::default()
         };
         let json = serde_json::to_string(&state).unwrap();
         let back: ViewerState = serde_json::from_str(&json).unwrap();
         assert_eq!(back.theme, theme::Choice::Light);
         assert_eq!(back.units, Units::Imperial);
-        assert_eq!(back.basemap, Basemap::Satellite);
         assert!(!back.sticks);
         assert!(back.map_3d);
         assert_eq!(back.map_camera, MapCamera::Chase);
         assert!(!back.map_buildings);
+        assert_eq!(back.map_basemap, Basemap::Map);
         assert!(back.layouts.is_none());
     }
 
@@ -937,7 +953,6 @@ mod tests {
         let state: ViewerState = serde_json::from_str(r#"{"units": "Imperial"}"#).unwrap();
         assert_eq!(state.units, Units::Imperial);
         assert!(state.sticks);
-        assert_eq!(state.basemap, Basemap::default());
         assert!(state.layouts.is_none());
     }
 
@@ -974,7 +989,6 @@ mod tests {
         let mut viewer = viewer(ViewerOptions {
             state: ViewerState {
                 units: Units::Imperial,
-                basemap: Basemap::Satellite,
                 ..ViewerState::default()
             },
             fixed: Fixed {
@@ -988,7 +1002,6 @@ mod tests {
         assert_eq!(viewer.units(), Units::Metric);
         let state = viewer.state();
         assert_eq!(state.units, Units::Imperial);
-        assert_eq!(state.basemap, Basemap::Satellite);
     }
 
     #[test]

@@ -74,7 +74,7 @@
           state: saved ? JSON.parse(saved) : undefined,
           disabledFeatures: fixed ? ["layout_edit", "export", "toasts"] : [],
           layouts: fixed ? [{ template: "flight" }, { template: "battery" }] : undefined,
-          map: offline ? { vector: null, elevation: null, satellite: null } : undefined,
+          map: offline ? { vector: null, elevation: null, imagery: null } : undefined,
           theme: { dark: { accent: document.getElementById("accent").value } },
           // The host's own server would answer with the log's keychains
           fetchKeychains: async () => {

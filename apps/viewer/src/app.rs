@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use dji_log_viewer::jobs::{Ended, Jobs};
+use dji_log_viewer::panels::map::{MapSources, TileServer};
 use dji_log_viewer::ui::widgets::Tone;
 use dji_log_viewer::{Event, Viewer, ViewerOptions, ViewerState};
 use flight_export::Format as Export;
@@ -34,6 +35,8 @@ pub enum Done {
 
 /// Where the viewer's state is saved
 const STATE_KEY: &str = "viewer";
+/// The imagery the user chose in the settings, the viewer's own when absent
+const IMAGERY_KEY: &str = "imagery";
 
 /// The shortcuts, with ⌘ on macOS and Ctrl elsewhere; tooltips name them with
 /// [`shortcut_tip`], in the system's way
@@ -65,6 +68,8 @@ pub struct ViewerApp {
     window_title: String,
     /// The log being opened, kept in case it must wait for its keys
     opening: Option<Source>,
+    /// The imagery chosen in the settings, saved between launches; none for the viewer's own
+    imagery: Option<TileServer>,
     #[cfg(not(target_arch = "wasm32"))]
     screenshot: Option<Screenshot>,
 }
@@ -85,10 +90,22 @@ fn stored_apart(cc: &eframe::CreationContext<'_>) -> ViewerState {
         theme: stored(cc, "theme").unwrap_or(default.theme),
         units: stored(cc, "units").unwrap_or(default.units),
         layouts: stored(cc, "layouts"),
-        basemap: stored(cc, "basemap").unwrap_or(default.basemap),
         sticks: stored(cc, "sticks").unwrap_or(default.sticks),
         ..default
     }
+}
+
+/// The map's tiles the environment asks for at launch: `VIEWER_MAP=none` for none, as a host
+/// that makes no outside request, and `VIEWER_IMAGERY` for an imagery server's URL
+#[cfg(not(target_arch = "wasm32"))]
+fn launch_map(mut map: MapSources) -> MapSources {
+    if std::env::var("VIEWER_MAP").as_deref() == Ok("none") {
+        return MapSources::none();
+    }
+    if let Ok(url) = std::env::var("VIEWER_IMAGERY") {
+        map.imagery = Some(TileServer::new(url.clone(), crate::settings::host_of(&url)));
+    }
+    map
 }
 
 /// What the environment asks for at launch, to look at the viewer in a given state
@@ -101,14 +118,17 @@ fn launch_state(mut state: ViewerState) -> ViewerState {
     {
         state.units = units;
     }
-    if let Some(basemap) = var_os("VIEWER_BASEMAP")
-        .and_then(|b| dji_log_viewer::panels::map::Basemap::from_name(b.to_str()?))
-    {
-        state.basemap = basemap;
-    }
     // The map in 3D, or in 2D with 0
     if let Some(three_d) = var_os("VIEWER_3D") {
         state.map_3d = three_d != "0";
+    }
+    // The land as a map, or as aerial imagery
+    if let Some(basemap) = var_os("VIEWER_BASEMAP") {
+        state.map_basemap = if basemap == "map" {
+            dji_log_viewer::panels::map::Basemap::Map
+        } else {
+            dji_log_viewer::panels::map::Basemap::Satellite
+        };
     }
     // The 3D camera: free, follow or chase
     if let Some(camera) = var_os("VIEWER_CAMERA").and_then(|c| c.into_string().ok()) {
@@ -174,19 +194,21 @@ impl ViewerApp {
         let state = stored(cc, STATE_KEY).unwrap_or_else(|| stored_apart(cc));
         #[cfg(not(target_arch = "wasm32"))]
         let state = launch_state(state);
+        let imagery: Option<TileServer> = stored(cc, IMAGERY_KEY);
+        let mut map = MapSources::default();
+        if let Some(chosen) = &imagery {
+            map.imagery = Some(chosen.clone());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let map = launch_map(map);
         let options = ViewerOptions {
             state,
             #[cfg(not(target_arch = "wasm32"))]
             features: launch_features(),
-            // `none`: the map without tiles, as a host that makes no outside request
-            #[cfg(not(target_arch = "wasm32"))]
-            map: match std::env::var("VIEWER_MAP").as_deref() {
-                Ok("none") => dji_log_viewer::panels::map::MapSources::none(),
-                _ => Default::default(),
-            },
+            map,
             ..ViewerOptions::default()
         };
-        // The vector map draws with wgpu, which eframe always uses here
+        // The 3D scene draws with wgpu, which eframe always uses here
         dji_log_viewer::install_map_renderer(cc.wgpu_render_state.as_ref());
         let mut app = ViewerApp {
             viewer: Viewer::new(&cc.egui_ctx, Session::new(), options),
@@ -201,6 +223,7 @@ impl ViewerApp {
             flight_name: None,
             window_title: String::new(),
             opening: None,
+            imagery,
             #[cfg(not(target_arch = "wasm32"))]
             screenshot: None,
         };
@@ -231,6 +254,11 @@ impl ViewerApp {
                 .jobs
                 .spawn(async { Done::KeyRemoved(key::remove().await) }),
             Action::ResetLayouts => self.viewer.reset_layouts(),
+            Action::Imagery(chosen) => {
+                let imagery = chosen.clone().or_else(|| MapSources::default().imagery);
+                self.viewer.set_map_imagery(imagery);
+                self.imagery = chosen;
+            }
         }
     }
 
@@ -507,6 +535,7 @@ impl eframe::App for ViewerApp {
             return;
         }
         eframe::set_value(storage, STATE_KEY, &self.viewer.state());
+        eframe::set_value(storage, IMAGERY_KEY, &self.imagery);
     }
 
     /// Only what the app saves itself: egui's memory holds the zoom of charts of past flights

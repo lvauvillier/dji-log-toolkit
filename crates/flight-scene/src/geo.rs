@@ -7,7 +7,7 @@ use std::f64::consts::PI;
 pub const EARTH_RADIUS: f64 = 6_378_137.0;
 
 /// A tile of a slippy map: column `x` and row `y` at zoom `z`, rows from the north
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TileId {
     pub z: u8,
     pub x: u32,
@@ -21,6 +21,38 @@ impl TileId {
             .replace("{z}", &self.z.to_string())
             .replace("{x}", &self.x.to_string())
             .replace("{y}", &self.y.to_string())
+    }
+
+    /// The tile of the zoom below that holds it; none at zoom 0
+    pub fn parent(&self) -> Option<TileId> {
+        (self.z > 0).then(|| TileId {
+            z: self.z - 1,
+            x: self.x / 2,
+            y: self.y / 2,
+        })
+    }
+
+    /// The four tiles of the next zoom it is made of
+    pub fn children(&self) -> [TileId; 4] {
+        let (z, x, y) = (self.z + 1, self.x * 2, self.y * 2);
+        [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dx, dy)| TileId {
+            z,
+            x: x + dx,
+            y: y + dy,
+        })
+    }
+}
+
+/// The box of latitudes and longitudes of a tile
+pub fn tile_area(id: TileId) -> Area {
+    let n = f64::from(1u32 << id.z);
+    let (north, west) = mercator_inverse(f64::from(id.x) / n, f64::from(id.y) / n);
+    let (south, east) = mercator_inverse(f64::from(id.x + 1) / n, f64::from(id.y + 1) / n);
+    Area {
+        south,
+        west,
+        north,
+        east,
     }
 }
 

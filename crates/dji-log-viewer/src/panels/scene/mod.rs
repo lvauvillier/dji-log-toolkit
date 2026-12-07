@@ -1,0 +1,726 @@
+//! The map's scene: the land around the camera from elevation tiles, with aerial imagery or the
+//! map painted from vector tiles draped on it, the buildings near where it looks, the track at
+//! its height and the aircraft as it was turned, drawn by `flight-scene` into an image of its
+//! own. As on web maps, the tiles are chosen from the camera each frame, fetched as the view
+//! needs them, the nearest first, and forgotten once no longer seen: the view starts over the
+//! flight and goes anywhere, the land fading into the background toward the horizon. The user
+//! pans with a drag, zooms with the wheel or a pinch, and turns and tilts the camera with a drag
+//! and Shift, Ctrl or Cmd, or with the right button. The follow and chase cameras stay on the
+//! aircraft: there a drag turns and tilts. The map in 2D is the same scene with the camera
+//! tilted all the way up, looking straight down: as it nears the top the buildings sink into
+//! the ground and the curtain under the track fades, and from the top the free camera follows
+//! the aircraft when it leaves the view while playing. The user tilts to it and away from it as
+//! to any tilt.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use egui::{CursorIcon, PointerButton, Pos2, Rect, Sense, Ui};
+use flight_model::FlightLog;
+use flight_scene::camera::TOP;
+use flight_scene::math;
+use flight_scene::tiles::Sight;
+use flight_scene::vector::style::Palette;
+use flight_scene::{Frame, Ground, OrbitCamera, PathPoint, Renderer, Track, TrackShown};
+
+use self::store::{Skin, Sources, Store};
+use super::map::{Basemap, MapCamera, TileServer};
+use crate::jobs::Jobs;
+use crate::theme;
+
+mod fetch;
+mod land;
+mod look;
+mod overlay;
+mod store;
+
+/// How far the land goes from the camera's target before it is gone into the background, in
+/// times the camera's distance, and in meters at the least and at the most; and where it
+/// starts to fade, in shares of that and in times the distance at the least: never in view from
+/// the top
+const HORIZON: (f32, f32, f32) = (14.0, 4000.0, 4_000_000.0);
+const FADE: (f32, f32) = (0.3, 1.2);
+/// The nearest and farthest the camera goes from its target, in meters
+const ZOOM: (f32, f32) = (5.0, 2_000_000.0);
+/// Seconds the chase camera takes to turn most of the way to the aircraft's heading: it follows
+/// the turns without the jitter of the heading
+const CHASE_LAG: f32 = 0.5;
+/// Meters behind the aircraft and tilt when the chase starts
+const CHASE_DISTANCE: f32 = 45.0;
+const CHASE_PITCH: f32 = 0.3;
+/// The farthest the follow camera starts from the aircraft, in meters
+const FOLLOW_DISTANCE: f32 = 200.0;
+/// Meters the camera keeps above the ground under it
+const CLEARANCE: f32 = 4.0;
+/// The tilt the camera takes from a 2D map
+const TILT: f32 = 0.7;
+/// Radians under the top where the buildings start to sink and the curtain to fade
+const FLATTEN: f32 = 0.25;
+/// Radians under the top where the camera is taken as looking straight down, and where a
+/// tilt let go so near the top ends at the top
+const FLAT: f32 = 0.01;
+const SNAP: f32 = 0.06;
+/// Seconds from 2D to 3D or back
+const GLIDE: f64 = 1.2;
+
+/// How flat the scene is drawn for a tilt: 0 as it stands, 1 from the top, as a 2D map
+fn flatness(pitch: f32) -> f32 {
+    let t = ((pitch - (TOP - FLATTEN)) / (FLATTEN - FLAT)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn ease_in_out(t: f64) -> f64 {
+    if t < 0.5 {
+        4.0 * t * t * t
+    } else {
+        1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+    }
+}
+
+/// The camera tilting to 2D or to 3D, as on web maps; the user doesn't move it meanwhile
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Glide {
+    /// When it started: at its first frame
+    started: Option<f64>,
+    /// The tilt it started from, and the one it goes to
+    pitch: (f32, f32),
+    /// The turn it started from and the one it goes to; none leaves the turn as it is
+    yaw: Option<(f32, f32)>,
+}
+/// Seconds the buildings take to rise from the ground, or to sink into it
+const RISE: f32 = 0.8;
+
+/// How far the buildings have risen, from how far into their rise they are: fast, then slowing
+/// down to their heights
+fn rise(progress: f32) -> f32 {
+    let t = progress.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+/// The ground of a flight: being fetched, there, or failed
+enum Status {
+    Loading,
+    Ready(Arc<Ground>),
+    Failed(String),
+}
+
+/// The 3D view's state between frames
+pub struct SceneView {
+    /// Names its image in the renderer
+    id: u64,
+    elevation: Option<TileServer>,
+    imagery: Option<TileServer>,
+    /// The vector tiles, for the buildings
+    vector: Option<TileServer>,
+    jobs: Jobs<Result<Ground, String>>,
+    /// Whether the buildings are shown, and how far they have risen since they were shown, or sunk
+    /// since they were hidden, from 0 to 1
+    pub show_buildings: bool,
+    risen: f32,
+    /// What the land is painted with
+    pub basemap: Basemap,
+    /// The tiles of the land around the camera, and its buildings, each with how far it has
+    /// risen since it came, from 0 to 1
+    store: Store,
+    /// The flight whose ground is shown, and its ground
+    flight: Option<Arc<FlightLog>>,
+    status: Status,
+    /// The track in the scene, for the key of what it was built from
+    track: Option<(u64, Arc<Track>)>,
+    camera: Option<OrbitCamera>,
+    /// How the camera moves with the aircraft, and the mode its camera was last set for
+    pub mode: MapCamera,
+    applied: MapCamera,
+    /// The chase camera's heading, smoothed, and how far the user turned it from there
+    heading: Option<f32>,
+    offset: f32,
+    /// While the camera tilts to 2D or to 3D
+    glide: Option<Glide>,
+    /// Whether a new camera looks straight down, as a 2D map, or is tilted
+    flat: bool,
+}
+
+impl SceneView {
+    pub fn new(
+        ctx: &egui::Context,
+        elevation: Option<TileServer>,
+        imagery: Option<TileServer>,
+        vector: Option<TileServer>,
+    ) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        SceneView {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            elevation,
+            imagery,
+            vector,
+            jobs: Jobs::new(ctx),
+            show_buildings: true,
+            risen: 1.0,
+            basemap: Basemap::default(),
+            store: Store::new(ctx),
+            flight: None,
+            status: Status::Loading,
+            track: None,
+            camera: None,
+            mode: MapCamera::default(),
+            applied: MapCamera::default(),
+            heading: None,
+            offset: 0.0,
+            glide: None,
+            flat: false,
+        }
+    }
+
+    /// Whether the camera looks straight down, as a 2D map, or is going there
+    pub(super) fn is_flat(&self) -> bool {
+        match (&self.glide, &self.camera) {
+            (Some(glide), _) => glide.pitch.1 >= TOP - FLAT,
+            (None, Some(camera)) => camera.pitch >= TOP - FLAT,
+            (None, None) => self.flat,
+        }
+    }
+
+    /// Straight down and north up as a 2D map, or tilted, at once
+    pub(super) fn set_flat(&mut self, flat: bool) {
+        self.flat = flat;
+        self.glide = None;
+        if let Some(camera) = &mut self.camera {
+            if flat {
+                (camera.pitch, camera.yaw) = (TOP, 0.0);
+            } else if camera.pitch >= TOP - FLAT {
+                camera.pitch = TILT;
+            }
+        }
+        if flat && self.mode == MapCamera::Chase {
+            self.mode = MapCamera::Free;
+        }
+    }
+
+    /// To 2D or to 3D, the camera tilting from where it is: to the top and north up, or down
+    /// from the top. The chase camera looks ahead of the aircraft: 2D leaves it for the free one.
+    pub(super) fn glide_flat(&mut self, flat: bool) {
+        let Some(camera) = self.camera else {
+            return self.set_flat(flat);
+        };
+        self.flat = flat;
+        if flat && self.mode == MapCamera::Chase {
+            self.mode = MapCamera::Free;
+        }
+        self.glide = Some(Glide {
+            started: None,
+            pitch: (camera.pitch, if flat { TOP } else { TILT }),
+            yaw: flat.then_some((camera.yaw, 0.0)),
+        });
+    }
+
+    /// The imagery draped on the land
+    pub(super) fn imagery(&self) -> Option<&TileServer> {
+        self.imagery.as_ref()
+    }
+
+    /// Another imagery, or none: its tiles come as the view needs them
+    pub(super) fn set_imagery(&mut self, imagery: Option<TileServer>) {
+        if imagery != self.imagery {
+            self.imagery = imagery;
+            self.store.clear_imagery();
+        }
+    }
+
+    /// Whether the ground of the flight, tiles or buildings are on their way
+    pub fn is_loading(&self) -> bool {
+        self.flight.is_some() && matches!(self.status, Status::Loading)
+            || self.store.is_busy()
+            || self.is_moving()
+            || self.glide.is_some()
+    }
+
+    /// Whether the buildings stand
+    fn buildings_up(&self) -> bool {
+        self.show_buildings
+    }
+
+    /// Whether buildings are rising or sinking
+    fn is_moving(&self) -> bool {
+        let up = self.buildings_up();
+        let target = if up { 1.0 } else { 0.0 };
+        self.risen != target || up && self.store.buildings.values().any(|built| built.risen < 1.0)
+    }
+
+    /// Back to the view of the whole track, in 2D or tilted as it was, the camera free again
+    pub fn reset_camera(&mut self) {
+        self.flat = self.is_flat();
+        self.glide = None;
+        self.camera = None;
+        self.mode = MapCamera::Free;
+    }
+
+    /// Whether the land can be painted as a map: with vector tiles to paint it from
+    pub(super) fn has_map(&self) -> bool {
+        self.vector.is_some()
+    }
+
+    /// Whether the land is painted as a map: asked for, with vector tiles to paint it from
+    fn is_map(&self) -> bool {
+        self.basemap == Basemap::Map && self.vector.is_some()
+    }
+
+    /// The servers whose tiles the scene shows, for their credits: the imagery unless the land
+    /// is a map, and the vector tiles once the map or buildings come from them
+    pub fn servers(&self) -> Vec<&TileServer> {
+        let map = self.is_map();
+        let vector = self.vector.as_ref().filter(|_| self.store.has_vectors());
+        self.imagery
+            .iter()
+            .filter(|_| !map)
+            .chain(self.elevation.iter())
+            .chain(vector)
+            .collect()
+    }
+}
+
+/// Gives the 3D view its renderer, with the render state of egui's wgpu backend
+pub fn install_renderer(render_state: &egui_wgpu::RenderState) {
+    let renderer = Renderer::new(
+        &render_state.device,
+        &render_state.queue,
+        render_state.target_format,
+    );
+    render_state
+        .renderer
+        .write()
+        .callback_resources
+        .insert(renderer);
+}
+
+/// What the 3D view is given each frame
+pub struct Input<'a> {
+    pub flight: &'a Arc<FlightLog>,
+    /// The track's points, and a key that changes with them
+    pub path: &'a dyn Fn() -> Vec<PathPoint>,
+    pub path_key: u64,
+    pub playhead: f64,
+    /// How much of the track is drawn, and can be picked
+    pub shown: TrackShown,
+    /// Whether the playback runs: seen from the top, the camera follows the aircraft once it
+    /// nears the edge
+    pub playing: bool,
+}
+
+/// Draws the scene in `rect`; gives the time of the track's point the user clicked
+pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Option<f64> {
+    let flight = input.flight;
+    if !view.flight.as_ref().is_some_and(|f| Arc::ptr_eq(f, flight)) {
+        view.flight = Some(flight.clone());
+        view.status = Status::Loading;
+        view.track = None;
+        view.camera = None;
+        view.store.clear();
+        view.jobs.spawn(land::load(flight, view.elevation.clone()));
+    }
+    for ended in view.jobs.poll() {
+        view.status = match ended {
+            Ok(Ok(ground)) => Status::Ready(Arc::new(ground)),
+            Ok(Err(error)) | Err(error) => Status::Failed(error),
+        };
+    }
+    let response = ui.allocate_rect(rect, Sense::click_and_drag());
+    let painter = ui.painter().with_clip_rect(rect);
+    let ground = match &view.status {
+        Status::Ready(ground) => ground.clone(),
+        Status::Loading => {
+            painter.rect_filled(rect, 0.0, theme::bg());
+            overlay::note(&painter, rect, "Loading the terrain…");
+            return None;
+        }
+        Status::Failed(error) => {
+            painter.rect_filled(rect, 0.0, theme::bg());
+            overlay::note(&painter, rect, &format!("No 3D view: {error}"));
+            return None;
+        }
+    };
+
+    let key = input.path_key ^ (Arc::as_ptr(&ground) as u64).rotate_left(17);
+    let track = match &view.track {
+        Some((built, track)) if *built == key => track.clone(),
+        _ => {
+            let track = Arc::new(Track::new(&ground, &(input.path)()));
+            view.track = Some((key, track.clone()));
+            track
+        }
+    };
+    // The whole track: tilted, or straight down as a 2D map
+    let whole = |flat: bool| {
+        let mut camera = fit(&ground, &track);
+        if flat {
+            camera.pitch = TOP;
+        }
+        camera
+    };
+    let start_flat = view.flat;
+    // The land under a point: from the elevation tiles there, else as the ground's edge goes
+    let store = &view.store;
+    let land_under = |east: f64, north: f64| {
+        let (lat, lon) = ground.local.to_geo(east, north);
+        store
+            .height_at(&ground, lat, lon)
+            .unwrap_or_else(|| ground.ground_at(lat, lon))
+    };
+    let land_at = |point: [f32; 3]| land_under(f64::from(point[0]), f64::from(point[1]));
+    let target_on_land = |camera: &mut OrbitCamera| {
+        camera.target[2] = f64::from(land_under(camera.target[0], camera.target[1]))
+    };
+    let camera = view.camera.get_or_insert_with(|| whole(start_flat));
+    let size = rect.size();
+    // As on web maps: a drag pans, and turns and tilts with a modifier or another button, up to
+    // the top where the map is in 2D. Locked on the aircraft, the camera doesn't pan: every
+    // drag turns it around the aircraft.
+    let free = view.mode == MapCamera::Free;
+    let modifier = ui.input(|i| i.modifiers.shift || i.modifiers.ctrl || i.modifiers.command);
+    let still = view.glide.is_some();
+    if still {
+        // The map goes from 2D to 3D or back: no move of the user's
+    } else if response.dragged_by(PointerButton::Secondary)
+        || response.dragged_by(PointerButton::Middle)
+        || (response.dragged_by(PointerButton::Primary) && (modifier || !free))
+    {
+        let delta = response.drag_delta();
+        camera.orbit(delta.x, delta.y, size.y);
+    } else if response.dragged_by(PointerButton::Primary) {
+        let delta = response.drag_delta();
+        camera.pan(delta.x, delta.y, size.y);
+        // On the land there, as the relief goes
+        target_on_land(camera);
+    } else if response.drag_stopped() && camera.pitch > TOP - SNAP {
+        // Let go near the top: the top, a 2D map
+        camera.pitch = TOP;
+    }
+    let limits = ZOOM;
+    if response.hovered() && !still {
+        let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+        if scroll != 0.0 {
+            camera.zoom((-scroll * 0.002).exp(), limits);
+        }
+        if pinch != 1.0 {
+            camera.zoom(1.0 / pinch, limits);
+        }
+    }
+    // The whole track, in the free camera only: the others stay on the aircraft until the user
+    // leaves them from the controls
+    if response.double_clicked() && free && !still {
+        *camera = whole(camera.pitch >= TOP - FLAT);
+    }
+    // A step to 2D or to 3D
+    if let Some(glide) = &mut view.glide {
+        let now = ui.input(|i| i.time);
+        let started = *glide.started.get_or_insert(now);
+        let progress = ((now - started) / GLIDE).clamp(0.0, 1.0);
+        let share = ease_in_out(progress) as f32;
+        camera.pitch = glide.pitch.0 + (glide.pitch.1 - glide.pitch.0) * share;
+        if let Some((from, to)) = glide.yaw {
+            camera.yaw = flight_scene::camera::turn_toward(from, to, share);
+        }
+        if progress >= 1.0 {
+            view.glide = None;
+        } else {
+            ui.ctx().request_repaint();
+        }
+    }
+    if response.dragged() {
+        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+    }
+
+    let aircraft = look::pose_at(&ground, &track, flight, input.playhead);
+    if view.applied != view.mode {
+        // The camera of the new mode, from where the old one left it
+        match view.mode {
+            MapCamera::Free => {}
+            MapCamera::Follow => camera.distance = camera.distance.min(FOLLOW_DISTANCE),
+            MapCamera::Chase => {
+                camera.distance = CHASE_DISTANCE;
+                camera.pitch = CHASE_PITCH;
+                view.offset = 0.0;
+                view.heading = aircraft.map(|pose| pose.yaw);
+                if let Some(pose) = aircraft {
+                    camera.yaw = pose.yaw.rem_euclid(std::f32::consts::TAU);
+                }
+            }
+        }
+        view.applied = view.mode;
+    }
+    if let (Some(pose), true) = (aircraft, view.mode != MapCamera::Free) {
+        camera.target = math::wide(pose.position);
+        if view.mode == MapCamera::Chase {
+            let dt = ui.input(|i| i.stable_dt).min(0.1);
+            let heading = view.heading.unwrap_or(pose.yaw);
+            // What the user turned since the last frame turns the camera from the heading
+            view.offset = camera.yaw - heading;
+            let share = 1.0 - (-dt / CHASE_LAG).exp();
+            let next = flight_scene::camera::turn_toward(heading, pose.yaw, share);
+            view.heading = Some(next);
+            camera.yaw = (next + view.offset).rem_euclid(std::f32::consts::TAU);
+            let left = flight_scene::camera::turn_toward(next, pose.yaw, 1.0) - next;
+            if left.abs() > 1e-3 && left.abs() < std::f32::consts::TAU - 1e-3 {
+                ui.ctx().request_repaint();
+            }
+        }
+        camera.keep_above(land_at, CLEARANCE);
+    }
+    if free && !still && camera.pitch >= TOP - FLAT {
+        // As a 2D map: on the ground under the target
+        target_on_land(camera);
+        // While playing, it follows the aircraft once it nears the edge
+        if let (true, Some(pose)) = (input.playing, aircraft) {
+            let inner = Rect::from_min_size(Pos2::ZERO, size).shrink(48.0);
+            let seen = camera.project(pose.position, [size.x, size.y]);
+            if !seen.is_some_and(|[x, y]| inner.contains(Pos2::new(x, y))) {
+                let at = pose.position;
+                camera.target = math::wide([at[0], at[1], land_at(at)]);
+            }
+        }
+    }
+    let camera = *camera;
+    // Near the top the scene flattens into a 2D map
+    let stands = 1.0 - flatness(camera.pitch);
+
+    // The buildings rise as they come and as they are shown, and sink as they are hidden
+    if view.is_moving() {
+        let step = ui.input(|i| i.stable_dt).min(0.1) / RISE;
+        let target = if view.buildings_up() { 1.0 } else { 0.0 };
+        view.risen += (target - view.risen).clamp(-step, step);
+        for built in view.store.buildings.values_mut() {
+            built.risen = (built.risen + step).min(1.0);
+        }
+        ui.ctx().request_repaint();
+    }
+
+    let pixels_per_point = ui.ctx().pixels_per_point();
+    let pixels = [
+        (size.x * pixels_per_point).round().max(1.0) as u32,
+        (size.y * pixels_per_point).round().max(1.0) as u32,
+    ];
+    // The land the camera sees, painted with the map or imagery, and the buildings near it
+    let palette = if theme::palette().dark {
+        Palette::Dark
+    } else {
+        Palette::Light
+    };
+    let map = view.is_map().then_some(palette);
+    let skin = match (map, &view.vector, &view.imagery) {
+        (Some(palette), Some(server), _) => Skin::Map(server, palette, pixels_per_point),
+        (None, _, Some(server)) => Skin::Imagery(server),
+        _ => Skin::Bare,
+    };
+    let sources = Sources {
+        elevation: view.elevation.as_ref(),
+        skin,
+    };
+    let fog = fog(&camera);
+    let sight = Sight {
+        camera: &camera,
+        size: pixels,
+        local: &ground.local,
+        reach: fog[1],
+    };
+    let land = view.store.land(&ground, &sight, &sources);
+    if let (Some(vector), true) = (&view.vector, view.show_buildings) {
+        view.store
+            .raise(&ground, &camera, vector, view.elevation.as_ref());
+    }
+    let names = if map.is_some() {
+        view.store.labels(&land)
+    } else {
+        Vec::new()
+    };
+    let frame = Frame {
+        aircraft,
+        home: look::home_at(&ground, flight, input.playhead),
+        fog: Some(fog),
+        ground: ground.clone(),
+        map,
+        land,
+        buildings: view
+            .store
+            .buildings
+            .values()
+            .filter(|built| !built.buildings.mesh.indices.is_empty())
+            .map(|built| {
+                let risen = rise(built.risen.min(view.risen)) * stands;
+                (built.buildings.clone(), risen)
+            })
+            .filter(|(_, risen)| *risen > 0.0)
+            .collect(),
+        track: track.clone(),
+        shown: input.shown,
+        camera,
+        size: pixels,
+        style: {
+            let mut style = look::style(pixels_per_point);
+            style.curtain_shown = stands;
+            style
+        },
+    };
+    painter.add(egui_wgpu::Callback::new_paint_callback(
+        rect,
+        SceneCallback {
+            id: view.id,
+            host_frame: ui.ctx().cumulative_pass_nr(),
+            frame,
+        },
+    ));
+
+    if let Some(palette) = map {
+        let height = |lat: f64, lon: f64| view.store.height_at(&ground, lat, lon);
+        overlay::draw_labels(
+            &painter, rect, &camera, &ground, &height, fog, palette, &names,
+        );
+    }
+
+    let pointer = response
+        .interact_pointer_pos()
+        .filter(|_| response.clicked());
+    let hover = response.hover_pos().filter(|_| !response.dragged());
+    let picked = |at: Pos2| overlay::pick(&camera, &track, rect, at, input.shown);
+    if let Some(at) = pointer {
+        return picked(at);
+    }
+    if hover.and_then(picked).is_some() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    None
+}
+
+/// The two distances from the camera's target between which the land fades into the
+/// background: farther as the camera goes up
+fn fog(camera: &OrbitCamera) -> [f32; 2] {
+    let (times, least, most) = HORIZON;
+    let end = (camera.distance * times).clamp(least, most);
+    [(end * FADE.0).max(camera.distance * FADE.1).min(end), end]
+}
+
+/// The camera that shows the whole track, from the south
+fn fit(ground: &Ground, track: &Track) -> OrbitCamera {
+    let points = &track.points;
+    if points.is_empty() {
+        return OrbitCamera::fit(math::wide(ground.center()), ground.radius() * 0.6);
+    }
+    let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    for p in points {
+        for axis in 0..3 {
+            lo[axis] = lo[axis].min(p.position[axis].min(p.ground));
+            hi[axis] = hi[axis].max(p.position[axis]);
+        }
+    }
+    let center = [
+        (lo[0] + hi[0]) / 2.0,
+        (lo[1] + hi[1]) / 2.0,
+        (lo[2] + hi[2]) / 2.0,
+    ];
+    let half = [
+        (hi[0] - lo[0]) / 2.0,
+        (hi[1] - lo[1]) / 2.0,
+        (hi[2] - lo[2]) / 2.0,
+    ];
+    let radius = (half[0] * half[0] + half[1] * half[1] + half[2] * half[2]).sqrt();
+    OrbitCamera::fit(math::wide(center), radius.max(40.0))
+}
+
+/// Draws the scene's image in `prepare`, then copies it into egui's frame in `paint`
+struct SceneCallback {
+    id: u64,
+    host_frame: u64,
+    frame: Frame,
+}
+
+impl egui_wgpu::CallbackTrait for SceneCallback {
+    fn prepare(
+        &self,
+        device: &egui_wgpu::wgpu::Device,
+        queue: &egui_wgpu::wgpu::Queue,
+        _screen: &egui_wgpu::ScreenDescriptor,
+        encoder: &mut egui_wgpu::wgpu::CommandEncoder,
+        resources: &mut egui_wgpu::CallbackResources,
+    ) -> Vec<egui_wgpu::wgpu::CommandBuffer> {
+        // Put there by `install_map_renderer` when the host started
+        if let Some(renderer) = resources.get_mut::<Renderer>() {
+            renderer.prepare(
+                device,
+                queue,
+                encoder,
+                self.id,
+                self.host_frame,
+                &self.frame,
+            );
+        }
+        Vec::new()
+    }
+
+    fn paint(
+        &self,
+        _info: egui::PaintCallbackInfo,
+        render_pass: &mut egui_wgpu::wgpu::RenderPass<'static>,
+        resources: &egui_wgpu::CallbackResources,
+    ) {
+        if let Some(renderer) = resources.get::<Renderer>() {
+            renderer.paint(render_pass, self.id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn view() -> SceneView {
+        SceneView::new(&egui::Context::default(), None, None, None)
+    }
+
+    #[test]
+    fn the_scene_flattens_as_the_camera_nears_the_top() {
+        assert_eq!(flatness(TILT), 0.0);
+        assert_eq!(flatness(TOP - FLATTEN), 0.0);
+        assert_eq!(flatness(TOP), 1.0);
+        let half = flatness(TOP - FLATTEN / 2.0);
+        assert!(half > 0.3 && half < 0.7);
+    }
+
+    #[test]
+    fn the_land_goes_farther_as_the_camera_goes_up() {
+        let near = fog(&OrbitCamera::fit([0.0; 3], 20.0));
+        let far = fog(&OrbitCamera::top([0.0; 3], 20_000.0));
+        assert_eq!(near[1], HORIZON.1);
+        assert!(far[1] > near[1] && far[1] <= HORIZON.2);
+        // It fades out of the view from the top
+        assert!(far[0] > 20_000.0);
+        assert!(near[0] < near[1] && far[0] < far[1]);
+    }
+
+    #[test]
+    fn the_tilt_of_the_camera_tells_2d_from_3d() {
+        let mut view = view();
+        // Without a camera yet: as the next one will be
+        assert!(!view.is_flat());
+        view.set_flat(true);
+        assert!(view.is_flat());
+        view.camera = Some(OrbitCamera::top([0.0; 3], 100.0));
+        assert!(view.is_flat());
+        // Tilted by the user
+        view.camera.as_mut().unwrap().pitch = 1.0;
+        assert!(!view.is_flat());
+        // To 2D from the controls: the camera goes to the top and north up, the chase is left
+        view.camera.as_mut().unwrap().yaw = 1.0;
+        view.mode = MapCamera::Chase;
+        view.glide_flat(true);
+        assert!(view.is_flat() && view.mode == MapCamera::Free);
+        let glide = view.glide.unwrap();
+        assert_eq!((glide.pitch, glide.yaw), ((1.0, TOP), Some((1.0, 0.0))));
+        // And back at once: tilted from the top
+        view.camera.as_mut().unwrap().pitch = TOP;
+        view.set_flat(false);
+        assert!(!view.is_flat() && view.glide.is_none());
+        assert_eq!(view.camera.unwrap().pitch, TILT);
+        // The whole track again keeps the dimension
+        view.set_flat(true);
+        view.reset_camera();
+        assert!(view.is_flat() && view.camera.is_none());
+    }
+}

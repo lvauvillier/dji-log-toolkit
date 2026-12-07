@@ -16,16 +16,12 @@ egui-wgpu = "0.38"
 ehttp = "0.7"
 
 egui_tiles.workspace = true
-# The buildings of the vector tiles, for the 3D view: as walkers reads them
-geo-types = "0.7"
-mvt-reader = "2.5"
 egui_plot.workspace = true
 flight-session.workspace = true
 flight-model.workspace = true
 flight-scene.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-walkers = { workspace = true, features = ["mvt"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 pollster.workspace = true

@@ -3,6 +3,8 @@
 //
 // The scene is drawn in linear colors into an sRGB texture; vertex colors come in sRGB.
 
+// Points are drawn from the eye, as globes draw them: `view_proj` has the eye at the origin, and
+// `model` takes a draw's vertices there, from where they are measured
 struct Uniforms {
     view_proj: mat4x4<f32>,
     model: mat4x4<f32>,
@@ -16,9 +18,13 @@ struct Uniforms {
     viewport: vec4<f32>,
     // The background, linear, that the land fades into toward the horizon
     fog_color: vec4<f32>,
-    // The middle of the ground, and the meters from it where the land starts to fade and where
-    // it is gone
+    // The camera's target from the eye, and the meters from it where the land starts to fade
+    // and where it is gone
     fog: vec4<f32>,
+    // A color the imagery is mixed with, linear, by its alpha
+    tint: vec4<f32>,
+    // The terrain: the area of it drawn, in its texture coordinates, west, north, east, south
+    clip: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -37,8 +43,8 @@ fn gamma(rgb: vec3<f32>) -> vec3<f32> {
     return select(high, low, rgb <= vec3<f32>(0.0031308));
 }
 
-// A color faded into the background by its distance from the middle of the ground: the land
-// ends in the sky at the horizon, its edge unseen
+// A color faded into the background by its distance from the camera's target: the land ends
+// in the sky at the horizon, its edge unseen
 fn fogged(rgb: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
     let far = smoothstep(u.fog.z, u.fog.w, distance(world.xy, u.fog.xy));
     return mix(rgb, u.fog_color.rgb, far);
@@ -60,16 +66,24 @@ fn vs_terrain(
     @location(2) uv: vec2<f32>,
 ) -> TerrainOut {
     var out: TerrainOut;
-    out.clip = u.view_proj * vec4<f32>(position, 1.0);
+    let world = u.model * vec4<f32>(position, 1.0);
+    out.clip = u.view_proj * world;
     out.normal = normal;
     out.uv = uv;
-    out.world = position;
+    out.world = world.xyz;
     return out;
 }
 
+// A tile of land with its texture, over the area of it drawn: out of it, another tile is
 @fragment
 fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
-    let sampled = textureSample(image, image_sampler, in.uv).rgb;
+    // Sampled before leaving, in uniform control flow for its mipmaps
+    let sampled = mix(textureSample(image, image_sampler, in.uv).rgb, u.tint.rgb, u.tint.a);
+    // A pixel past its edge: the next part starts there, and no crack shows between them
+    let pad = fwidth(in.uv);
+    if (any(in.uv < u.clip.xy - pad) || any(in.uv > u.clip.zw + pad)) {
+        discard;
+    }
     let base = mix(u.color.rgb, sampled, u.light.w);
     // Imagery has its own shadows: a light touch of shading shows the relief on it
     let lambert = max(dot(normalize(in.normal), u.light.xyz), 0.0);
@@ -112,8 +126,9 @@ fn vs_building(
 ) -> SolidOut {
     let risen = vec3<f32>(position.xy, floor + (position.z - floor) * u.light.w);
     var out: SolidOut;
-    out.clip = u.view_proj * vec4<f32>(risen, 1.0);
-    out.world = risen;
+    let world = u.model * vec4<f32>(risen, 1.0);
+    out.clip = u.view_proj * world;
+    out.world = world.xyz;
     out.normal = normal;
     out.color = vec4<f32>(linear(color.rgb), color.a);
     return out;
@@ -129,6 +144,13 @@ fn fs_solid(in: SolidOut) -> @location(0) vec4<f32> {
     rgb = fogged(rgb, in.world);
     // Premultiplied, as egui blends
     return vec4<f32>(rgb * in.color.a, in.color.a);
+}
+
+// The curtain under the track, faint by the color's last value: gone seen from the top
+@fragment
+fn fs_curtain(in: SolidOut) -> @location(0) vec4<f32> {
+    let alpha = in.color.a * u.color.a;
+    return vec4<f32>(fogged(in.color.rgb, in.world) * alpha, alpha);
 }
 
 // The aircraft as a ghost, where the log lost it: lit as a model, paler, and faint by the
@@ -167,7 +189,9 @@ fn fs_building(in: SolidOut) -> @location(0) vec4<f32> {
     }
     // The shade applies to the color as seen, as MapLibre's does: in linear light it would look
     // much flatter
-    let rgb = fogged(in.color.rgb * pow(shade, 2.2), in.world);
+    // On a map, in the color of its buildings: the uniform's, by its alpha
+    let base = mix(in.color.rgb, u.color.rgb, u.color.a);
+    let rgb = fogged(base * pow(shade, 2.2), in.world);
     return vec4<f32>(rgb * in.color.a, in.color.a);
 }
 
@@ -200,8 +224,8 @@ fn vs_line(
 ) -> LineOut {
     var out: LineOut;
     out.along = -1.0;
-    var ca = u.view_proj * vec4<f32>(a, 1.0);
-    var cb = u.view_proj * vec4<f32>(b, 1.0);
+    var ca = u.view_proj * u.model * vec4<f32>(a, 1.0);
+    var cb = u.view_proj * u.model * vec4<f32>(b, 1.0);
     if (ca.w < 1e-4 && cb.w < 1e-4) {
         out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         out.color = vec4<f32>(0.0);

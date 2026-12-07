@@ -1,19 +1,19 @@
 //! The camera: it orbits a point of the scene, the user turns it, tilts it, pans and zooms.
 
-use crate::math::{add, scale, Mat4, Vec3};
+use crate::math::{self, DVec3, Mat4, Vec3};
 
-/// The lowest and highest tilts above the horizon, in radians
-const PITCH: (f32, f32) = (0.08, 1.52);
 /// Vertical field of view, in radians
 pub const FOV_Y: f32 = 0.8;
 /// The tilt looking straight down, as a 2D map shows the ground: just short of it, where the
 /// view would have no up
 pub const TOP: f32 = std::f32::consts::FRAC_PI_2 - 1e-3;
+/// The lowest and highest tilts above the horizon, in radians: up to the top
+const PITCH: (f32, f32) = (0.08, TOP);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OrbitCamera {
-    /// The point it looks at
-    pub target: Vec3,
+    /// The point it looks at, in full precision: far from the takeoff, the view would shake
+    pub target: DVec3,
     /// Radians clockwise from the north: the direction the camera looks to
     pub yaw: f32,
     /// Radians above the horizon
@@ -24,7 +24,7 @@ pub struct OrbitCamera {
 
 impl OrbitCamera {
     /// Looking at a point from the south, tilted, from far enough to see `radius` meters around it
-    pub fn fit(target: Vec3, radius: f32) -> Self {
+    pub fn fit(target: DVec3, radius: f32) -> Self {
         let distance = radius.max(10.0) / (FOV_Y / 2.0).tan() * 1.1;
         OrbitCamera {
             target,
@@ -35,7 +35,7 @@ impl OrbitCamera {
     }
 
     /// Looking straight down at a point, north up, from `distance` meters
-    pub fn top(target: Vec3, distance: f32) -> Self {
+    pub fn top(target: DVec3, distance: f32) -> Self {
         OrbitCamera {
             target,
             yaw: 0.0,
@@ -60,26 +60,39 @@ impl OrbitCamera {
     pub fn between(&self, other: &OrbitCamera, share: f32) -> OrbitCamera {
         let share = share.clamp(0.0, 1.0);
         let lerp = |a: f32, b: f32| a + (b - a) * share;
+        let wide = f64::from(share);
         OrbitCamera {
-            target: [0, 1, 2].map(|k| lerp(self.target[k], other.target[k])),
+            target: [0, 1, 2].map(|k| self.target[k] + (other.target[k] - self.target[k]) * wide),
             yaw: turn_toward(self.yaw, other.yaw, share),
             pitch: lerp(self.pitch, other.pitch),
             distance: (lerp(self.distance.max(1e-3).ln(), other.distance.max(1e-3).ln())).exp(),
         }
     }
 
-    /// Where it is
-    pub fn eye(&self) -> Vec3 {
+    /// From the target to the eye
+    fn back(&self) -> Vec3 {
         let (sy, cy) = self.yaw.sin_cos();
         let (sp, cp) = self.pitch.sin_cos();
-        // Back from the target, against the direction it looks to
-        let back = [-sy * cp, -cy * cp, sp];
-        add(self.target, scale(back, self.distance))
+        // Against the direction it looks to
+        math::scale([-sy * cp, -cy * cp, sp], self.distance)
     }
 
-    /// From the scene to the clip space, for an image `aspect` times wider than high
+    /// Where it is
+    pub fn eye(&self) -> DVec3 {
+        let back = self.back();
+        [0, 1, 2].map(|k| self.target[k] + f64::from(back[k]))
+    }
+
+    /// A point of the scene from the eye, as the view projection takes it
+    pub fn from_eye(&self, point: Vec3) -> Vec3 {
+        math::between(self.eye(), math::wide(point))
+    }
+
+    /// From the scene to the clip space, for an image `aspect` times wider than high, with the
+    /// eye at the origin: the GPU then sees points from the eye, near the camera small and
+    /// precise, as globes draw relative to the eye
     pub fn view_projection(&self, aspect: f32) -> Mat4 {
-        let view = Mat4::look_at(self.eye(), self.target, [0.0, 0.0, 1.0]);
+        let view = Mat4::look_at([0.0; 3], math::scale(self.back(), -1.0), [0.0, 0.0, 1.0]);
         let near = (self.distance * 0.01).max(0.1);
         let far = self.distance * 20.0 + 50_000.0;
         Mat4::perspective(FOV_Y, aspect.max(0.01), near, far).mul(&view)
@@ -101,17 +114,17 @@ impl OrbitCamera {
         let forward = [sy, cy, 0.0];
         // Tilted, the ground seen up the screen is further
         let forward_scale = 1.0 / self.pitch.sin().max(0.2);
-        let moved = add(
-            scale(right, -dx * meters_per_point),
-            scale(forward, dy * meters_per_point * forward_scale),
+        let moved = math::add(
+            math::scale(right, -dx * meters_per_point),
+            math::scale(forward, dy * meters_per_point * forward_scale),
         );
-        self.target = add(self.target, moved);
+        self.target = [0, 1, 2].map(|k| self.target[k] + f64::from(moved[k]));
     }
 
     /// Tilts up until it is `clearance` meters above the ground under it, or as high as it goes
     pub fn keep_above(&mut self, ground: impl Fn(Vec3) -> f32, clearance: f32) {
         for _ in 0..80 {
-            let eye = self.eye();
+            let eye = self.eye().map(|v| v as f32);
             if eye[2] >= ground(eye) + clearance || self.pitch >= PITCH.1 {
                 return;
             }
@@ -129,7 +142,7 @@ impl OrbitCamera {
     pub fn project(&self, point: Vec3, size: [f32; 2]) -> Option<[f32; 2]> {
         let clip = self
             .view_projection(size[0] / size[1].max(1.0))
-            .transform(point);
+            .transform(self.from_eye(point));
         if clip[3] <= 1e-6 {
             return None;
         }
@@ -162,7 +175,7 @@ mod tests {
             .unwrap();
         assert!(y < 300.0);
         // Behind the camera
-        let behind = camera.eye();
+        let behind = camera.eye().map(|v| v as f32);
         let behind = [behind[0], behind[1] - 100.0, behind[2]];
         assert!(camera.project(behind, [800.0, 600.0]).is_none());
     }
@@ -214,6 +227,23 @@ mod tests {
         assert!((half.distance - 100.0).abs() < 1e-2);
         assert!(half.yaw > 6.0, "the short way round: {}", half.yaw);
         assert_eq!(top.between(&tilted, 1.0), tilted);
+    }
+
+    #[test]
+    fn far_from_the_takeoff_the_view_is_as_sharp_as_near_it() {
+        let size = [800.0, 600.0];
+        // Up close, a quarter of a meter east of the target and a little turned
+        let seen = |target: DVec3| {
+            let mut camera = OrbitCamera::top(target, 20.0);
+            camera.yaw = 0.3;
+            camera.pitch = 1.0;
+            let point = [target[0] as f32 + 0.25, target[1] as f32, target[2] as f32];
+            camera.project(point, size).unwrap()
+        };
+        let near = seen([0.0, 0.0, 10.0]);
+        let far = seen([512_000.0, -384_000.0, 10.0]);
+        let off = (far[0] - near[0]).hypot(far[1] - near[1]);
+        assert!(off < 0.05, "{off} pixels off");
     }
 
     #[test]

@@ -72,7 +72,7 @@ impl Effects {
     pub const NONE: Effects = Effects(0);
     /// Changes the session: open flight, playhead, selection
     pub const SESSION: Effects = Effects(1);
-    /// Changes the viewer: its layouts, theme, units, basemap
+    /// Changes the viewer: its layouts, theme, units, map imagery
     pub const VIEW: Effects = Effects(1 << 1);
     pub const WRITES_FILES: Effects = Effects(1 << 2);
     pub const NETWORK: Effects = Effects(1 << 3);

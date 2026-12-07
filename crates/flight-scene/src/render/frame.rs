@@ -1,0 +1,157 @@
+//! What a view of the scene draws in a frame, as its host gives it.
+
+use std::sync::Arc;
+
+use crate::buildings::Buildings;
+use crate::camera::OrbitCamera;
+use crate::geo::TileId;
+use crate::land::{Ground, TileTerrain};
+use crate::math::Vec3;
+use crate::models::AircraftColors;
+use crate::tiles::{Draped, Piece};
+use crate::track::Track;
+use crate::vector::style::Palette;
+
+/// The aircraft at a time: where it is and how it is turned, in radians
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pose {
+    pub position: Vec3,
+    /// Clockwise from the north
+    pub yaw: f32,
+    /// Nose up
+    pub pitch: f32,
+    /// Right side down
+    pub roll: f32,
+    /// The gimbal's pitch, up positive, and its heading clockwise from the north: its own
+    /// angles, not the aircraft's
+    pub gimbal: Option<(f32, f32)>,
+    /// Where the log lost the aircraft and the host guesses its pose: drawn as a ghost, faint
+    /// and pale, without its stem
+    pub ghost: bool,
+}
+
+/// The colors and sizes of a view, in sRGB
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Style {
+    pub background: [u8; 4],
+    /// The land without imagery
+    pub ground: [u8; 4],
+    /// A color the imagery is mixed with, by its alpha: to quiet it, so that the track stands
+    /// out on it
+    pub imagery_tint: [u8; 4],
+    /// The edge of the track
+    pub casing: [u8; 4],
+    pub aircraft: AircraftColors,
+    /// The camera's pinhole
+    pub camera: [u8; 4],
+    pub home: [u8; 4],
+    /// The line from the aircraft down to the ground
+    pub stem: [u8; 4],
+    /// The track's width, in pixels
+    pub line_width: f32,
+    /// The curtain's opacity at the top, from 0 to 1
+    pub curtain: f32,
+    /// How much of that the curtain keeps, from 0 to 1: none seen from the top, as a 2D map,
+    /// where it would only smear the track
+    pub curtain_shown: f32,
+    /// Pixels on the screen for a unit of the models, whatever their distance: the aircraft is
+    /// about two units wide
+    pub model_pixels: f32,
+}
+
+/// How much of the track a view draws
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TrackShown {
+    All,
+    /// The part flown up to a time
+    Until(f64),
+    /// The part flown in the `seconds` up to `now`, fading out with age
+    Trail {
+        now: f64,
+        seconds: f64,
+    },
+    Hidden,
+}
+
+/// A part of the land drawn: the terrain of a tile and its texture, over the tile or over one
+/// of its descendants
+#[derive(Debug, Clone)]
+pub struct LandPiece {
+    pub terrain: Arc<TileTerrain>,
+    /// Imagery or a part of the map, of the terrain's tile; none, the land in its color
+    pub skin: Option<Draped>,
+    /// The tile whose area is drawn: the terrain's, or one of its descendants
+    pub clip: TileId,
+}
+
+impl LandPiece {
+    /// The area drawn, in the texture coordinates of the terrain
+    pub(super) fn rect(&self) -> [f32; 4] {
+        Piece {
+            tile: self.terrain.id,
+            clip: self.clip,
+        }
+        .rect()
+    }
+
+    fn same(&self, other: &LandPiece) -> bool {
+        Arc::ptr_eq(&self.terrain, &other.terrain)
+            && self.clip == other.clip
+            && match (&self.skin, &other.skin) {
+                (Some(a), Some(b)) => a.same(b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
+/// What a view draws in a frame
+#[derive(Debug, Clone)]
+pub struct Frame {
+    /// The ground of the flight's area: where the scene is measured from
+    pub ground: Arc<Ground>,
+    /// The land as a map in a palette: its parts are the map's, and the buildings take the
+    /// map's color
+    pub map: Option<Palette>,
+    /// The land around the camera, in parts side by side
+    pub land: Vec<LandPiece>,
+    /// The buildings, as they come, each set with how far it has risen: from 0, flat on the
+    /// ground, to 1, at its heights
+    pub buildings: Vec<(Arc<Buildings>, f32)>,
+    pub track: Arc<Track>,
+    pub shown: TrackShown,
+    pub camera: OrbitCamera,
+    /// Pixels
+    pub size: [u32; 2],
+    pub aircraft: Option<Pose>,
+    /// The home point, on the ground
+    pub home: Option<Vec3>,
+    /// Meters from the camera's target where the land starts to fade into the background, and
+    /// where it is gone: the horizon
+    pub fog: Option<[f32; 2]>,
+    pub style: Style,
+}
+
+impl Frame {
+    /// Whether another frame draws the very same image
+    pub(super) fn same(&self, other: &Frame) -> bool {
+        Arc::ptr_eq(&self.ground, &other.ground)
+            && self.map == other.map
+            && self.land.len() == other.land.len()
+            && self.land.iter().zip(&other.land).all(|(a, b)| a.same(b))
+            && self.buildings.len() == other.buildings.len()
+            && self
+                .buildings
+                .iter()
+                .zip(&other.buildings)
+                .all(|(a, b)| Arc::ptr_eq(&a.0, &b.0) && a.1 == b.1)
+            && Arc::ptr_eq(&self.track, &other.track)
+            && self.shown == other.shown
+            && self.camera == other.camera
+            && self.size == other.size
+            && self.aircraft == other.aircraft
+            && self.home == other.home
+            && self.fog == other.fog
+            && self.style == other.style
+    }
+}

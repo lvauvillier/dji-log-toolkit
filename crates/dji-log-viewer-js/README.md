@@ -13,7 +13,7 @@ const viewer = await createViewer(document.querySelector("canvas"), {
   disabledFeatures: ["layout_edit", "export"],  // a fixed viewer
   fixed: { units: "metric" },
   layouts: [{ template: "flight" }, { name: "Mine", panels: { row: ["map", "telemetry"], shares: [2, 1] } }],
-  map: { vector: null, elevation: null, satellite: null },  // no outside request
+  map: { vector: null, elevation: null, imagery: null },  // no outside request
   theme: { dark: { accent: "#ff7a00" } },
   fetchKeychains: (request) => myServer.keychains(request), // or djiApi: { apiKey, endpoint }
 });

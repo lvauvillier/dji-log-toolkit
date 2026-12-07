@@ -4,7 +4,6 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::panels::map::Basemap;
 use crate::theme;
 use crate::units::Units;
 
@@ -26,8 +25,6 @@ pub enum Feature {
     PanelMaximize,
     /// The playback controls and the time bar
     Timeline,
-    /// The choice of the map's basemap
-    BasemapSwitch,
     /// The `flight_export` command
     Export,
     /// The viewer's keys: they act only while it has the focus, and are free for the host
@@ -39,7 +36,7 @@ pub enum Feature {
 }
 
 impl Feature {
-    pub const ALL: [Feature; 11] = [
+    pub const ALL: [Feature; 10] = [
         Feature::LayoutTabs,
         Feature::LayoutEdit,
         Feature::PanelAdd,
@@ -47,7 +44,6 @@ impl Feature {
         Feature::PanelMove,
         Feature::PanelMaximize,
         Feature::Timeline,
-        Feature::BasemapSwitch,
         Feature::Export,
         Feature::Shortcuts,
         Feature::Toasts,
@@ -95,7 +91,6 @@ impl Features {
 pub struct Fixed {
     pub theme: Option<theme::Choice>,
     pub units: Option<Units>,
-    pub basemap: Option<Basemap>,
     pub sticks: Option<bool>,
 }
 
@@ -122,10 +117,10 @@ mod tests {
     #[test]
     fn features_are_named_in_snake_case() {
         let features: Features =
-            serde_json::from_str(r#"{"disabled": ["layout_edit", "basemap_switch"]}"#).unwrap();
+            serde_json::from_str(r#"{"disabled": ["layout_edit", "panel_move"]}"#).unwrap();
         assert_eq!(
             features,
-            Features::without([Feature::LayoutEdit, Feature::BasemapSwitch])
+            Features::without([Feature::LayoutEdit, Feature::PanelMove])
         );
     }
 }

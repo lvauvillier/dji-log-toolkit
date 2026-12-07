@@ -8,14 +8,15 @@ use egui::{vec2, Align2, Color32, Painter, Pos2, Rect, Rgba, Sense, Shape, Strok
 
 use flight_model::{Angle, Channel, FlightLog};
 use flight_scene::math::{self, Mat4};
-use flight_scene::scene::{self, aircraft_mesh, camera_mesh, Mesh, SolidVertex};
+use flight_scene::models::{self, aircraft_mesh, camera_mesh};
 use flight_scene::AircraftColors;
+use flight_scene::{Mesh, SolidVertex};
 
 use crate::theme;
 
 /// What is drawn, in degrees: pitch up and roll right positive, headings clockwise from north
 #[derive(Debug, Clone, Copy, Default)]
-pub(super) struct Attitude {
+struct Attitude {
     pub pitch: f64,
     pub roll: f64,
     pub yaw: f64,
@@ -48,7 +49,7 @@ type Point = [f32; 3];
 
 /// The panel: the drawing as large as the panel lets it, the values under it
 pub fn ui(ui: &mut Ui, flight: &FlightLog, t: f64) {
-    let attitude = attitude_at(flight, t, false);
+    let attitude = attitude_at(flight, t);
     // The values across the panel's width, and the drawing in the height they leave
     let rows = attitude
         .as_ref()
@@ -70,17 +71,9 @@ pub fn ui(ui: &mut Ui, flight: &FlightLog, t: f64) {
     });
 }
 
-/// The attitude of the aircraft and the gimbal at a time; guessed across the gaps of the log with
-/// `guess`
-pub(super) fn attitude_at(flight: &FlightLog, t: f64, guess: bool) -> Option<Attitude> {
-    let at = |channel| {
-        if guess {
-            flight.value_guessed_at(channel, t)
-        } else {
-            flight.value_at(channel, t)
-        }
-        .filter(|v| v.is_finite())
-    };
+/// The attitude of the aircraft and the gimbal at a time
+fn attitude_at(flight: &FlightLog, t: f64) -> Option<Attitude> {
+    let at = |channel| flight.value_at(channel, t).filter(|v| v.is_finite());
     let gimbal = at(Channel::Gimbal(Angle::Pitch)).zip(at(Channel::Gimbal(Angle::Yaw)));
     Some(Attitude {
         pitch: at(Channel::Attitude(Angle::Pitch))?,
@@ -108,12 +101,10 @@ fn drawing(ui: &mut Ui, attitude: Option<Attitude>, width: f32) {
     aircraft(&painter, &view, &attitude);
 }
 
-/// The projection of the drawing into its rectangle, seen from `elevation` radians above the
-/// horizon
+/// The projection of the drawing into its rectangle
 struct View {
     center: Pos2,
     scale: f32,
-    elevation: f32,
 }
 
 impl View {
@@ -121,22 +112,12 @@ impl View {
         View {
             center: rect.center() - vec2(0.0, rect.width() * 0.03),
             scale: rect.width() * 0.27,
-            elevation: ELEVATION,
-        }
-    }
-
-    /// Seen from straight above, north up, as a map sees it
-    fn top(center: Pos2, scale: f32) -> Self {
-        View {
-            center,
-            scale,
-            elevation: std::f32::consts::FRAC_PI_2,
         }
     }
 
     /// A point on the screen, and its depth (larger is farther)
     fn project(&self, [x, y, z]: Point) -> (Pos2, f32) {
-        let (sin, cos) = self.elevation.sin_cos();
+        let (sin, cos) = ELEVATION.sin_cos();
         let up = y * sin + z * cos;
         let depth = y * cos - z * sin;
         // A little perspective, so that the near side reads as near
@@ -147,7 +128,7 @@ impl View {
 
     /// Where the drawing is seen from, as its perspective puts it
     fn eye(&self) -> Point {
-        let (sin, cos) = self.elevation.sin_cos();
+        let (sin, cos) = ELEVATION.sin_cos();
         [0.0, -6.0 * cos, 6.0 * sin]
     }
 
@@ -204,82 +185,36 @@ fn ring(painter: &Painter, view: &View, yaw: f64) {
 /// The aircraft and the camera of its gimbal as the 3D map draws them: the same models, lit
 /// alike, their triangles drawn from the farthest
 fn aircraft(painter: &Painter, view: &View, attitude: &Attitude) {
-    let triangles = shape(view, attitude, false, DEPTH);
-    painter.add(Shape::mesh(feathered(
-        &triangles,
-        1.0 / painter.pixels_per_point(),
-    )));
-}
-
-/// The aircraft on the 2D map, as on the 3D map and here, seen from above: turned to its heading,
-/// tilted, its camera turned by the gimbal, `scale` points per unit of the model; faint as a
-/// ghost below an opacity of 1, and with a shadow, so that it stands out on any map
-pub(super) fn from_above(
-    painter: &Painter,
-    at: Pos2,
-    scale: f32,
-    attitude: &Attitude,
-    opacity: f32,
-) {
-    let view = View::top(at, scale);
-    let triangles = shape(&view, attitude, true, MAP_CAMERA);
-    let pixel = 1.0 / painter.pixels_per_point();
-    let shadow: Vec<Triangle> = triangles
-        .iter()
-        .map(|&(depth, corners)| {
-            let color = Color32::from_black_alpha((60.0 * opacity) as u8);
-            (depth, corners.map(|(p, _)| (p + SHADOW, color)))
-        })
-        .collect();
-    painter.add(Shape::mesh(feathered(&shadow, pixel * 2.0)));
-    let mut mesh = feathered(&triangles, pixel);
-    if opacity < 1.0 {
-        for vertex in &mut mesh.vertices {
-            vertex.color = vertex.color.gamma_multiply(opacity);
-        }
-    }
-    painter.add(Shape::mesh(mesh));
-}
-
-/// How far the picture of the camera is drawn from its lens on the map, as on the 3D map, and the
-/// offset of the aircraft's shadow there, in points
-const MAP_CAMERA: f32 = 1.4;
-const SHADOW: egui::Vec2 = vec2(1.5, 2.5);
-
-/// The aircraft and its camera as triangles on the screen, back to front: turned to its heading
-/// with `turned`, else nose ahead
-fn shape(view: &View, attitude: &Attitude, turned: bool, depth: f32) -> Vec<Triangle> {
-    let turn = if turned {
-        Mat4::rotation_z(-(attitude.yaw.to_radians() as f32))
-    } else {
-        Mat4::IDENTITY
-    };
-    let placed = turn.mul(&tilt(attitude.pitch, attitude.roll));
+    let tilt = tilt(attitude.pitch, attitude.roll);
     let mut triangles = Vec::new();
     add_triangles(
         &mut triangles,
         view,
         &aircraft_mesh(aircraft_colors()),
-        &placed,
+        &tilt,
     );
     if let Some((pitch, heading)) = attitude.gimbal {
-        // On the aircraft, but turned by the gimbal alone: from the nose, or from the north
-        let from = if turned { 0.0 } else { attitude.yaw };
-        let [x, y, z, _] = placed.transform(scene::LENS);
+        // On the aircraft, but turned by the gimbal alone, from the nose
+        let [x, y, z, _] = tilt.transform(models::LENS);
         let camera = Mat4::translation([x, y, z])
-            .mul(&Mat4::rotation_z(-((heading - from).to_radians() as f32)))
+            .mul(&Mat4::rotation_z(
+                -((heading - attitude.yaw).to_radians() as f32),
+            ))
             .mul(&Mat4::rotation_x(
                 (pitch.to_radians() as f32).clamp(-1.6, 1.6),
             ));
         add_triangles(
             &mut triangles,
             view,
-            &camera_mesh(rgba(theme::accent()), depth),
+            &camera_mesh(rgba(theme::accent()), DEPTH),
             &camera,
         );
     }
     triangles.sort_by(|a, b| b.0.total_cmp(&a.0));
-    triangles
+    painter.add(Shape::mesh(feathered(
+        &triangles,
+        1.0 / painter.pixels_per_point(),
+    )));
 }
 
 /// A point on the screen, in hundredths of a point
@@ -529,20 +464,9 @@ mod tests {
         let view = View {
             center: pos2(0.0, 0.0),
             scale: 100.0,
-            elevation: ELEVATION,
         };
         let (near, near_depth) = view.project([0.0, -1.0, 0.0]);
         let (far, far_depth) = view.project([0.0, 1.0, 0.0]);
         assert!(near.y > far.y && near_depth < far_depth);
-    }
-
-    #[test]
-    fn from_above_north_is_up_and_the_top_is_nearest() {
-        let view = View::top(pos2(0.0, 0.0), 100.0);
-        let north = view.at([0.0, 1.0, 0.0]);
-        let east = view.at([1.0, 0.0, 0.0]);
-        assert!(north.y < -99.0 && north.x.abs() < 1e-3);
-        assert!(east.x > 99.0 && east.y.abs() < 1e-3);
-        assert!(view.project([0.0, 0.0, 1.0]).1 < view.project([0.0, 0.0, -1.0]).1);
     }
 }

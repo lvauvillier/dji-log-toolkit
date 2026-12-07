@@ -1,4 +1,4 @@
-//! The viewer's own commands, beside the session's: its layouts, theme, units and basemap. A host
+//! The viewer's own commands, beside the session's: its layouts, theme, units and map imagery. A host
 //! runs them as it runs the session's, with [`crate::Viewer::execute`].
 
 use flight_session::{CommandSpec, Effects, Requires};
@@ -79,12 +79,33 @@ pub(crate) static COMMANDS: [CommandSpec; 6] = [
         params: || choice("units", &["metric", "kmh", "imperial"]),
     },
     CommandSpec {
-        id: "basemap_set",
-        title: "Set the basemap",
-        summary: "The map, the terrain or the satellite imagery, if its sources are there.",
+        id: "map_imagery_set",
+        title: "Set the map's imagery",
+        summary: "The tile server of the imagery draped on the land: `url` with {z}, {x} and {y} \
+                  in it, `credit` and `credit_url` as its terms ask, `tile_size` (256) and \
+                  `max_zoom` (19); null for none, the land in a plain color. The land is \
+                  fetched again.",
         effects: VIEW,
         requires: Requires::Nothing,
-        params: || choice("basemap", &["map", "terrain", "satellite"]),
+        params: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "imagery": {
+                        "type": ["object", "null"],
+                        "properties": {
+                            "url": { "type": "string" },
+                            "credit": { "type": "string" },
+                            "credit_url": { "type": "string" },
+                            "tile_size": { "type": "integer", "minimum": 1 },
+                            "max_zoom": { "type": "integer", "minimum": 0, "maximum": 24 },
+                        },
+                        "required": ["url", "credit"],
+                    },
+                },
+                "required": ["imagery"],
+            })
+        },
     },
 ];
 

@@ -2,6 +2,19 @@
 //! them. Right-handed, x to the east, y to the north, z up.
 
 pub type Vec3 = [f32; 3];
+/// A point of the scene in full precision: hundreds of kilometers from the takeoff, a `Vec3`
+/// is a few centimeters off, and what is drawn there shakes
+pub type DVec3 = [f64; 3];
+
+/// A point of the scene in full precision
+pub fn wide(a: Vec3) -> DVec3 {
+    a.map(f64::from)
+}
+
+/// From `from` to `to`, near enough to each other to need no more than a `Vec3`
+pub fn between(from: DVec3, to: DVec3) -> Vec3 {
+    [0, 1, 2].map(|k| (to[k] - from[k]) as f32)
+}
 
 pub fn add(a: Vec3, b: Vec3) -> Vec3 {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]

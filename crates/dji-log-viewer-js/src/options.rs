@@ -148,7 +148,7 @@ mod tests {
             "fixed": { "units": "imperial", "theme": "dark" },
             "layouts": [{ "template": "battery" }, { "name": "Map", "panels": "map" }],
             "panels": ["map", "chart_height"],
-            "map": { "vector": null, "elevation": null, "satellite": null },
+            "map": { "vector": null, "elevation": null, "imagery": null },
             "theme": { "dark": { "accent": "#ff8800", "ink": ["#ffffff", "#ffffffcc", "#ffffff99", "#ffffff66"] } },
             "djiApi": { "apiKey": "key", "endpoint": "/keychains" },
         }))

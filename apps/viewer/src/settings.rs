@@ -1,8 +1,9 @@
-//! The settings window: the theme, the units and the DJI API key
+//! The settings window: the theme, the units, the map's imagery and the DJI API key
 
 use egui::{CornerRadius, Frame, Margin, Ui};
 
 use crate::key::{self, Stored};
+use dji_log_viewer::panels::map::TileServer;
 use dji_log_viewer::theme;
 use dji_log_viewer::ui::icons::Icon;
 use dji_log_viewer::ui::widgets::{self, Kind};
@@ -24,6 +25,9 @@ pub struct Settings {
     pub draft: String,
     /// Why the window opened: a log waiting for its keys
     pub note: Option<String>,
+    /// The imagery server being typed: its URL and its credit
+    pub imagery_url: String,
+    pub imagery_credit: String,
 }
 
 /// What the user asked for
@@ -32,6 +36,8 @@ pub enum Action {
     Remove,
     /// Back to the layouts of the first launch
     ResetLayouts,
+    /// The map's imagery from this server, or from the viewer's own with none
+    Imagery(Option<TileServer>),
 }
 
 const DEVELOPER: &str = "https://developer.dji.com/user";
@@ -39,6 +45,7 @@ const DEVELOPER: &str = "https://developer.dji.com/user";
 pub fn ui(
     settings: &mut Settings,
     key: &KeyState,
+    imagery: Option<&TileServer>,
     units: &mut Units,
     choice: &mut theme::Choice,
     busy: bool,
@@ -88,6 +95,12 @@ pub fn ui(
             ui.add_space(6.0);
             if widgets::button(ui, Kind::Secondary, None, "Restore the default layouts").clicked() {
                 action = Some(Action::ResetLayouts);
+            }
+            ui.add_space(20.0);
+            widgets::section_label(ui, "Map imagery");
+            ui.add_space(6.0);
+            if let Some(chosen) = imagery_ui(ui, settings, imagery) {
+                action = Some(Action::Imagery(chosen));
             }
             ui.add_space(20.0);
             widgets::section_label(ui, "DJI API key");
@@ -156,6 +169,75 @@ pub fn ui(
     action
 }
 
+/// The imagery in use, and a server to use instead: `Some(None)` goes back to the viewer's own
+fn imagery_ui(
+    ui: &mut Ui,
+    settings: &mut Settings,
+    imagery: Option<&TileServer>,
+) -> Option<Option<TileServer>> {
+    let mut chosen = None;
+    let current = match imagery {
+        Some(server) => format!("From {}.", server.credit),
+        None => "None: the land is drawn in a plain color.".to_owned(),
+    };
+    ui.label(egui::RichText::new(current).color(theme::ink_2()));
+    ui.add_space(8.0);
+    let field = |ui: &mut Ui, text: &mut String, hint: &str| {
+        ui.add(
+            egui::TextEdit::singleline(text)
+                .hint_text(hint)
+                .font(theme::mono(13.0))
+                .margin(Margin::symmetric(10, 7))
+                .desired_width(f32::INFINITY),
+        );
+    };
+    field(ui, &mut settings.imagery_url, "https://…/{z}/{x}/{y}.jpg");
+    ui.add_space(6.0);
+    field(ui, &mut settings.imagery_credit, "Credit, as its terms ask");
+    ui.add_space(8.0);
+    let url = settings.imagery_url.trim();
+    let valid = is_tile_url(url);
+    ui.horizontal(|ui| {
+        ui.add_enabled_ui(valid, |ui| {
+            if widgets::button(ui, Kind::Secondary, None, "Use this imagery").clicked() {
+                let credit = match settings.imagery_credit.trim() {
+                    "" => host_of(url),
+                    credit => credit.to_owned(),
+                };
+                chosen = Some(Some(TileServer::new(url, credit)));
+            }
+        });
+        if widgets::button(ui, Kind::Quiet, None, "Back to the default").clicked() {
+            chosen = Some(None);
+        }
+    });
+    ui.add_space(4.0);
+    ui.label(
+        egui::RichText::new(
+            "Raster tiles of 256 pixels in Web Mercator, with {z}, {x} and {y} in the URL.",
+        )
+        .font(theme::body(12.0))
+        .color(theme::ink_3()),
+    );
+    if chosen.is_some() {
+        settings.imagery_url.clear();
+        settings.imagery_credit.clear();
+    }
+    chosen
+}
+
+/// A URL of map tiles: on the web, with the tile's zoom, column and row in it
+fn is_tile_url(url: &str) -> bool {
+    (url.starts_with("https://") || url.starts_with("http://"))
+        && ["{z}", "{x}", "{y}"].iter().all(|part| url.contains(part))
+}
+
+/// The host of a URL, the credit of a server given none
+pub fn host_of(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.split('/').next().unwrap_or(rest).to_owned()
+}
+
 fn status(ui: &mut Ui, key: &KeyState) {
     let (text, color) = match key {
         KeyState::Loading => ("Reading the key…".to_owned(), theme::ink_3()),
@@ -182,4 +264,20 @@ fn notice(ui: &mut Ui, text: &str) {
             ui.set_width(ui.available_width());
             ui.label(egui::RichText::new(text).color(theme::warning()));
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tile_url_has_its_zoom_column_and_row_and_credits_its_host() {
+        assert!(is_tile_url("https://tiles.example.org/{z}/{x}/{y}.jpg"));
+        assert!(!is_tile_url("https://tiles.example.org/{z}/{x}.jpg"));
+        assert!(!is_tile_url("file:///{z}/{x}/{y}.jpg"));
+        assert_eq!(
+            host_of("https://tiles.example.org/{z}/{x}/{y}.jpg"),
+            "tiles.example.org"
+        );
+    }
 }

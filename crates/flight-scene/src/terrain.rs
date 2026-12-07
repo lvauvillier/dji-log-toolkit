@@ -1,5 +1,5 @@
-//! The ground of the area: elevation tiles in Terrarium's encoding, decoded and sampled on a
-//! regular grid.
+//! Heights of the land: elevation tiles in Terrarium's encoding, decoded, one by one for the
+//! tiles of land around the camera, or all those of the flight's area sampled on a regular grid.
 
 use std::collections::HashMap;
 
@@ -8,6 +8,51 @@ use crate::geo::{mercator, Area, TileId};
 /// Meters above sea level of a pixel in Terrarium's encoding
 pub fn terrarium(r: u8, g: u8, b: u8) -> f32 {
     f32::from(r) * 256.0 + f32::from(g) + f32::from(b) / 256.0 - 32768.0
+}
+
+/// An elevation tile, decoded: the heights of its pixels
+#[derive(Debug, Clone, PartialEq)]
+pub struct Dem {
+    pub id: TileId,
+    /// Pixels on a side
+    pub size: u32,
+    /// Meters above sea level, row by row from the north
+    heights: Vec<f32>,
+}
+
+impl Dem {
+    /// The tile from its image (PNG or WebP); none if it doesn't decode or isn't square
+    pub fn decode(id: TileId, bytes: &[u8]) -> Option<Dem> {
+        let image = image::load_from_memory(bytes).ok()?.to_rgb8();
+        let size = image.width();
+        if size == 0 || image.height() != size {
+            return None;
+        }
+        let heights = image
+            .pixels()
+            .map(|p| terrarium(p.0[0], p.0[1], p.0[2]))
+            .collect();
+        Some(Dem { id, size, heights })
+    }
+
+    /// Meters above sea level between the pixels around a position; out of the tile, at its
+    /// edge
+    pub fn height_at(&self, lat: f64, lon: f64) -> f32 {
+        let (x, y) = mercator(lat, lon);
+        let n = f64::from(1u32 << self.id.z);
+        let size = f64::from(self.size);
+        let last = size - 1.0;
+        // Pixel centers are at half pixels
+        let px = ((x * n - f64::from(self.id.x)) * size - 0.5).clamp(0.0, last);
+        let py = ((y * n - f64::from(self.id.y)) * size - 0.5).clamp(0.0, last);
+        let (x0, y0) = (px.floor(), py.floor());
+        let (x1, y1) = ((x0 + 1.0).min(last), (y0 + 1.0).min(last));
+        let (fx, fy) = ((px - x0) as f32, (py - y0) as f32);
+        let at = |x: f64, y: f64| self.heights[y as usize * self.size as usize + x as usize];
+        let top = at(x0, y0) + (at(x1, y0) - at(x0, y0)) * fx;
+        let bottom = at(x0, y1) + (at(x1, y1) - at(x0, y1)) * fx;
+        top + (bottom - top) * fy
+    }
 }
 
 /// Elevation tiles of one zoom, decoded
@@ -212,6 +257,33 @@ mod tests {
             )
             .unwrap();
         bytes
+    }
+
+    #[test]
+    fn an_elevation_tile_gives_heights_between_its_pixels() {
+        let id = TileId {
+            z: 12,
+            x: 2116,
+            y: 1466,
+        };
+        let dem = Dem::decode(id, &tile(4, 321.0)).unwrap();
+        assert_eq!(dem.size, 4);
+        let area = crate::geo::tile_area(id);
+        let (lat, lon) = area.center();
+        assert_eq!(dem.height_at(lat, lon), 321.0);
+        // Out of the tile, at its edge
+        assert_eq!(dem.height_at(area.north + 1.0, area.west - 1.0), 321.0);
+        assert!(Dem::decode(id, b"junk").is_none());
+        // A slope from west to east, between its pixels
+        let dem = Dem {
+            id,
+            size: 2,
+            heights: vec![0.0, 10.0, 0.0, 10.0],
+        };
+        let mid = |share: f64| dem.height_at(lat, area.west + (area.east - area.west) * share);
+        assert_eq!(mid(0.5), 5.0);
+        assert_eq!(mid(0.0), 0.0);
+        assert_eq!(mid(1.0), 10.0);
     }
 
     #[test]

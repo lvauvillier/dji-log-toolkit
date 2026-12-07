@@ -20,14 +20,12 @@ export type Feature =
   | "panel_move"
   | "panel_maximize"
   | "timeline"
-  | "basemap_switch"
   | "export"
   | "shortcuts"
   | "toasts";
 
 export type ThemeChoice = "dark" | "light" | "system";
 export type Units = "metric" | "kmh" | "imperial";
-export type Basemap = "map" | "terrain" | "satellite";
 export type Template = "flight" | "battery" | "controls" | "navigation";
 
 /** A panel by its id: "map", "telemetry", "attitude", "sticks", "events", "details", or a chart,
@@ -61,14 +59,16 @@ export interface TileServer {
   max_zoom?: number;
 }
 
-/** Where the map's tiles come from. A source set to null leaves out its basemaps; all three null,
- * the map makes no request. A source left out is the viewer's own. */
+/** Where the map's tiles come from. A source set to null leaves it out: no imagery draws the land
+ * in a plain color, no elevation leaves it flat, no vector tiles leave out the buildings; all three
+ * null, the map makes no request. A source left out is the viewer's own. */
 export interface MapSources {
   /** Vector tiles of OpenMapTiles' schema */
   vector?: TileServer | null;
   /** Elevation in Terrarium's encoding */
   elevation?: TileServer | null;
-  satellite?: TileServer | null;
+  /** Raster imagery draped on the land, Esri World Imagery by default */
+  imagery?: TileServer | null;
 }
 
 /** Colors as "#rrggbb" or "#rrggbbaa", over the viewer's own. */
@@ -97,7 +97,7 @@ export interface ViewerOptions {
   state?: ViewerState;
   disabledFeatures?: Feature[];
   /** Settings chosen for the user: they win over the state, and leave the viewer's controls */
-  fixed?: { theme?: ThemeChoice; units?: Units; basemap?: Basemap; sticks?: boolean };
+  fixed?: { theme?: ThemeChoice; units?: Units; sticks?: boolean };
   /** The layouts of the first launch and of a reset; the state's win while `layout_edit` is on */
   layouts?: LayoutSpec[];
   /** The templates the user may add a layout from: all by default */
@@ -139,7 +139,7 @@ export type CommandId =
   | "layout_add"
   | "theme_set"
   | "units_set"
-  | "basemap_set";
+  | "map_imagery_set";
 
 /** A command's description, with the JSON schema of its parameters */
 export interface CommandSpec {

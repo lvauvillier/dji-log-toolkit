@@ -51,9 +51,11 @@ pub fn ui(app: &mut ViewerApp, ui: &mut Ui) {
     app.viewer.join_layout_tab(ui);
     let busy = app.is_busy();
     let (mut units, mut choice) = (app.viewer.units(), app.viewer.theme());
+    let imagery = app.viewer.map_imagery().cloned();
     let action = crate::settings::ui(
         &mut app.settings,
         &app.key,
+        imagery.as_ref(),
         &mut units,
         &mut choice,
         busy,

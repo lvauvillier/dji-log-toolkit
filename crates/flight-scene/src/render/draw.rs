@@ -1,0 +1,303 @@
+//! A frame of a view: the uniforms of each draw, then the draws.
+
+use super::frame::{Frame, TrackShown};
+use super::gpu::Slot;
+use super::map::linear;
+use super::view::View;
+use super::{Renderer, Uniforms};
+use crate::math::{self, Mat4, Vec3};
+use crate::models;
+use crate::tiles::Draped;
+
+/// The opacity of the track where something hides it
+const HIDDEN_OPACITY: f32 = 0.35;
+/// The opacity of the aircraft as a ghost
+const GHOST_OPACITY: f32 = 0.45;
+
+/// Toward the sun: from the south-west, high
+const SUN: Vec3 = [-0.45, -0.55, 0.7];
+
+impl Renderer {
+    /// Writes the uniforms of the frame's draws, then draws it into the view's image
+    pub(super) fn draw(
+        &self,
+        view: &View,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &Frame,
+        size: [u32; 2],
+    ) {
+        let style = &frame.style;
+        let camera = &frame.camera;
+        let aspect = size[0] as f32 / size[1] as f32;
+        // From the eye: each draw moved by the way from the eye to where its vertices are
+        // from, worked out here in full precision
+        let view_proj = camera.view_projection(aspect);
+        let eye = camera.eye();
+        let from_eye =
+            |origin: [f64; 2]| Mat4::translation(math::between(eye, [origin[0], origin[1], 0.0]));
+        let scene = from_eye([0.0; 2]);
+        // Meters per pixel at a distance, so that a model keeps its size on the screen
+        let per_pixel = |at: Vec3| {
+            let distance = math::length(camera.from_eye(at)).max(0.1);
+            2.0 * distance * (crate::camera::FOV_Y / 2.0).tan() / size[1] as f32
+        };
+        let sun = math::normalize(SUN);
+        let land = frame.map.map_or(style.ground, |palette| palette.land());
+        // From the camera's target, seen from the eye; none: so far that nothing fades
+        let middle = math::between(eye, camera.target);
+        let fog = match frame.fog {
+            Some([start, end]) => [middle[0], middle[1], start, end.max(start + 1.0)],
+            None => [middle[0], middle[1], 1e30, 2e30],
+        };
+        let uniforms = |model: Mat4, color: [f32; 4], width: f32| Uniforms {
+            view_proj: view_proj.to_cols_array(),
+            model: model.to_cols_array(),
+            color,
+            light: [sun[0], sun[1], sun[2], 0.0],
+            // The track's width at one point per pixel is 3.5: the dashes scale with it
+            viewport: [
+                size[0] as f32,
+                size[1] as f32,
+                width,
+                style.line_width / 3.5,
+            ],
+            fog_color: linear(style.background),
+            fog,
+            tint: linear(style.imagery_tint),
+            clip: [0.0, 0.0, 1.0, 1.0],
+        };
+        let write = |slot: &Slot, u: Uniforms| {
+            queue.write_buffer(&slot.buffer, 0, bytemuck::bytes_of(&u));
+        };
+        let slots = &view.slots;
+        let none = [0.0; 4];
+        // Each part of the land, with its texture: the map has its own colors
+        for (piece, slot) in frame.land.iter().zip(&view.pieces) {
+            let mut u = uniforms(from_eye(piece.terrain.origin), linear(land), 0.0);
+            if let Some(skin) = &piece.skin {
+                u.light[3] = 1.0;
+                if matches!(skin, Draped::Map(_)) {
+                    u.tint = [0.0; 4];
+                }
+            }
+            u.clip = piece.rect();
+            write(slot, u);
+        }
+        write(
+            &slots.curtain,
+            uniforms(scene, [0.0, 0.0, 0.0, style.curtain_shown], 0.0),
+        );
+        write(
+            &slots.casing,
+            uniforms(scene, linear(style.casing), style.line_width + 3.0),
+        );
+        write(&slots.line, uniforms(scene, none, style.line_width));
+        // Lines take their opacity from the light's last value, below one
+        let mut hidden = uniforms(scene, none, style.line_width * 0.7);
+        hidden.light = [0.0, 0.0, 0.0, HIDDEN_OPACITY];
+        write(&slots.hidden, hidden);
+        // The buildings' light turns with the view: from behind the viewer, on the left
+        let (sy, cy) = frame.camera.yaw.sin_cos();
+        let (back, left) = ([-sy, -cy], [-cy, sy]);
+        let (s35, c35) = 0.6f32.sin_cos();
+        // How far each set has risen, in the light's last value
+        for (gpu, (buildings, risen)) in view.buildings.iter().zip(&frame.buildings) {
+            // On a map, in its color
+            let walls = frame.map.map_or(none, |palette| linear(palette.walls()));
+            let mut lit = uniforms(from_eye(buildings.origin), walls, 0.0);
+            lit.light = [
+                back[0] * c35 + left[0] * s35,
+                back[1] * c35 + left[1] * s35,
+                0.0,
+                risen.clamp(0.0, 1.0),
+            ];
+            write(&gpu.slot, lit);
+        }
+        let mut draw_aircraft = None;
+        if let Some(pose) = frame.aircraft {
+            let k = per_pixel(pose.position) * style.model_pixels;
+            let model = Mat4::translation(camera.from_eye(pose.position))
+                .mul(&Mat4::rotation_z(-pose.yaw))
+                .mul(&Mat4::rotation_x(pose.pitch))
+                .mul(&Mat4::rotation_y(pose.roll))
+                .mul(&Mat4::scaling([k, k, k]));
+            // A ghost takes its opacity from the light's last value
+            let ghostly = |mut u: Uniforms| {
+                if pose.ghost {
+                    u.light[3] = GHOST_OPACITY;
+                }
+                u
+            };
+            write(&slots.aircraft, ghostly(uniforms(model, none, 0.0)));
+            if let Some((pitch, heading)) = pose.gimbal {
+                // On the aircraft, but turned by the gimbal alone
+                let lens = model.transform(models::LENS);
+                let camera = Mat4::translation([lens[0], lens[1], lens[2]])
+                    .mul(&Mat4::rotation_z(-heading))
+                    .mul(&Mat4::rotation_x(pitch.clamp(-1.6, 1.6)))
+                    .mul(&Mat4::scaling([k, k, k]));
+                write(&slots.camera, ghostly(uniforms(camera, none, 0.0)));
+            }
+            let floor = frame.ground.ground_at_local(pose.position);
+            let height = pose.position[2] - floor;
+            if height > 0.5 && !pose.ghost {
+                let w = per_pixel(pose.position) * 1.5;
+                let stem =
+                    Mat4::translation(camera.from_eye([pose.position[0], pose.position[1], floor]))
+                        .mul(&Mat4::scaling([w, w, height]));
+                write(&slots.stem, uniforms(stem, none, 0.0));
+                draw_aircraft = Some(true);
+            } else {
+                draw_aircraft = Some(false);
+            }
+        }
+        if let Some(home) = frame.home {
+            let k = per_pixel(home) * style.model_pixels * 1.6;
+            let model = Mat4::translation(camera.from_eye(home)).mul(&Mat4::scaling([k, k, k]));
+            write(&slots.home, uniforms(model, none, 0.0));
+        }
+
+        let (Some(target), Some(track), Some(models)) = (&view.target, &view.track, &view.models)
+        else {
+            return;
+        };
+        let [r, g, b, a] = linear(style.background);
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("flight-scene"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &target.color,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: f64::from(r),
+                        g: f64::from(g),
+                        b: f64::from(b),
+                        a: f64::from(a),
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &target.depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Discard,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+
+        pass.set_pipeline(&self.terrain);
+        for (piece, slot) in frame.land.iter().zip(&view.pieces) {
+            let Some(terrain) = view
+                .terrains
+                .iter()
+                .find(|t| std::sync::Arc::ptr_eq(&t.of, &piece.terrain))
+            else {
+                continue;
+            };
+            let skin = piece
+                .skin
+                .as_ref()
+                .and_then(|skin| view.skins.iter().find(|s| s.of.same(skin)));
+            pass.set_bind_group(0, &slot.group, &[]);
+            pass.set_bind_group(1, skin.map_or(&self.blank, |s| &s.image), &[]);
+            terrain.mesh.draw(&mut pass, u32::MAX);
+        }
+
+        let shown = match frame.shown {
+            TrackShown::All => Some((track, u32::MAX)),
+            TrackShown::Until(t) => Some((track, track.of.segments_until(Some(t)) as u32)),
+            TrackShown::Trail { .. } => view.trail.as_ref().map(|t| (&t.gpu, u32::MAX)),
+            TrackShown::Hidden => None,
+        };
+        if let Some((track, segments)) = shown {
+            let count = segments.saturating_mul(6);
+            pass.set_pipeline(&self.casing);
+            pass.set_bind_group(0, &slots.casing.group, &[]);
+            track.line.draw(&mut pass, count);
+            pass.set_pipeline(&self.line);
+            pass.set_bind_group(0, &slots.line.group, &[]);
+            track.line.draw(&mut pass, count);
+        }
+
+        pass.set_pipeline(&self.solid);
+        if frame.home.is_some() {
+            pass.set_bind_group(0, &slots.home.group, &[]);
+            models.home.draw(&mut pass, u32::MAX);
+        }
+        if draw_aircraft == Some(true) {
+            pass.set_bind_group(0, &slots.stem.group, &[]);
+            models.stem.draw(&mut pass, u32::MAX);
+        }
+
+        pass.set_pipeline(&self.buildings);
+        for (gpu, (_, risen)) in view.buildings.iter().zip(&frame.buildings) {
+            if *risen > 0.0 {
+                pass.set_bind_group(0, &gpu.slot.group, &[]);
+                gpu.mesh.draw(&mut pass, u32::MAX);
+            }
+        }
+        // The track where the buildings or the terrain hide it
+        if let Some((track, segments)) = shown {
+            pass.set_pipeline(&self.hidden);
+            pass.set_bind_group(0, &slots.hidden.group, &[]);
+            track.line.draw(&mut pass, segments.saturating_mul(6));
+        }
+
+        // Over everything opaque
+        if let Some((track, segments)) = shown.filter(|_| style.curtain_shown > 0.0) {
+            pass.set_pipeline(&self.curtain);
+            pass.set_bind_group(0, &slots.curtain.group, &[]);
+            track.curtain.draw(&mut pass, segments.saturating_mul(6));
+        }
+        drop(pass);
+
+        // The aircraft and its camera last, over the whole scene: on a depth of their own, so
+        // that neither the track nor the terrain hides them
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("flight-scene aircraft"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &target.color,
+                depth_slice: None,
+                resolve_target: Some(&target.resolved),
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Discard,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &target.depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Discard,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        if let (Some(pose), true) = (frame.aircraft, draw_aircraft.is_some()) {
+            let pipelines = if pose.ghost {
+                vec![&self.ghost_depth, &self.ghost]
+            } else {
+                vec![&self.solid]
+            };
+            for pipeline in pipelines {
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &slots.aircraft.group, &[]);
+                models.aircraft.draw(&mut pass, u32::MAX);
+                if pose.gimbal.is_some() {
+                    pass.set_bind_group(0, &slots.camera.group, &[]);
+                    models.camera.draw(&mut pass, u32::MAX);
+                }
+            }
+        }
+    }
+}
