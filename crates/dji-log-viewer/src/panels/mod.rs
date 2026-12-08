@@ -52,6 +52,7 @@ pub const CATALOG: [(&str, &[Pane]); 4] = [
             Pane::Chart(charts::Chart::Speed),
             Pane::Chart(charts::Chart::DistanceToHome),
             Pane::Chart(charts::Chart::Battery),
+            Pane::Chart(charts::Chart::FlightTime),
             Pane::Chart(charts::Chart::Voltage),
             Pane::Chart(charts::Chart::Current),
             Pane::Chart(charts::Chart::Temperature),
@@ -226,7 +227,7 @@ impl Template {
             ),
             Template::Battery => Node::column(
                 vec![
-                    chart(Battery),
+                    Node::row(vec![chart(Battery), chart(FlightTime)], &[2.0, 1.0]),
                     Node::Grid {
                         grid: charts(&[Voltage, Current, Temperature, Cells(1)]),
                     },

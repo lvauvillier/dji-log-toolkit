@@ -40,6 +40,8 @@ pub enum Chart {
     Height,
     Speed,
     Battery,
+    /// The flight time left, and the time the flight back home needs
+    FlightTime,
     DistanceToHome,
     Voltage,
     Current,
@@ -141,6 +143,10 @@ const BATTERY: &[Series] = &[
         ..series(battery(BatteryChannel::LandCharge), Hue::Pink, "Land")
     },
 ];
+const FLIGHT_TIME: &[Series] = &[
+    series(battery(BatteryChannel::FlightTimeLeft), Hue::Green, "Left"),
+    series(battery(BatteryChannel::ReturnTime), Hue::Purple, "Return"),
+];
 const DISTANCE: &[Series] = &[series(Channel::DistanceToHome, Hue::Purple, "Home")];
 const VOLTAGE: &[Series] = &[series(
     battery(BatteryChannel::Voltage),
@@ -239,10 +245,11 @@ const OBSTACLES: &[Series] = &[
 
 impl Chart {
     /// The charts drawn as lines, every one but the states
-    const LINES: [Chart; 15] = [
+    const LINES: [Chart; 16] = [
         Chart::Height,
         Chart::Speed,
         Chart::Battery,
+        Chart::FlightTime,
         Chart::DistanceToHome,
         Chart::Voltage,
         Chart::Current,
@@ -262,6 +269,7 @@ impl Chart {
             Chart::Height => "Height",
             Chart::Speed => "Speed",
             Chart::Battery => "Battery",
+            Chart::FlightTime => "Flight time",
             Chart::DistanceToHome => "Distance to home",
             Chart::Voltage => "Voltage",
             Chart::Current => "Current",
@@ -286,6 +294,7 @@ impl Chart {
             Chart::Height => "height",
             Chart::Speed => "speed",
             Chart::Battery => "battery",
+            Chart::FlightTime => "flight_time",
             Chart::DistanceToHome => "distance_to_home",
             Chart::Voltage => "voltage",
             Chart::Current => "current",
@@ -342,6 +351,7 @@ impl Chart {
             Chart::Height => HEIGHT,
             Chart::Speed => SPEED,
             Chart::Battery => BATTERY,
+            Chart::FlightTime => FLIGHT_TIME,
             Chart::DistanceToHome => DISTANCE,
             Chart::Voltage => VOLTAGE,
             Chart::Current => CURRENT,
@@ -379,6 +389,12 @@ impl Chart {
             _ => channel.info().precision.into(),
         }
     }
+}
+
+/// Seconds as minutes and seconds
+fn minutes(seconds: f64) -> String {
+    let seconds = seconds.max(0.0).round() as u64;
+    format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
 /// Whether the battery is two packs, whose lines are drawn apart
@@ -588,6 +604,32 @@ pub fn ui(
                 })
                 .label_spacing(egui::Rangef::new(8.0, 10.0))
                 .min_thickness(124.0)])
+    } else if chart == Chart::FlightTime {
+        // From none to the most of the whole flight, a minute over it: not only what the time
+        // shown has, so that the scale holds still as it moves; in minutes and seconds, a line
+        // every minute or five as the time shown grows
+        let most = FLIGHT_TIME
+            .iter()
+            .filter_map(|line| flight.series(line.channel))
+            .flat_map(|series| series.iter().filter(|v| v.is_finite()))
+            .fold(0.0_f64, f64::max);
+        let top = ((most / 60.0).floor() + 1.0) * 60.0;
+        plot.auto_bounds([false, false])
+            .default_y_bounds(0.0, top)
+            .y_grid_spacer(egui_plot::uniform_grid_spacer(|input| {
+                let span = input.bounds.1 - input.bounds.0;
+                if span > 1200.0 {
+                    [60.0, 300.0, 900.0]
+                } else if span > 300.0 {
+                    [30.0, 60.0, 300.0]
+                } else {
+                    [10.0, 30.0, 60.0]
+                }
+            }))
+            .custom_y_axes(vec![axis(AxisHints::new_y())
+                .formatter(|mark, _| minutes(mark.value))
+                .label_spacing(egui::Rangef::new(14.0, 20.0))
+                .min_thickness(36.0)])
     } else if chart == Chart::Battery {
         plot.auto_bounds([false, false])
             .default_y_bounds(0.0, 100.0)
@@ -853,15 +895,24 @@ fn values(
             if !flight.series(channel).is_some_and(|s| s.has_values()) {
                 continue;
             }
+            let duration = channel.info().quantity == Quantity::Duration;
             let value = flight
                 .value_at(channel, t)
                 .filter(|v| v.is_finite())
                 .map_or_else(
                     || "—".to_owned(),
-                    |v| widgets::number(shown(channel, units, v), chart.precision(channel)),
+                    |v| {
+                        if duration {
+                            minutes(v)
+                        } else {
+                            widgets::number(shown(channel, units, v), chart.precision(channel))
+                        }
+                    },
                 );
-            // Degrees of an angle stick to the number; other units, °C included, after a space
+            // Degrees of an angle stick to the number; other units, °C included, after a space;
+            // durations in minutes and seconds, without one
             let unit = match units.unit(channel.info().quantity) {
+                _ if duration => String::new(),
                 "°" => "°".to_owned(),
                 "" => String::new(),
                 unit => format!(" {unit}"),
