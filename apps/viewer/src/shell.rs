@@ -52,15 +52,15 @@ pub fn ui(app: &mut ViewerApp, ui: &mut Ui) {
     let busy = app.is_busy();
     let (mut units, mut choice) = (app.viewer.units(), app.viewer.theme());
     let imagery = app.viewer.map_imagery().cloned();
-    let action = crate::settings::ui(
-        &mut app.settings,
-        &app.key,
-        imagery.as_ref(),
-        &mut units,
-        &mut choice,
+    let values = crate::settings::Values {
+        key: &app.key,
+        imagery: imagery.as_ref(),
+        custom_imagery: app.imagery.is_some(),
+        units: &mut units,
+        theme: &mut choice,
         busy,
-        ui.ctx(),
-    );
+    };
+    let action = crate::settings::ui(&mut app.settings, values, ui.ctx());
     app.viewer.set_units(units);
     app.viewer.set_theme(choice);
     if let Some(action) = action {

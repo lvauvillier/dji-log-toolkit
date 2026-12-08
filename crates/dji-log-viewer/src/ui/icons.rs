@@ -45,6 +45,8 @@ pub enum Icon {
     Layers,
     /// A film camera, for how a view's camera moves
     Camera,
+    /// A key, for what opens the encrypted logs
+    Key,
 }
 
 /// Paints `icon` in the square `rect`. A translucent color is first made opaque over the panel
@@ -109,6 +111,12 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Chart => vec![
             line(&[(3.0, 3.0), (3.0, 21.0), (21.0, 21.0)]),
             line(&[(6.5, 16.0), (10.5, 10.5), (14.0, 13.5), (20.0, 6.0)]),
+        ],
+        Icon::Key => vec![
+            ring(8.0, 12.0, 4.5),
+            line(&[(12.5, 12.0), (21.0, 12.0)]),
+            line(&[(17.0, 12.0), (17.0, 15.5)]),
+            line(&[(20.0, 12.0), (20.0, 15.0)]),
         ],
         Icon::Settings => vec![
             line(&[(3.0, 6.0), (21.0, 6.0)]),

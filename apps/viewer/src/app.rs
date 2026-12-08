@@ -69,7 +69,7 @@ pub struct ViewerApp {
     /// The log being opened, kept in case it must wait for its keys
     opening: Option<Source>,
     /// The imagery chosen in the settings, saved between launches; none for the viewer's own
-    imagery: Option<TileServer>,
+    pub imagery: Option<TileServer>,
     #[cfg(not(target_arch = "wasm32"))]
     screenshot: Option<Screenshot>,
 }
@@ -401,6 +401,7 @@ impl ViewerApp {
                 self.waiting = self.opening.take();
                 // The window is the fix: its cause only
                 self.settings.note = Some(error.message.clone());
+                self.settings.page = crate::settings::Page::Key;
                 self.settings.open = true;
                 return;
             }
