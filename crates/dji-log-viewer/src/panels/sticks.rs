@@ -2,7 +2,7 @@
 //! of their own: the left one (yaw, throttle) and the right one (roll, pitch), as in the usual
 //! mode 2
 
-use egui::{vec2, Color32, CornerRadius, Frame, Margin, Pos2, Rect, Sense, Stroke, Ui, UiBuilder};
+use egui::{vec2, Color32, Pos2, Rect, Sense, Stroke, Ui, UiBuilder};
 use flight_model::{Channel, FlightLog, Stick};
 
 use crate::theme;
@@ -14,8 +14,9 @@ const SIZE: f32 = 56.0;
 /// The radius of the head of a stick
 const HEAD: f32 = 5.0;
 
-/// Room around the sticks inside their frame, and between them
-const MARGIN: i8 = 8;
+/// The side of a stick over the map
+const OVERLAY: f32 = 66.0;
+/// Room between the sticks
 const GAP: f32 = 10.0;
 
 /// The four axes at `t`, from -1 to 1: yaw, throttle, roll, pitch. A stick the log leaves out
@@ -43,33 +44,25 @@ pub fn has_sticks(flight: &FlightLog) -> bool {
         })
 }
 
-/// Draws both sticks centered at the bottom of `map`, when the flight has them
-pub fn overlay(ui: &mut Ui, map: Rect, flight: &FlightLog, t: f64) {
+/// Draws both sticks at `rect`, of [`overlay_size`], when the flight has them: their gates alone
+/// over the map, on the plates' color
+pub fn overlay(ui: &mut Ui, rect: Rect, flight: &FlightLog, t: f64) {
     let Some([yaw, throttle, roll, pitch]) = axes(flight, t) else {
         return;
     };
-    let margin = f32::from(MARGIN);
-    let size = vec2(2.0 * SIZE + GAP + 2.0 * margin, SIZE + 2.0 * margin);
-    let area = map.shrink(10.0);
-    let rect = Rect::from_min_size(
-        Pos2::new(area.center().x - size.x / 2.0, area.bottom() - size.y),
-        size,
-    );
     ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
-        // See-through, so that the map shows around the sticks
-        Frame::new()
-            .fill(theme::panel().gamma_multiply(0.55))
-            .stroke(Stroke::new(1.0, theme::line()))
-            .corner_radius(CornerRadius::same(12))
-            .inner_margin(Margin::same(MARGIN))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = GAP;
-                    stick(ui, SIZE, yaw, throttle, LEFT);
-                    stick(ui, SIZE, roll, pitch, RIGHT);
-                });
-            });
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            let well = theme::overlay();
+            stick(ui, OVERLAY, yaw, throttle, LEFT, well);
+            stick(ui, OVERLAY, roll, pitch, RIGHT, well);
+        });
     });
+}
+
+/// The size of the sticks over the map, when the flight has them
+pub fn overlay_size(flight: &FlightLog) -> Option<egui::Vec2> {
+    has_sticks(flight).then(|| vec2(2.0 * OVERLAY + GAP, OVERLAY))
 }
 
 const LEFT: &str = "Left stick: yaw and throttle";
@@ -98,7 +91,7 @@ pub fn ui(ui: &mut Ui, flight: &FlightLog, t: f64) {
         let min = Pos2::new(left + index as f32 * (size + gap), top);
         let rect = Rect::from_min_size(min, vec2(size, size));
         ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
-            stick(ui, size, x, y, name)
+            stick(ui, size, x, y, name, theme::sunken().gamma_multiply(0.45))
         });
         ui.painter().text(
             Pos2::new(rect.center().x, rect.bottom() + label / 2.0 + 2.0),
@@ -113,7 +106,7 @@ pub fn ui(ui: &mut Ui, flight: &FlightLog, t: f64) {
 
 /// One stick: its gate, rings at half and full travel, a cross through the middle, and the
 /// head where it is, `x` to the right and `y` up from -1 to 1
-fn stick(ui: &mut Ui, size: f32, x: f32, y: f32, name: &str) {
+fn stick(ui: &mut Ui, size: f32, x: f32, y: f32, name: &str, well: Color32) {
     let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
     response.on_hover_text(name);
     let painter = ui.painter();
@@ -124,7 +117,7 @@ fn stick(ui: &mut Ui, size: f32, x: f32, y: f32, name: &str) {
     let faint = Stroke::new(1.0, theme::line());
 
     // The gate: a dark well with a soft edge
-    painter.circle(center, radius, theme::sunken().gamma_multiply(0.45), faint);
+    painter.circle(center, radius, well, faint);
     painter.circle_stroke(
         center,
         radius / 2.0,

@@ -31,7 +31,11 @@ pub fn ui(session: &Session, ui: &mut Ui) -> Vec<Call> {
         ui.horizontal(|ui| {
             ui.set_height(theme::CONTROL_HEIGHT);
             // Shift and an arrow, as the system writes them
-            let shift = if ui.ctx().os().is_mac() { "⇧" } else { "Shift+" };
+            let shift = if ui.ctx().os().is_mac() {
+                "⇧"
+            } else {
+                "Shift+"
+            };
             let tip = format!("Previous event ({shift}←)");
             if widgets::icon_button(ui, Icon::Previous, &tip).clicked() {
                 calls.push(Call::new(

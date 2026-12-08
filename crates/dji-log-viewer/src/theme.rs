@@ -206,6 +206,10 @@ pub fn bg() -> Color32 {
 pub fn panel() -> Color32 {
     palette().panel
 }
+/// The see-through ground of what floats over the map
+pub fn overlay() -> Color32 {
+    palette().panel.gamma_multiply(0.6)
+}
 pub fn controls() -> Color32 {
     palette().controls
 }

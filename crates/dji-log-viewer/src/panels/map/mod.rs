@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use egui::{Color32, Rect, Ui};
-use flight_model::{Channel, FlightLog, Quantity};
+use flight_model::{Channel, FlightLog};
 use flight_session::{Call, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -14,6 +14,7 @@ use serde_json::json;
 use super::scene::{self, SceneView};
 
 mod chrome;
+mod hud;
 use crate::theme;
 use crate::units::Units;
 
@@ -243,6 +244,12 @@ pub struct MapView {
     shown: Shown,
     /// The sticks of the remote controller over the map
     pub sticks: bool,
+    /// The flight at the playhead over the map: the status bar, the values and the attitude
+    pub status: bool,
+    pub values: bool,
+    pub attitude: bool,
+    /// The gimbal's pitch, on a scale down the right side
+    pub gimbal: bool,
     scene: SceneView,
     track: Option<Track>,
     /// The credits of the map's sources, open beside their button or folded into it, as at
@@ -267,6 +274,10 @@ impl MapView {
             color_by: ColorBy::Speed,
             shown: Shown::default(),
             sticks: true,
+            status: true,
+            values: true,
+            attitude: true,
+            gimbal: true,
             scene,
             track: None,
             credits_open: false,
@@ -344,8 +355,6 @@ struct Track {
     points: Vec<TrackPoint>,
     /// The lowest and highest values, for the gradient
     range: Option<(f32, f32)>,
-    /// What the values are, for their unit
-    quantity: Option<Quantity>,
 }
 
 struct TrackPoint {
@@ -400,7 +409,6 @@ impl Track {
             color_by,
             points,
             range,
-            quantity: channel.map(|c| c.info().quantity),
         }
     }
 

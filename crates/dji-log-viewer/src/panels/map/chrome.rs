@@ -1,14 +1,16 @@
 //! What the map shows over its scene, as web maps do: a stack of controls down its right side,
-//! the layers' panel one of them opens, the legend of the track's colors, the sticks and the
-//! credits. On a small map the controls that matter least leave the stack for the panel.
+//! the layers' panel one of them opens, with the track's colors and their range, and the
+//! credits; and the flight at the playhead: a status bar at the top, the attitude, the values and
+//! the sticks in a row at the bottom. On a small map the controls that matter least leave
+//! the stack for the panel, and the overlays that don't fit leave the map.
 
 use egui::{
-    vec2, Align, CornerRadius, CursorIcon, Frame, Layout, Margin, Pos2, Rect, Sense, Shape, Stroke,
-    Ui, UiBuilder, Vec2,
+    vec2, Align, CornerRadius, CursorIcon, Layout, Margin, Pos2, Rect, Sense, Shape, Stroke, Ui,
+    UiBuilder, Vec2,
 };
 use flight_session::Session;
 
-use super::{ramp, Basemap, ColorBy, MapCamera, MapView, Shown, Switches, TileServer, Track};
+use super::{hud, ramp, Basemap, ColorBy, MapCamera, MapView, Shown, Switches, TileServer};
 use crate::theme;
 use crate::ui::icons::{self, Icon};
 use crate::ui::widgets;
@@ -64,7 +66,8 @@ fn stack(height: f32) -> Vec<Control> {
     shown
 }
 
-/// The overlays of the map: the legend, the sticks, the credits and the controls
+/// The overlays of the map: the status bar, the attitude, the values, the sticks, the credits
+/// and the controls
 pub(super) fn chrome(
     ui: &mut Ui,
     view: &mut MapView,
@@ -73,18 +76,81 @@ pub(super) fn chrome(
     switches: Switches,
     rect: Rect,
 ) {
-    let (Some(flight), Some(track)) = (session.flight(), view.track.as_ref()) else {
+    let Some(flight) = session.flight() else {
         return;
     };
-    let mut color_by = view.color_by;
-    legend(ui, rect, track, units, &mut color_by);
-    view.color_by = color_by;
-    if view.sticks {
-        crate::panels::sticks::overlay(ui, rect, flight, session.playhead());
+    let t = session.playhead();
+    // Left of the controls, and of the credits' button at the bottom
+    let room = rect.width() - 3.0 * MARGIN - SIDE;
+    if view.status {
+        hud::status(ui, flight, t, rect.min + Vec2::splat(MARGIN), room);
+    }
+    bottom_row(ui, view, flight, t, units, rect);
+    if view.gimbal {
+        gimbal(ui, flight, t, rect);
     }
     let credits: Vec<TileServer> = view.scene.servers().into_iter().cloned().collect();
     attribution(ui, rect, &credits, &mut view.credits_open);
     controls(ui, view, rect, switches);
+}
+
+/// The attitude and the values' bar side by side from the bottom left, as many as the width
+/// holds, the attitude leaving first; and the sticks in the middle of the bottom, moved right of the
+/// others when they would cover them, gone when there is no room left
+fn bottom_row(
+    ui: &mut Ui,
+    view: &MapView,
+    flight: &flight_model::FlightLog,
+    t: f64,
+    units: Units,
+    map: Rect,
+) {
+    use crate::panels::{attitude, sticks};
+    // Left of the credits' button
+    let room = map.width() - 2.0 * MARGIN - widgets::COMPACT_HEIGHT;
+    let values = view.values.then(|| hud::values_width(ui, flight, t, units));
+    let attitude = (view.attitude && map.height() >= 280.0 && attitude::has_attitude(flight, t))
+        .then_some(attitude::OVERLAY_SIZE)
+        // The values first: the attitude leaves when both don't fit
+        .filter(|size| size.x + GAP + values.unwrap_or(0.0) <= room);
+    let mut x = map.left() + MARGIN;
+    let bottom = map.bottom() - MARGIN;
+    if let Some(size) = attitude {
+        let rect = Rect::from_min_size(Pos2::new(x, bottom - size.y), size);
+        attitude::overlay(ui, rect, flight, t);
+        x += size.x + GAP;
+    }
+    if values.is_some() {
+        let max = map.right() - MARGIN - widgets::COMPACT_HEIGHT - GAP - x;
+        if let Some(rect) = hud::values(ui, flight, t, units, Pos2::new(x, bottom), max) {
+            x = rect.right() + GAP;
+        }
+    }
+    let row_right = x - GAP;
+    if let Some(size) = sticks::overlay_size(flight).filter(|_| view.sticks) {
+        let centered = map.center().x - size.x / 2.0;
+        let left = centered.max(row_right + 2.0 * GAP);
+        if left + size.x <= map.right() - MARGIN - widgets::COMPACT_HEIGHT {
+            let rect = Rect::from_min_size(Pos2::new(left, bottom - size.y), size);
+            sticks::overlay(ui, rect, flight, t);
+        }
+    }
+}
+
+/// The gimbal's pitch down the right side, in the middle of the map's height: in the column of
+/// the controls when they leave it room, left of them otherwise
+fn gimbal(ui: &Ui, flight: &flight_model::FlightLog, t: f64, map: Rect) {
+    let height = (map.height() * 0.4).clamp(90.0, 170.0);
+    let top = map.center().y - height / 2.0;
+    let controls = stack(map.height() - 2.0 * MARGIN - BOTTOM);
+    let stack_bottom = map.top() + MARGIN + controls.iter().map(|c| c.height() + GAP).sum::<f32>();
+    let column = map.right() - MARGIN - SIDE / 2.0;
+    let x = if top >= stack_bottom + GAP {
+        column
+    } else {
+        column - SIDE / 2.0 - GAP - 12.0
+    };
+    hud::gimbal(ui, flight, t, x, top..=top + height);
 }
 
 /// The stack of controls down the map's right side
@@ -191,9 +257,10 @@ fn controls(ui: &mut Ui, view: &mut MapView, map: Rect, switches: Switches) {
     }
 }
 
-/// What the map shows, each a line with its name and, on the right, a list to choose from, or
-/// a switch for what is only shown or hidden, together at the end; and the dimension and the
-/// camera when the stack has no room for them
+/// What the map shows, in three groups under their names: the map itself (the dimension and the
+/// camera when the stack has no room for them, the land, the track and its colors), what the
+/// scene adds to it, and what is shown over it. Each a line with its name and, on the right, a
+/// list to choose from or a switch.
 fn layers(ui: &mut Ui, view: &mut MapView, switches: Switches, stacked: &[Control]) {
     const WIDTH: f32 = 172.0;
     let font = theme::mono(12.0);
@@ -231,6 +298,30 @@ fn layers(ui: &mut Ui, view: &mut MapView, switches: Switches, stacked: &[Contro
             widgets::dropdown(ui, &format!("map_layers_{label}"), options, selected)
         })
     };
+    // A group's name, above its lines
+    // A group's name above its lines; a line across between two groups, with room above the
+    // name, more than between two lines
+    let heading = |ui: &mut Ui, text: &str, first: bool| {
+        if !first {
+            ui.add_space(4.0);
+            let (rule, _) = ui.allocate_exact_size(vec2(WIDTH, 1.0), Sense::hover());
+            ui.painter().hline(
+                rule.x_range(),
+                rule.center().y,
+                Stroke::new(1.0, theme::line()),
+            );
+            ui.add_space(4.0);
+        }
+        let job = widgets::caps(text, theme::mono(10.0), theme::ink_2());
+        let galley = ui.painter().layout_job(job);
+        let (rect, _) = ui.allocate_exact_size(vec2(WIDTH, 16.0), Sense::hover());
+        ui.painter().galley(
+            egui::pos2(rect.left(), rect.bottom() - galley.size().y - 2.0),
+            galley,
+            theme::ink_2(),
+        );
+    };
+    heading(ui, "Map", true);
     if !stacked.contains(&Control::Dimension) {
         if let Some(index) = choose(ui, "View", &["2D", "3D"], usize::from(view.three_d())) {
             view.switch_dimension(index == 1);
@@ -253,7 +344,7 @@ fn layers(ui: &mut Ui, view: &mut MapView, switches: Switches, stacked: &[Contro
             .position(|&b| b == view.scene.basemap)
             .unwrap_or(0);
         // Two short choices: side by side, as they fit
-        let picked = line(ui, "Map", &font, |ui| {
+        let picked = line(ui, "Style", &font, |ui| {
             widgets::segmented_sized(ui, &labels, selected, 12.0, widgets::COMPACT_HEIGHT)
         });
         if let Some(index) = picked {
@@ -268,16 +359,62 @@ fn layers(ui: &mut Ui, view: &mut MapView, switches: Switches, stacked: &[Contro
     if let Some(index) = choose(ui, "Track", &labels, selected) {
         view.shown = Shown::ALL[index];
     }
-    // What is only shown or hidden, together under a line
-    ui.separator();
+    // What the track's colors show
+    if view.shown != Shown::None {
+        let labels = ColorBy::ALL.map(ColorBy::label);
+        let selected = ColorBy::ALL
+            .iter()
+            .position(|&c| c == view.color_by)
+            .unwrap_or(0);
+        // A chip of the gradient before the choice: the two read as one control
+        let picked = line(ui, "Colors", &font, |ui| {
+            let picked = widgets::dropdown(ui, "map_layers_Colors", &labels, selected);
+            ui.add_space(4.0);
+            let (chip, _) = ui.allocate_exact_size(vec2(22.0, 6.0), Sense::hover());
+            paint_ramp(ui.painter(), chip);
+            picked
+        });
+        if let Some(index) = picked {
+            view.color_by = ColorBy::ALL[index];
+        }
+    }
     let switch = |ui: &mut Ui, label: &str, on: bool| {
         line(ui, label, &font, |ui| widgets::switch(ui, on, label, 16.0))
     };
+    heading(ui, "Scene", false);
     if switch(ui, "Buildings", view.scene.show_buildings) {
         view.scene.show_buildings = !view.scene.show_buildings;
     }
+    // The flight at the playhead
+    heading(ui, "Overlay", false);
+    if switch(ui, "Status bar", view.status) {
+        view.status = !view.status;
+    }
+    if switch(ui, "Values", view.values) {
+        view.values = !view.values;
+    }
+    if switch(ui, "Attitude", view.attitude) {
+        view.attitude = !view.attitude;
+    }
+    if switch(ui, "Gimbal", view.gimbal) {
+        view.gimbal = !view.gimbal;
+    }
     if switches.sticks && switch(ui, "Sticks", view.sticks) {
         view.sticks = !view.sticks;
+    }
+}
+
+/// The track's gradient in `rect`, from its lowest values on the left
+fn paint_ramp(painter: &egui::Painter, rect: Rect) {
+    let steps = 24;
+    for i in 0..steps {
+        let f0 = i as f32 / steps as f32;
+        let f1 = (i + 1) as f32 / steps as f32;
+        let cell = Rect::from_x_y_ranges(
+            rect.left() + rect.width() * f0..=rect.left() + rect.width() * f1,
+            rect.y_range(),
+        );
+        painter.rect_filled(cell, 0.0, ramp((f0 + f1) / 2.0));
     }
 }
 
@@ -286,7 +423,7 @@ fn plate(ui: &Ui, rect: Rect) {
     ui.painter().rect(
         rect,
         CornerRadius::same(theme::CONTROL_RADIUS + 3),
-        theme::panel().gamma_multiply(0.92),
+        theme::overlay(),
         Stroke::new(1.0, theme::line()),
         egui::StrokeKind::Inside,
     );
@@ -369,7 +506,7 @@ fn compass(ui: &mut Ui, view: &mut MapView, rect: Rect) {
     painter.circle(
         center,
         radius - 0.5,
-        theme::panel().gamma_multiply(0.92),
+        theme::overlay(),
         Stroke::new(1.0, theme::line()),
     );
     if response.hovered() {
@@ -396,97 +533,6 @@ fn compass(ui: &mut Ui, view: &mut MapView, rect: Rect) {
     ));
 }
 
-fn overlay_frame() -> Frame {
-    Frame::new()
-        .fill(theme::panel().gamma_multiply(0.92))
-        .stroke(Stroke::new(1.0, theme::line()))
-        // The radius of the controls inside, plus the margin, so that their washes follow it
-        .corner_radius(CornerRadius::same(theme::CONTROL_RADIUS + 3))
-        .inner_margin(Margin::same(3))
-}
-
-/// The gradient and its range, bottom left: a click on it chooses what the colors show
-fn legend(ui: &mut Ui, map: Rect, track: &Track, units: Units, color_by_now: &mut ColorBy) {
-    let Some((lo, hi)) = track.range else {
-        return;
-    };
-    let area = map.shrink(10.0);
-    ui.scope_builder(
-        UiBuilder::new()
-            .max_rect(area)
-            .layout(Layout::bottom_up(Align::Min)),
-        |ui| {
-            // As high as the controls, and in their type
-            let shown = overlay_frame()
-                .inner_margin(Margin::symmetric(8, 3))
-                .show(ui, |ui| {
-                    ui.spacing_mut().interact_size.y = widgets::COMPACT_HEIGHT;
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        let font = theme::mono(12.0);
-                        ui.label(
-                            egui::RichText::new(track.color_by.label())
-                                .font(font.clone())
-                                .color(theme::ink_3()),
-                        );
-                        let label = |v: f32| match track.quantity {
-                            Some(q) => format!(
-                                "{} {}",
-                                widgets::number(units.convert(q, f64::from(v)), 1),
-                                units.unit(q)
-                            ),
-                            None => widgets::number(f64::from(v), 1),
-                        };
-                        ui.label(
-                            egui::RichText::new(label(lo))
-                                .font(font.clone())
-                                .color(theme::ink_2()),
-                        );
-                        let (bar, _) =
-                            ui.allocate_exact_size(vec2(96.0, 6.0), egui::Sense::hover());
-                        let steps = 32;
-                        for i in 0..steps {
-                            let f0 = i as f32 / steps as f32;
-                            let f1 = (i + 1) as f32 / steps as f32;
-                            let cell = Rect::from_x_y_ranges(
-                                bar.left() + bar.width() * f0..=bar.left() + bar.width() * f1,
-                                bar.y_range(),
-                            );
-                            ui.painter().rect_filled(cell, 0.0, ramp((f0 + f1) / 2.0));
-                        }
-                        ui.label(
-                            egui::RichText::new(label(hi))
-                                .font(font)
-                                .color(theme::ink_2()),
-                        );
-                        // A list opens on a click: what the colors show
-                        let (mark, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-                        widgets::chevron(ui.painter(), mark.center(), theme::ink_3());
-                    });
-                });
-            let response = shown
-                .response
-                .interact(Sense::click())
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text("What the colors show");
-            egui::Popup::menu(&response)
-                .gap(4.0)
-                .align(egui::RectAlign::TOP_START)
-                .frame(widgets::popup_frame())
-                .show(|ui| {
-                    ui.set_width(140.0);
-                    ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
-                    for color_by in ColorBy::ALL {
-                        let chosen = *color_by_now == color_by;
-                        if widgets::menu_row(ui, None, color_by.label(), None, chosen).clicked() {
-                            *color_by_now = color_by;
-                        }
-                    }
-                });
-        },
-    );
-}
-
 /// The credits of the map's sources in the bottom-right corner, as web maps fold them: a round
 /// info button, and beside it, when open, the credits in a pill that ends with it. A click on the
 /// button opens or folds them.
@@ -505,7 +551,7 @@ fn attribution(ui: &mut Ui, map: Rect, servers: &[TileServer], open: &mut bool) 
     if response.clicked() {
         *open = !*open;
     }
-    let fill = theme::panel().gamma_multiply(0.92);
+    let fill = theme::overlay();
     let stroke = Stroke::new(1.0, theme::line());
     let rounding = CornerRadius::same((side / 2.0).ceil() as u8);
     if *open {

@@ -1,6 +1,7 @@
 //! The attitude of the aircraft at the playhead, drawn in 3D with the painter: seen from behind
 //! and above, so that its pitch and roll always show, over a compass ring that turns with its
-//! heading, and the camera of the gimbal as a pinhole
+//! heading and marks where the home lies, and the camera of the gimbal as a pinhole. The panel
+//! shows it large with its values; the map, small on a plate.
 
 use std::collections::HashMap;
 
@@ -22,6 +23,8 @@ struct Attitude {
     pub yaw: f64,
     /// Pitch and heading of the gimbal, when the log has them
     pub gimbal: Option<(f64, f64)>,
+    /// Where the home lies from the aircraft, a bearing, when the log has both positions
+    pub home: Option<f64>,
 }
 
 /// How far above the aircraft the camera looks from, in radians: high enough that a nose down
@@ -75,12 +78,126 @@ pub fn ui(ui: &mut Ui, flight: &FlightLog, t: f64) {
 fn attitude_at(flight: &FlightLog, t: f64) -> Option<Attitude> {
     let at = |channel| flight.value_at(channel, t).filter(|v| v.is_finite());
     let gimbal = at(Channel::Gimbal(Angle::Pitch)).zip(at(Channel::Gimbal(Angle::Yaw)));
+    let position = |lat, lon| at(lat).zip(at(lon));
+    let home = position(Channel::Latitude, Channel::Longitude)
+        .zip(position(Channel::HomeLatitude, Channel::HomeLongitude))
+        // Right over the home, it lies nowhere
+        .filter(|(aircraft, home)| distance(*aircraft, *home) > 1.0)
+        .map(|(aircraft, home)| bearing(aircraft, home));
     Some(Attitude {
         pitch: at(Channel::Attitude(Angle::Pitch))?,
         roll: at(Channel::Attitude(Angle::Roll))?,
         yaw: at(Channel::Attitude(Angle::Yaw))?,
         gimbal,
+        home,
     })
+}
+
+/// The meters east and north from a position to another, in degrees, near enough to be flat
+fn offset(from: (f64, f64), to: (f64, f64)) -> (f64, f64) {
+    const EARTH: f64 = 6_371_000.0;
+    let east = (to.1 - from.1).to_radians() * from.0.to_radians().cos() * EARTH;
+    let north = (to.0 - from.0).to_radians() * EARTH;
+    (east, north)
+}
+
+fn distance(from: (f64, f64), to: (f64, f64)) -> f64 {
+    let (east, north) = offset(from, to);
+    east.hypot(north)
+}
+
+/// The bearing from a position to another, in degrees clockwise from north
+fn bearing(from: (f64, f64), to: (f64, f64)) -> f64 {
+    let (east, north) = offset(from, to);
+    east.atan2(north).to_degrees().rem_euclid(360.0)
+}
+
+/// The size of the drawing over the map: a disc
+pub const OVERLAY_SIZE: egui::Vec2 = vec2(120.0, 120.0);
+/// Over the map, points per unit of the aircraft's drawing
+const OVERLAY_SCALE: f32 = 27.0;
+
+/// The drawing small over the map at `rect` of [`OVERLAY_SIZE`], kept to what reads at that size:
+/// a flat compass, seen from above and turned so that the heading points up, its cardinal points
+/// and ticks inside its rim and the home on it; the aircraft in the middle, seen from behind as
+/// in the panel, without the gimbal's camera, which the map shows. Nothing when the log has no
+/// attitude.
+pub fn overlay(ui: &Ui, rect: Rect, flight: &FlightLog, t: f64) {
+    let Some(attitude) = attitude_at(flight, t) else {
+        return;
+    };
+    let painter = ui.painter();
+    let center = rect.center();
+    let radius = rect.width().min(rect.height()) / 2.0;
+    painter.circle(
+        center,
+        radius - 0.5,
+        theme::overlay(),
+        Stroke::new(1.0, theme::line()),
+    );
+    // A bearing on the screen, the heading up
+    let toward = |bearing: f64, r: f32| -> Pos2 {
+        let a = (bearing - attitude.yaw).to_radians() as f32;
+        center + vec2(a.sin(), -a.cos()) * r
+    };
+    let rim = radius - 9.0;
+    painter.circle_stroke(center, rim, Stroke::new(1.0, theme::line()));
+    for tick in (0..360).step_by(15) {
+        let bearing = f64::from(tick);
+        let inner = if tick % 90 == 0 { rim - 6.0 } else { rim - 3.5 };
+        painter.line_segment(
+            [toward(bearing, inner), toward(bearing, rim)],
+            Stroke::new(1.0, theme::ink_4()),
+        );
+    }
+    for (bearing, name) in [(0.0, "N"), (90.0, "E"), (180.0, "S"), (270.0, "W")] {
+        let color = if name == "N" {
+            theme::ink()
+        } else {
+            theme::ink_2()
+        };
+        painter.text(
+            toward(bearing, rim - 15.0),
+            Align2::CENTER_CENTER,
+            name,
+            theme::semibold(11.0),
+            color,
+        );
+    }
+    // The heading, up
+    painter.line_segment(
+        [center - vec2(0.0, rim + 1.0), center - vec2(0.0, rim - 7.0)],
+        Stroke::new(2.0, theme::ink_2()),
+    );
+    let view = View {
+        center: center + vec2(0.0, 2.0),
+        scale: OVERLAY_SCALE,
+    };
+    aircraft(
+        painter,
+        &view,
+        &Attitude {
+            gimbal: None,
+            ..attitude
+        },
+    );
+    // The home on the rim, over all
+    if let Some(home) = attitude.home {
+        let at = toward(home, radius - 4.5);
+        painter.circle(at, 8.0, theme::warning(), Stroke::new(1.5, theme::panel()));
+        painter.text(
+            at,
+            Align2::CENTER_CENTER,
+            "H",
+            theme::semibold(10.0),
+            theme::panel(),
+        );
+    }
+}
+
+/// Whether the log has an attitude to draw
+pub fn has_attitude(flight: &FlightLog, t: f64) -> bool {
+    attitude_at(flight, t).is_some()
 }
 
 fn drawing(ui: &mut Ui, attitude: Option<Attitude>, width: f32) {
@@ -96,9 +213,15 @@ fn drawing(ui: &mut Ui, attitude: Option<Attitude>, width: f32) {
         );
         return;
     };
+    paint(&painter, rect, &attitude);
+}
+
+/// The ring and the aircraft in `rect`, the names on the ring in a font that follows its size
+fn paint(painter: &Painter, rect: Rect, attitude: &Attitude) {
     let view = View::new(rect);
-    ring(&painter, &view, attitude.yaw);
-    aircraft(&painter, &view, &attitude);
+    let font = (rect.width() * 0.05).clamp(8.5, 11.0);
+    ring(painter, &view, attitude.yaw, attitude.home, font);
+    aircraft(painter, &view, attitude);
 }
 
 /// The projection of the drawing into its rectangle
@@ -137,8 +260,9 @@ impl View {
     }
 }
 
-/// The level compass ring under the aircraft, turned so that its heading points ahead
-fn ring(painter: &Painter, view: &View, yaw: f64) {
+/// The level compass ring under the aircraft, turned so that its heading points ahead, with the
+/// home where it lies, in a font of `font` points
+fn ring(painter: &Painter, view: &View, yaw: f64, home: Option<f64>, font: f32) {
     let on_ring = |bearing: f64, radius: f32| -> Point {
         let relative = (bearing - yaw).to_radians() as f32;
         [relative.sin() * radius, relative.cos() * radius, GROUND]
@@ -168,8 +292,26 @@ fn ring(painter: &Painter, view: &View, yaw: f64) {
             view.at(on_ring(bearing, RING * 1.14)),
             Align2::CENTER_CENTER,
             name,
-            theme::mono(11.0),
+            theme::mono(font),
             color,
+        );
+    }
+    // The home on the ring, in the color of the map's
+    if let Some(bearing) = home {
+        let at = view.at(on_ring(bearing, RING));
+        let radius = font * 0.75;
+        painter.circle(
+            at,
+            radius,
+            theme::warning(),
+            Stroke::new(1.5, theme::panel()),
+        );
+        painter.text(
+            at,
+            Align2::CENTER_CENTER,
+            "H",
+            theme::semibold(font * 0.95),
+            theme::panel(),
         );
     }
     // The heading ahead, on the ring
@@ -457,6 +599,15 @@ mod tests {
             apply(tilt(0.0, 90.0), [1.0, 0.0, 0.0]),
             [0.0, 0.0, -1.0]
         ));
+    }
+
+    #[test]
+    fn bearings_go_clockwise_from_north() {
+        let at = (48.0, 2.0);
+        assert!(bearing(at, (48.001, 2.0)).abs() < 1e-6);
+        assert!((bearing(at, (48.0, 2.001)) - 90.0).abs() < 1e-6);
+        assert!((bearing(at, (47.999, 2.0)) - 180.0).abs() < 1e-6);
+        assert!((distance(at, (48.001, 2.0)) - 111.2).abs() < 0.5);
     }
 
     #[test]

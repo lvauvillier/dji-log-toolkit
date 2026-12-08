@@ -66,6 +66,12 @@ pub struct ViewerState {
     pub map_buildings: bool,
     /// What the map's land is painted with: aerial imagery, or a map of roads and land
     pub map_basemap: Basemap,
+    /// The flight at the playhead over the map: the status bar, the values and the attitude
+    pub map_status: bool,
+    pub map_values: bool,
+    pub map_attitude: bool,
+    /// The gimbal's pitch over the map
+    pub map_gimbal: bool,
 }
 
 impl Default for ViewerState {
@@ -79,6 +85,10 @@ impl Default for ViewerState {
             map_camera: MapCamera::default(),
             map_buildings: true,
             map_basemap: Basemap::default(),
+            map_status: true,
+            map_values: true,
+            map_attitude: true,
+            map_gimbal: true,
         }
     }
 }
@@ -192,6 +202,10 @@ impl Viewer {
         map.set_camera(given.map_camera);
         map.set_buildings(given.map_buildings);
         map.set_basemap(given.map_basemap);
+        map.status = given.map_status;
+        map.values = given.map_values;
+        map.attitude = given.map_attitude;
+        map.gimbal = given.map_gimbal;
         let mut viewer = Viewer {
             session,
             layouts,
@@ -253,6 +267,10 @@ impl Viewer {
             map_camera: self.map.camera(),
             map_buildings: self.map.buildings(),
             map_basemap: self.map.basemap(),
+            map_status: self.map.status,
+            map_values: self.map.values,
+            map_attitude: self.map.attitude,
+            map_gimbal: self.map.gimbal,
         }
     }
 
@@ -941,6 +959,7 @@ mod tests {
             map_camera: MapCamera::Fpv,
             map_buildings: false,
             map_basemap: Basemap::Map,
+            map_attitude: false,
             ..ViewerState::default()
         };
         let json = serde_json::to_string(&state).unwrap();
@@ -952,6 +971,7 @@ mod tests {
         assert_eq!(back.map_camera, MapCamera::Fpv);
         assert!(!back.map_buildings);
         assert_eq!(back.map_basemap, Basemap::Map);
+        assert!(!back.map_attitude && back.map_status);
         assert!(back.layouts.is_none());
     }
 
