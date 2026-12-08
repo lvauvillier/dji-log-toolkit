@@ -23,6 +23,9 @@ use crate::toasts::{self, Toast};
 use crate::ui::widgets::Tone;
 use crate::units::Units;
 
+/// How far an arrow moves the playhead, in seconds
+const ARROW_STEP: f64 = 10.0;
+
 /// How a viewer starts: what its host chose, and the state it kept from the last time
 #[derive(Default)]
 pub struct ViewerOptions {
@@ -602,18 +605,22 @@ impl Viewer {
             };
             self.run(Call::new(id, json!({})));
         }
-        // The arrows step through the events, and with Shift through the flight modes
+        // The arrows move the playhead by a few seconds, with Shift to the events, with Alt to the
+        // changes of flight mode
         if typing || self.session.flight().is_none() {
             return;
         }
-        for (key, direction) in [
-            (egui::Key::ArrowLeft, "previous"),
-            (egui::Key::ArrowRight, "next"),
+        for (key, direction, sign) in [
+            (egui::Key::ArrowLeft, "previous", -1.0),
+            (egui::Key::ArrowRight, "next", 1.0),
         ] {
             let params = json!({ "direction": direction });
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key)) {
-                self.run(Call::new("playback_step_event", params));
+                let t = self.session.playhead() + sign * ARROW_STEP;
+                self.run(Call::new("playback_seek", json!({ "t": t })));
             } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, key)) {
+                self.run(Call::new("playback_step_event", params));
+            } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::ALT, key)) {
                 self.run(Call::new("playback_step_flight_mode", params));
             }
         }

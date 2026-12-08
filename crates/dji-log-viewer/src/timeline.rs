@@ -30,7 +30,10 @@ pub fn ui(session: &Session, ui: &mut Ui) -> Vec<Call> {
     ui.add_enabled_ui(flight.is_some(), |ui| {
         ui.horizontal(|ui| {
             ui.set_height(theme::CONTROL_HEIGHT);
-            if widgets::icon_button(ui, Icon::Previous, "Previous event (←)").clicked() {
+            // Shift and an arrow, as the system writes them
+            let shift = if ui.ctx().os().is_mac() { "⇧" } else { "Shift+" };
+            let tip = format!("Previous event ({shift}←)");
+            if widgets::icon_button(ui, Icon::Previous, &tip).clicked() {
                 calls.push(Call::new(
                     "playback_step_event",
                     json!({ "direction": "previous" }),
@@ -44,7 +47,8 @@ pub fn ui(session: &Session, ui: &mut Ui) -> Vec<Call> {
             if widgets::icon_button(ui, icon, tip).clicked() {
                 calls.push(Call::new(id, json!({})));
             }
-            if widgets::icon_button(ui, Icon::Next, "Next event (→)").clicked() {
+            let tip = format!("Next event ({shift}→)");
+            if widgets::icon_button(ui, Icon::Next, &tip).clicked() {
                 calls.push(Call::new(
                     "playback_step_event",
                     json!({ "direction": "next" }),

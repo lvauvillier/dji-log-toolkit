@@ -1,9 +1,9 @@
 //! The charts, one per panel, which the user can tab, split and move. They share the time axis,
 //! the pointer and the playhead: zooming one zooms them all, hovering one shows its time on all.
 //! A click moves the playhead, a drag of the playhead line scrubs; the wheel and a drag elsewhere
-//! zoom and pan the time, a double click shows it all. While the flight plays, the charts follow it:
-//! the playhead stays in the middle and the lines move under it, the wheel widening or narrowing
-//! the time shown.
+//! zoom and pan the time, a double click shows it all. The charts open on a minute around the
+//! playhead and, when it moves by playing or from outside them, follow it: it stays in the middle
+//! and the lines move under it. The wheel widens or narrows the time they show.
 
 use std::sync::Arc;
 
@@ -30,7 +30,7 @@ const GRAB_DISTANCE: f32 = 5.0;
 /// The height of the row of values above a chart, and with the choice of a pack
 const VALUES_HEIGHT: f32 = 14.0;
 const PACK_CHOICE_HEIGHT: f32 = 20.0;
-/// The time shown while the flight plays, in seconds, until the wheel changes it
+/// The time shown around the playhead, in seconds, until the wheel changes it
 const FOLLOW_SPAN: f64 = 60.0;
 
 /// A chart, and the panel showing it
@@ -394,8 +394,16 @@ pub struct ChartsView {
     /// What the charts see this frame, shown from the next one
     next_hover: Option<f64>,
     next_near_playhead: bool,
-    /// The time shown while the flight plays, in seconds
+    /// The time shown around the playhead when following it, in seconds
     span: f64,
+    /// The playhead and the time shown, last frame: what moved since
+    playhead: Option<f64>,
+    width: Option<f64>,
+    /// Where the charts last sent the playhead: they don't follow a move of their own
+    seeked: Option<f64>,
+    /// What the charts see this frame, kept for the next one
+    next_playhead: Option<f64>,
+    next_width: Option<f64>,
 }
 
 impl ChartsView {
@@ -424,6 +432,9 @@ impl ChartsView {
             .collect();
         self.lanes = states::lanes(flight);
         self.span = FOLLOW_SPAN;
+        self.playhead = None;
+        self.width = None;
+        self.seeked = None;
         self.flight = Some(flight.clone());
     }
 
@@ -436,6 +447,12 @@ impl ChartsView {
         // A drag ended while its chart wasn't drawn
         if !ctx.input(|i| i.pointer.primary_down()) {
             self.scrubbing = None;
+        }
+        if let Some(playhead) = self.next_playhead.take() {
+            self.playhead = Some(playhead);
+        }
+        if let Some(width) = self.next_width.take() {
+            self.width = Some(width);
         }
         self.hover = self.next_hover.take();
         self.near_playhead = std::mem::take(&mut self.next_near_playhead);
@@ -475,9 +492,13 @@ pub fn ui(
     // The values shown: under the pointer, on any chart, else at the playhead
     let hover = view.hover.filter(|_| !scrubbing);
     let grab = view.near_playhead || scrubbing;
-    // While it plays, the time shown follows the playhead, unless the playhead is dragged
+    // The time shown follows the playhead when it plays or moves from elsewhere, and from the
+    // first frame, so that playing keeps the scale: not when the charts move it, under the pointer
     let duration = (end - start).max(f64::EPSILON);
-    let follow = session.is_playing() && !scrubbing;
+    let moved = view.playhead.is_none_or(|p| p != playhead)
+        && !view.seeked.is_some_and(|t| (t - playhead).abs() < 1e-9);
+    let follow = (session.is_playing() || moved) && !scrubbing;
+    view.next_playhead = Some(playhead);
     let window = follow.then(|| following(playhead, view.span.min(duration), start, end));
     // The vertical lines are known once the chart is drawn, but go under its curves: their place
     // is kept here, before them
@@ -608,14 +629,20 @@ pub fn ui(
     });
     let transform = response.transform;
     let frame = *transform.frame();
-    if follow {
-        // The wheel zooms the time shown, a double click shows it all
-        view.span = if response.response.double_clicked() {
-            duration
-        } else {
-            transform.bounds().width().clamp(1.0, duration)
-        };
+    // The wheel zooms the time shown, a double click shows it all: the width the charts follow
+    // the playhead with from then on
+    let width = transform.bounds().width();
+    let expected = if follow {
+        Some(view.span.min(duration))
+    } else {
+        view.width
+    };
+    if follow && response.response.double_clicked() {
+        view.span = duration;
+    } else if expected.is_some_and(|w| (w - width).abs() > 1e-6 * duration) {
+        view.span = width.clamp(1.0, duration);
     }
+    view.next_width = Some(width);
     let x_of = |t: f64| transform.position_from_point_x(t);
     let t_of = |x: f32| {
         transform
@@ -691,10 +718,9 @@ pub fn ui(
     ui.painter().set(lines, egui::Shape::Vec(shapes));
 
     if let Some(t) = seek {
-        calls.push(Call::new(
-            "playback_seek",
-            json!({ "t": t.clamp(start, end) }),
-        ));
+        let t = t.clamp(start, end);
+        view.seeked = Some(t);
+        calls.push(Call::new("playback_seek", json!({ "t": t })));
     }
 }
 
