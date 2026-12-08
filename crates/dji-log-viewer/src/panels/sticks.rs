@@ -6,6 +6,7 @@ use egui::{vec2, Color32, Pos2, Rect, Sense, Stroke, Ui, UiBuilder};
 use flight_model::{Channel, FlightLog, Stick};
 
 use crate::theme;
+use crate::ui::hint::{self, Hint, Outline, Side};
 use crate::ui::icons::Icon;
 use crate::ui::widgets;
 
@@ -54,8 +55,22 @@ pub fn overlay(ui: &mut Ui, rect: Rect, flight: &FlightLog, t: f64) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = GAP;
             let well = theme::overlay();
-            stick(ui, OVERLAY, yaw, throttle, LEFT, well);
-            stick(ui, OVERLAY, roll, pitch, RIGHT, well);
+            let percent = |v: f32| format!("{:.0}%", v * 100.0);
+            for (x, y, title, names) in [
+                (yaw, throttle, "Left stick", ["Yaw", "Throttle"]),
+                (roll, pitch, "Right stick", ["Roll", "Pitch"]),
+            ] {
+                let response = stick(ui, OVERLAY, x, y, well);
+                if response.hovered() {
+                    let hint = Hint {
+                        title,
+                        values: vec![(names[0], percent(x)), (names[1], percent(y))],
+                        detail: None,
+                    };
+                    let outline = Outline::Circle(response.rect.center(), OVERLAY / 2.0 + 2.0);
+                    hint::show(ui, &response, outline, Side::Above, 6.0, hint);
+                }
+            }
         });
     });
 }
@@ -91,7 +106,7 @@ pub fn ui(ui: &mut Ui, flight: &FlightLog, t: f64) {
         let min = Pos2::new(left + index as f32 * (size + gap), top);
         let rect = Rect::from_min_size(min, vec2(size, size));
         ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
-            stick(ui, size, x, y, name, theme::sunken().gamma_multiply(0.45))
+            stick(ui, size, x, y, theme::sunken().gamma_multiply(0.45)).on_hover_text(name)
         });
         ui.painter().text(
             Pos2::new(rect.center().x, rect.bottom() + label / 2.0 + 2.0),
@@ -106,9 +121,8 @@ pub fn ui(ui: &mut Ui, flight: &FlightLog, t: f64) {
 
 /// One stick: its gate, rings at half and full travel, a cross through the middle, and the
 /// head where it is, `x` to the right and `y` up from -1 to 1
-fn stick(ui: &mut Ui, size: f32, x: f32, y: f32, name: &str, well: Color32) {
+fn stick(ui: &mut Ui, size: f32, x: f32, y: f32, well: Color32) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-    response.on_hover_text(name);
     let painter = ui.painter();
     let center = rect.center();
     let radius = size / 2.0;
@@ -161,4 +175,5 @@ fn stick(ui: &mut Ui, size: f32, x: f32, y: f32, name: &str, well: Color32) {
         theme::ink(),
         Stroke::new(1.5, theme::accent()),
     );
+    response
 }

@@ -768,7 +768,7 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
 
     // The distances of the nearby obstacles, by their arcs
     if let (Some((units, sides)), Some(pose), false) = (obstacles, aircraft, fpv) {
-        overlay::obstacles(&painter, rect, &camera, &pose, &sides, units);
+        overlay::obstacles(ui, &painter, rect, &camera, &pose, &sides, units);
     }
 
     let pointer = response

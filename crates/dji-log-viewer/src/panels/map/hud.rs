@@ -11,6 +11,7 @@ use egui::{vec2, Color32, CornerRadius, Galley, Painter, Pos2, Rect, Stroke, Ui,
 use flight_model::{Angle, BatteryChannel, BatteryId, Channel, Direction, FlightLog, Link};
 
 use crate::theme;
+use crate::ui::hint::{self, Hint, Outline, Side};
 use crate::ui::widgets;
 use crate::units::Units;
 
@@ -124,13 +125,16 @@ impl Piece {
                         );
                     }
                 }
-                // The warnings as hairlines across the track
-                for warning in warnings.iter().flatten() {
-                    painter.vline(
-                        x(*warning),
-                        track.y_range().expand(1.5),
-                        Stroke::new(1.0, theme::ink_2()),
-                    );
+                // The warnings as hairlines across the track: the low one amber, the critical
+                // one red
+                let [low, critical] = *warnings;
+                for (warning, color) in [(low, theme::warning()), (critical, theme::error())] {
+                    if let Some(warning) = warning {
+                        // Edged in the panel's color, to stand out on the band of its own color
+                        let range = track.y_range().expand(4.0);
+                        painter.vline(x(warning), range, Stroke::new(3.5, theme::panel()));
+                        painter.vline(x(warning), range, Stroke::new(1.5, color));
+                    }
                 }
                 // The return home as an H over the track
                 if home > 0.0 {
@@ -340,7 +344,13 @@ pub(super) fn status(
 ) -> Option<Rect> {
     let painter = ui.painter();
     let mut parts: Vec<Line> = Vec::new();
+    let mut hints: Vec<Hint> = Vec::new();
     if let Some(mode) = flight.state_at(Channel::FlightMode, t) {
+        hints.push(Hint {
+            title: "Flight mode",
+            values: vec![("Mode", mode.label.clone())],
+            detail: None,
+        });
         let mut line = Line::default();
         let color = theme::state_color(Channel::FlightMode, mode).unwrap_or(theme::ink_3());
         line.push(Piece::Dot(color)).push(Piece::Gap(5.0)).text(
@@ -352,6 +362,14 @@ pub(super) fn status(
         parts.push(line);
     }
     if let Some(satellites) = value(flight, Channel::Satellites, t) {
+        let quality = value(flight, Channel::PositionQuality, t);
+        hints.push(Hint {
+            title: "Positioning",
+            values: std::iter::once(("Satellites", format!("{satellites:.0}")))
+                .chain(quality.map(|q| ("Quality", format!("{q:.0}/5"))))
+                .collect(),
+            detail: None,
+        });
         let mut line = Line::default();
         let few = satellites < 6.0;
         let ink = if few { theme::warning() } else { theme::ink() };
@@ -376,8 +394,16 @@ pub(super) fn status(
         }
         parts.push(line);
     }
-    for (link, name) in [(Link::Uplink, "Up"), (Link::Downlink, "Down")] {
+    for (link, name, title) in [
+        (Link::Uplink, "Up", "Uplink"),
+        (Link::Downlink, "Down", "Downlink"),
+    ] {
         if let Some(level) = value(flight, Channel::Signal(link), t) {
+            hints.push(Hint {
+                title,
+                values: vec![("Signal", format!("{level:.0}%"))],
+                detail: None,
+            });
             let lit = (level.clamp(0.0, 100.0) / 20.0).ceil() as usize;
             let color = if level < 40.0 {
                 theme::warning()
@@ -394,6 +420,18 @@ pub(super) fn status(
         }
     }
     if let Some(charge) = Charge::at(flight, t) {
+        let voltage = value(
+            flight,
+            Channel::Battery(BatteryId::Total, BatteryChannel::Voltage),
+            t,
+        );
+        hints.push(Hint {
+            title: "Battery",
+            values: std::iter::once(("Charge", format!("{:.0}%", charge.level)))
+                .chain(voltage.map(|v| ("Voltage", format!("{v:.2} V"))))
+                .collect(),
+            detail: None,
+        });
         let mut line = Line::default();
         line.push(Piece::Gauge {
             level: (charge.level / 100.0) as f32,
@@ -408,7 +446,10 @@ pub(super) fn status(
         );
         parts.push(line);
     }
-    bar(painter, &parts, at, max_width)
+    let shown = bar(painter, &parts, at, max_width)?;
+    let rect = shown.0;
+    explain_parts(ui, "status", shown, hints, Side::Below);
+    Some(rect)
 }
 
 /// The width of a bar of these parts, the first `count` of them
@@ -419,8 +460,8 @@ fn bar_width(parts: &[Line], count: usize) -> f32 {
 }
 
 /// The parts on a plate from `at`, its top left, split by hairlines: as many as fit in
-/// `max_width`, from the first. Returns its rectangle.
-fn bar(painter: &Painter, parts: &[Line], at: Pos2, max_width: f32) -> Option<Rect> {
+/// `max_width`, from the first. Returns its rectangle, and that of each part shown.
+fn bar(painter: &Painter, parts: &[Line], at: Pos2, max_width: f32) -> Option<(Rect, Vec<Rect>)> {
     let shown = (0..=parts.len())
         .rev()
         .find(|&count| bar_width(parts, count) <= max_width)
@@ -428,6 +469,7 @@ fn bar(painter: &Painter, parts: &[Line], at: Pos2, max_width: f32) -> Option<Re
     let rect = Rect::from_min_size(at, vec2(bar_width(parts, shown), widgets::COMPACT_HEIGHT));
     plate(painter, rect);
     let mut x = rect.left() + PAD;
+    let mut rects = Vec::with_capacity(shown);
     for (i, part) in parts.iter().take(shown).enumerate() {
         if i > 0 {
             // A hairline between two parts, in the middle of their gap
@@ -440,9 +482,28 @@ fn bar(painter: &Painter, parts: &[Line], at: Pos2, max_width: f32) -> Option<Re
             x += PART_GAP;
         }
         part.paint(painter, x, rect.center().y);
+        rects.push(Rect::from_x_y_ranges(x..=x + part.width(), rect.y_range()));
         x += part.width();
     }
-    Some(rect)
+    Some((rect, rects))
+}
+
+/// Over a part of a bar, outlines it and says what it is, under the bar or over it
+fn explain_parts(ui: &Ui, id: &str, bar: (Rect, Vec<Rect>), hints: Vec<Hint>, side: Side) {
+    let (rect, parts) = bar;
+    let Some((response, pointer)) = hint::hovered(ui, rect, id) else {
+        return;
+    };
+    let Some((part, hint)) = parts
+        .into_iter()
+        .zip(hints)
+        .find(|(part, _)| part.expand2(vec2(PART_GAP / 2.0, 0.0)).contains(pointer))
+    else {
+        return;
+    };
+    let outline = part.expand2(vec2(5.0, -4.0));
+    let gap = (outline.top() - rect.top()).max(rect.bottom() - outline.bottom()) + 4.0;
+    hint::show(ui, &response, Outline::Rect(outline), side, gap, hint);
 }
 
 /// The battery at a time, all in percent: its charge, what the aircraft needs to land and to
@@ -542,7 +603,158 @@ pub(super) fn battery(
         return None;
     }
     let x = (center - width / 2.0).clamp(*room.start(), room.end() - width);
-    bar(painter, &parts, Pos2::new(x, top), width)
+    let track_width = match parts[0].0.first() {
+        Some(Piece::Charge { width, .. }) => *width,
+        _ => 0.0,
+    };
+    let (rect, _) = bar(painter, &parts, Pos2::new(x, top), width)?;
+    let back = value(
+        flight,
+        Channel::Battery(BatteryId::Total, BatteryChannel::ReturnTime),
+        t,
+    );
+    explain(ui, rect, track_width, &charge, left, back);
+    Some(rect)
+}
+
+/// A part of the charge's bar the pointer can be over: where, how it is outlined, what it is
+struct Part {
+    hit: Rect,
+    outline: Outline,
+    title: &'static str,
+    values: Vec<(&'static str, String)>,
+    detail: &'static str,
+}
+
+/// Over a part of the charge's bar, outlines it and says what it is, at once
+fn explain(
+    ui: &Ui,
+    rect: Rect,
+    track_width: f32,
+    charge: &Charge,
+    left: Option<f64>,
+    back: Option<f64>,
+) {
+    let Some((response, pointer)) = hint::hovered(ui, rect, "battery") else {
+        return;
+    };
+    // The track as the charge piece paints it: the piece first in the bar, 4 points in
+    let piece = Rect::from_min_size(
+        Pos2::new(rect.left() + PAD, rect.top()),
+        vec2(track_width, rect.height()),
+    );
+    let track = Rect::from_center_size(piece.center(), vec2(piece.width() - 8.0, 5.0));
+    let x = |percent: f64| track.left() + track.width() * (percent as f32 / 100.0).clamp(0.0, 1.0);
+    let percent = |v: f64| format!("{v:.0}%");
+    let time = |v: f64| {
+        let seconds = v.round() as u64;
+        format!("{}:{:02}", seconds / 60, seconds % 60)
+    };
+    let mark = |at: f32, size: Vec2| Rect::from_center_size(Pos2::new(at, track.center().y), size);
+    let land = charge.land.unwrap_or(0.0);
+    let home = charge.home.unwrap_or(land).max(land);
+    // The smallest first: the first under the pointer is the one explained
+    let mut parts = vec![Part {
+        hit: mark(x(charge.level), vec2(9.0, 18.0)),
+        outline: Outline::Rect(mark(x(charge.level), vec2(3.0, 11.0)).expand(3.0)),
+        title: "Charge",
+        values: vec![("Charge", percent(charge.level))],
+        detail: "What is left in the battery",
+    }];
+    if charge.home.is_some() && home > 0.0 {
+        let at = Pos2::new(x(home), track.center().y);
+        parts.push(Part {
+            hit: Rect::from_center_size(at, Vec2::splat(16.0)),
+            outline: Outline::Circle(at, 9.0),
+            title: "Return home",
+            values: std::iter::once(("Charge", percent(home)))
+                .chain(back.map(|back| ("Time", time(back))))
+                .collect(),
+            detail: "The charge and the time the flight back home needs",
+        });
+    }
+    for (warning, title, detail) in [
+        (
+            charge.low,
+            "Low battery warning",
+            "Set by the pilot: the app warns below it",
+        ),
+        (
+            charge.critical,
+            "Critical battery warning",
+            "Set by the pilot: the aircraft lands below it",
+        ),
+    ] {
+        if let Some(warning) = warning {
+            let line = mark(x(warning), vec2(1.5, 13.0));
+            parts.push(Part {
+                hit: line.expand2(vec2(4.0, 3.0)),
+                outline: Outline::Rect(line.expand(3.0)),
+                title,
+                values: vec![("Charge", percent(warning))],
+                detail,
+            });
+        }
+    }
+    let band = |from: f64, to: f64| Rect::from_x_y_ranges(x(from)..=x(to), track.y_range());
+    for (from, to, title, value, detail) in [
+        (
+            0.0,
+            land,
+            "Charge to land",
+            percent(land),
+            "Below it, the aircraft can only land where it is",
+        ),
+        (
+            land,
+            home,
+            "Charge to return home",
+            percent(home),
+            "Below it, the aircraft must head back home",
+        ),
+        (
+            home,
+            100.0,
+            "Free to fly",
+            percent((charge.level - home).max(0.0)),
+            "The charge above what the flight back needs",
+        ),
+    ] {
+        if to > from {
+            parts.push(Part {
+                hit: band(from, to).expand2(vec2(0.0, 7.0)),
+                outline: Outline::Rect(band(from, to).expand(3.0)),
+                title,
+                values: vec![("Charge", value)],
+                detail,
+            });
+        }
+    }
+    if let Some(left) = left {
+        let text = Rect::from_x_y_ranges(piece.right() + 10.0..=rect.right() - PAD, rect.y_range());
+        parts.push(Part {
+            hit: text,
+            outline: Outline::Rect(text.shrink2(vec2(-4.0, 5.0))),
+            title: "Flight time left",
+            values: vec![("Time", time(left))],
+            detail: "Estimated by the aircraft from its charge and its draw",
+        });
+    }
+    let Some(part) = parts.into_iter().find(|part| part.hit.contains(pointer)) else {
+        return;
+    };
+    let hint = Hint {
+        title: part.title,
+        values: part.values,
+        detail: Some(part.detail),
+    };
+    // Under the part, below the bar
+    let bottom = match part.outline {
+        Outline::Rect(outline) => outline.bottom(),
+        Outline::Circle(at, r) => at.y + r,
+    };
+    let gap = rect.bottom() + 4.0 - bottom;
+    hint::show(ui, &response, part.outline, Side::Below, gap, hint);
 }
 
 /// The values of the flight, each a part of a bar: height, distance, vertical and horizontal
@@ -597,6 +809,59 @@ fn values_parts(ui: &Ui, flight: &FlightLog, t: f64, units: Units) -> Vec<Line> 
     parts
 }
 
+/// What each part of the values' bar is, in its order, with the most of the flight
+fn values_hints(flight: &FlightLog, t: f64, units: Units) -> Vec<Hint> {
+    let now = |channel, precision| {
+        reading(flight, channel, t, units, precision)
+            .map_or_else(|| "—".to_owned(), |(n, unit)| format!("{n} {unit}"))
+    };
+    let most = |channel: Channel, precision, highest: bool| {
+        let series = flight.series(channel)?;
+        let values = series.iter().filter(|v| v.is_finite());
+        let v = if highest {
+            values.fold(f64::NEG_INFINITY, f64::max)
+        } else {
+            values.fold(f64::INFINITY, f64::min)
+        };
+        v.is_finite().then(|| {
+            let quantity = channel.info().quantity;
+            format!(
+                "{} {}",
+                widgets::number(units.convert(quantity, v).abs(), precision),
+                units.unit(quantity)
+            )
+        })
+    };
+    let hint = |title, channel, precision| Hint {
+        title,
+        values: std::iter::once(("Now", now(channel, precision)))
+            .chain(most(channel, precision, true).map(|m| ("Highest", m)))
+            .collect(),
+        detail: None,
+    };
+    let mut hints = vec![
+        hint("Height", Channel::HeightAboveTakeoff, 1),
+        hint("Distance to home", Channel::DistanceToHome, 0),
+        Hint {
+            title: "Vertical speed",
+            values: std::iter::once(("Now", now(Channel::VerticalSpeed, 1)))
+                .chain(most(Channel::VerticalSpeed, 1, true).map(|m| ("Fastest up", m)))
+                .chain(most(Channel::VerticalSpeed, 1, false).map(|m| ("Fastest down", m)))
+                .collect(),
+            detail: None,
+        },
+        hint("Horizontal speed", Channel::HorizontalSpeed, 1),
+    ];
+    if flight.series(Channel::VisionHeight).is_some() {
+        hints.push(Hint {
+            title: "Vision height",
+            values: vec![("Now", now(Channel::VisionHeight, 1))],
+            detail: None,
+        });
+    }
+    hints
+}
+
 /// The width of the values' bar with all its parts
 pub(super) fn values_width(ui: &Ui, flight: &FlightLog, t: f64, units: Units) -> f32 {
     let parts = values_parts(ui, flight, t, units);
@@ -614,7 +879,16 @@ pub(super) fn values(
 ) -> Option<Rect> {
     let parts = values_parts(ui, flight, t, units);
     let top_left = at - vec2(0.0, widgets::COMPACT_HEIGHT);
-    bar(ui.painter(), &parts, top_left, max_width)
+    let shown = bar(ui.painter(), &parts, top_left, max_width)?;
+    let rect = shown.0;
+    explain_parts(
+        ui,
+        "values",
+        shown,
+        values_hints(flight, t, units),
+        Side::Above,
+    );
+    Some(rect)
 }
 
 /// The gimbal's pitch the scale shows, in degrees: from level down to straight down, and above
@@ -684,6 +958,20 @@ pub(super) fn gimbal(ui: &Ui, flight: &FlightLog, t: f64, x: f32, span: RangeInc
         theme::overlay(),
     );
     painter.galley(plate.min + vec2(4.0, 2.0), galley, theme::ink());
+    let column = Rect::from_x_y_ranges(x - 8.0..=x + 8.0, top - 6.0..=bottom + 6.0);
+    if let Some((response, pointer)) = hint::hovered(ui, column.union(plate), "gimbal") {
+        if column.contains(pointer) || plate.contains(pointer) {
+            let yaw = value(flight, Channel::Gimbal(Angle::Yaw), t);
+            let hint = Hint {
+                title: "Gimbal",
+                values: std::iter::once(("Pitch", format!("{:.0}°", pitch.round())))
+                    .chain(yaw.map(|y| ("Heading", format!("{:.0}°", y.rem_euclid(360.0).round()))))
+                    .collect(),
+                detail: None,
+            };
+            hint::show(ui, &response, Outline::Rect(column), Side::Left, 6.0, hint);
+        }
+    }
 }
 
 /// The rows of the obstacle's arcs, from the farthest at the top: each lit within its distance,
@@ -802,6 +1090,26 @@ pub(super) fn obstacle_ahead(
         egui::StrokeKind::Inside,
     );
     line.paint(painter, pill.left() + 10.0, pill.center().y);
+    let area = Rect::from_x_y_ranges(
+        center - widest..=center + widest,
+        first.0 - 6.0..=pill.bottom() + 2.0,
+    );
+    if let Some((response, _)) = hint::hovered(ui, area, "obstacle ahead") {
+        let quantity = flight_model::Quantity::Length;
+        let hint = Hint {
+            title: "Obstacle ahead",
+            values: vec![(
+                "Distance",
+                format!(
+                    "{} {}",
+                    widgets::number(units.convert(quantity, distance), 1),
+                    units.unit(quantity)
+                ),
+            )],
+            detail: None,
+        };
+        hint::show(ui, &response, Outline::Rect(area), Side::Below, 6.0, hint);
+    }
 }
 
 /// An arc bowed down at its ends: `half` wide each side of `center`, sinking by `sag` at the

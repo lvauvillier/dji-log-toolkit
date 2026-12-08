@@ -10,6 +10,7 @@ use flight_scene::models::ARC_RADIUS;
 use flight_scene::{OrbitCamera, Pose, Track, TrackShown};
 
 use crate::theme;
+use crate::ui::hint::{self, Hint, Outline, Side};
 use crate::ui::widgets;
 use crate::units::Units;
 
@@ -60,6 +61,7 @@ pub(super) fn pick(
 /// The distances of the nearby obstacles, each just out of the middle of its arc, which the
 /// scene draws as part of the aircraft: in front, on the right, behind and on the left
 pub(super) fn obstacles(
+    ui: &egui::Ui,
     painter: &egui::Painter,
     rect: Rect,
     camera: &OrbitCamera,
@@ -113,5 +115,26 @@ pub(super) fn obstacles(
             egui::StrokeKind::Inside,
         );
         painter.galley(pill.min + vec2(5.0, 2.0), galley, theme::ink());
+        let titles = [
+            "Obstacle in front",
+            "Obstacle on the right",
+            "Obstacle behind",
+            "Obstacle on the left",
+        ];
+        if let Some((response, _)) = hint::hovered(ui, pill, titles[side]) {
+            let hint = Hint {
+                title: titles[side],
+                values: vec![(
+                    "Distance",
+                    format!(
+                        "{} {}",
+                        widgets::number(units.convert(Quantity::Length, distance), 1),
+                        units.unit(Quantity::Length)
+                    ),
+                )],
+                detail: None,
+            };
+            hint::show(ui, &response, Outline::Rect(pill), Side::Below, 6.0, hint);
+        }
     }
 }

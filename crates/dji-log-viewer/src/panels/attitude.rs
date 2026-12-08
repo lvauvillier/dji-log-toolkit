@@ -16,6 +16,7 @@ use flight_scene::AircraftColors;
 use flight_scene::{Mesh, SolidVertex};
 
 use crate::theme;
+use crate::ui::hint::{self, Hint, Outline, Side};
 
 /// What is drawn, in degrees: pitch up and roll right positive, headings clockwise from north
 #[derive(Debug, Clone, Copy, Default)]
@@ -221,6 +222,46 @@ pub fn overlay(ui: &Ui, rect: Rect, flight: &FlightLog, t: f64, obstacles: bool)
         let pill = Rect::from_center_size(at, galley.size() + vec2(6.0, 2.0));
         painter.rect_filled(pill, CornerRadius::same(5), color);
         painter.galley(pill.min + vec2(3.0, 1.0), galley, theme::panel());
+    }
+    // What it shows, over it
+    if let Some((response, pointer)) = hint::hovered(ui, rect, "attitude") {
+        if pointer.distance(center) <= radius {
+            let degrees = |v: f64| format!("{:.0}°", v.round());
+            let mut values = vec![
+                ("Heading", degrees(attitude.yaw.rem_euclid(360.0))),
+                ("Pitch", degrees(attitude.pitch)),
+                ("Roll", degrees(attitude.roll)),
+            ];
+            if let Some(home) = attitude.home {
+                values.push(("Home", degrees(home.rem_euclid(360.0))));
+            }
+            for (direction, name) in [
+                (Direction::Front, "Front"),
+                (Direction::Right, "Right"),
+                (Direction::Back, "Back"),
+                (Direction::Left, "Left"),
+            ] {
+                let near = flight
+                    .value_at(Channel::Obstacle(direction), t)
+                    .filter(|d| obstacles && d.is_finite() && *d <= OBSTACLE_NEAR);
+                if let Some(distance) = near {
+                    values.push((name, format!("{distance:.1} m")));
+                }
+            }
+            let hint = Hint {
+                title: "Attitude",
+                values,
+                detail: None,
+            };
+            hint::show(
+                ui,
+                &response,
+                Outline::Circle(center, radius + 1.0),
+                Side::Above,
+                6.0,
+                hint,
+            );
+        }
     }
     // The home on the rim, over all
     if let Some(home) = attitude.home {
