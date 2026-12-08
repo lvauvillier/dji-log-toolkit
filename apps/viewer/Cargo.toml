@@ -30,8 +30,9 @@ keyring.workspace = true
 png.workspace = true
 pollster.workspace = true
 
-# The window's buttons, placed in the top bar
+# The window's buttons, placed in the top bar, and the app's menu in the menu bar
 [target.'cfg(target_os = "macos")'.dependencies]
+muda.workspace = true
 objc2-app-kit.workspace = true
 raw-window-handle.workspace = true
 

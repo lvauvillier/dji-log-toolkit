@@ -96,10 +96,8 @@ fn top_bar(app: &mut ViewerApp, ui: &mut Ui) {
             ui.add_space(buttons - f32::from(theme::PANEL_GAP));
         }
         app_menu(app, ui, flight.as_deref());
-        // The layouts: the main navigation
-        if flight.is_some() {
-            divider(ui);
-        }
+        // The layouts: the main navigation, a little apart
+        ui.add_space(BAR_GAP);
         let max_width = ui.available_width() - RIGHT_ROOM;
         app.viewer.layout_bar(ui, max_width);
         // What the content is about, and what to do with it, on the right
@@ -132,18 +130,8 @@ const RIGHT_ROOM: f32 = 16.0;
 /// From the window's right edge to the flight's name
 const BAR_EDGE: f32 = 6.0;
 
-/// A thin line between the app's menu and the layouts' tabs
-fn divider(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(BAR_GAP, 16.0), Sense::hover());
-    ui.painter().vline(
-        rect.center().x,
-        rect.y_range(),
-        Stroke::new(1.0, theme::line()),
-    );
-}
-
-/// The app's menu, under its mark and its name: open a log, export the open one, the settings,
-/// about the app.
+/// The app's mark and its name, and under them its menu: open a log, export the open one, the
+/// settings, about the app. On macOS the menu is in the menu bar: only the mark and the name.
 fn app_menu(app: &mut ViewerApp, ui: &mut Ui, flight: Option<&FlightLog>) {
     const PAD: f32 = 6.0;
     const MARK: f32 = 22.0;
@@ -151,17 +139,19 @@ fn app_menu(app: &mut ViewerApp, ui: &mut Ui, flight: Option<&FlightLog>) {
     let name =
         ui.painter()
             .layout_no_wrap(crate::TITLE.to_owned(), theme::semibold(13.0), theme::ink());
-    let name_width = name.size().x + 9.0;
+    let menu = !cfg!(target_os = "macos");
+    let chevron = if menu { 7.0 + 4.0 + CHEVRON } else { 0.0 };
     let size = Vec2::new(
-        PAD + MARK + name_width + 4.0 + CHEVRON + PAD,
+        PAD + MARK + 6.0 + name.size().x + chevron + PAD,
         widgets::COMPACT_HEIGHT,
     );
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let sense = if menu { Sense::click() } else { Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Menu"));
     let popup = ui.make_persistent_id("app_menu");
     let open = egui::Popup::is_id_open(ui.ctx(), popup);
     let painter = ui.painter();
-    if response.hovered() || open {
+    if menu && (response.hovered() || open) {
         painter.rect_filled(
             rect,
             CornerRadius::same(theme::CONTROL_RADIUS),
@@ -177,6 +167,9 @@ fn app_menu(app: &mut ViewerApp, ui: &mut Ui, flight: Option<&FlightLog>) {
     let top = rect.center().y - name.size().y / 2.0;
     let width = name.size().x;
     painter.galley(egui::pos2(x, top), name, theme::ink());
+    if !menu {
+        return;
+    }
     x += width + 7.0;
     widgets::chevron(
         painter,

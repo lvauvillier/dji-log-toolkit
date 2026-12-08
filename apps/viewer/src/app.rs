@@ -72,6 +72,9 @@ pub struct ViewerApp {
     pub imagery: Option<TileServer>,
     #[cfg(not(target_arch = "wasm32"))]
     screenshot: Option<Screenshot>,
+    /// The app's menu in the menu bar, which has the shortcuts
+    #[cfg(target_os = "macos")]
+    menu: Option<crate::menu::NativeMenu>,
 }
 
 /// What the app kept under `key` between launches
@@ -226,6 +229,8 @@ impl ViewerApp {
             imagery,
             #[cfg(not(target_arch = "wasm32"))]
             screenshot: None,
+            #[cfg(target_os = "macos")]
+            menu: crate::menu::NativeMenu::install(&cc.egui_ctx),
         };
         #[cfg(not(target_arch = "wasm32"))]
         app.launch_options();
@@ -446,7 +451,25 @@ impl ViewerApp {
         }
     }
 
+    /// The shortcuts, and on macOS the menu bar, which has them
     fn shortcuts(&mut self, ctx: &egui::Context) {
+        #[cfg(target_os = "macos")]
+        if let Some(menu) = &mut self.menu {
+            use crate::menu::Command;
+            let exporting = self.viewer.session.flight().is_some()
+                && self.viewer.has(dji_log_viewer::Feature::Export);
+            menu.set_exporting(exporting);
+            for command in menu.commands() {
+                match command {
+                    Command::About => self.about = true,
+                    Command::Settings => self.open_settings(),
+                    Command::Open => self.pick(),
+                    Command::Export(format) => self.export(format),
+                    Command::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                }
+            }
+            return;
+        }
         if ctx.input_mut(|i| i.consume_shortcut(&OPEN)) {
             self.pick();
         }
