@@ -17,8 +17,9 @@ pub fn buttons_width(ctx: &Context) -> f32 {
     }
 }
 
-/// From the window's left edge to the end of its zoom button, with room after it
-const BUTTONS_WIDTH: f32 = 84.0;
+/// From the window's left edge to the end of its zoom button, with room after it: the buttons
+/// as far from the left edge as from the top, 20 points apart and 14 wide
+const BUTTONS_WIDTH: f32 = 96.0;
 
 /// The empty places of the top bar, `rect`, move and zoom the window as a title bar does. Called
 /// before the bar's controls are added, which take the pointer over it.
@@ -55,8 +56,9 @@ pub fn set_title(ctx: &Context, title: &str) {
 }
 
 /// Centers the system's window buttons on the height of the top bar, `center` points from the
-/// window's top. The system puts them back at its own place when the window resizes: called
-/// every frame, it moves them only when they moved.
+/// window's top, and as far from the window's left edge as from its top, as in the system's apps
+/// with a tall toolbar. The system puts them back at its own place when the window resizes:
+/// called every frame, it moves them only when they moved.
 #[cfg(target_os = "macos")]
 pub fn place_buttons(frame: &eframe::Frame, ctx: &Context, center: f32) {
     use objc2_app_kit::{NSView, NSWindowButton};
@@ -95,17 +97,27 @@ pub fn place_buttons(frame: &eframe::Frame, ctx: &Context, center: f32) {
     };
     let height = f64::from(center) * 2.0;
     let mut rect = container.frame();
-    let top = window.frame().size.height - height;
-    if (rect.size.height - height).abs() > 0.5 || (rect.origin.y - top).abs() > 0.5 {
+    let bottom = window.frame().size.height - height;
+    if (rect.size.height - height).abs() > 0.5 || (rect.origin.y - bottom).abs() > 0.5 {
         rect.size.height = height;
-        rect.origin.y = top;
+        rect.origin.y = bottom;
         container.setFrame(rect);
     }
-    for button in buttons.iter().flatten() {
+    let top = (height - close.frame().size.height) / 2.0;
+    // Their spacing is the system's: kept from the first two
+    let spacing = match &buttons[1] {
+        Some(next) => next.frame().origin.x - close.frame().origin.x,
+        None => 20.0,
+    };
+    for (index, button) in buttons.iter().enumerate() {
+        let Some(button) = button else {
+            continue;
+        };
         let mut origin = button.frame().origin;
-        let y = (height - button.frame().size.height) / 2.0;
-        if (origin.y - y).abs() > 0.5 {
-            origin.y = y;
+        let x = top + index as f64 * spacing;
+        if (origin.x - x).abs() > 0.5 || (origin.y - top).abs() > 0.5 {
+            origin.x = x;
+            origin.y = top;
             button.setFrameOrigin(origin);
         }
     }

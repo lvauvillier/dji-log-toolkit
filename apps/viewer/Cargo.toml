@@ -32,9 +32,7 @@ pollster.workspace = true
 
 # The window's buttons, placed in the top bar
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2.workspace = true
 objc2-app-kit.workspace = true
-objc2-foundation.workspace = true
 raw-window-handle.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

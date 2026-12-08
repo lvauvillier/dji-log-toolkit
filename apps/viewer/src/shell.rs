@@ -90,8 +90,7 @@ fn top_bar(app: &mut ViewerApp, ui: &mut Ui) {
     crate::window::title_bar(ui, bar);
     ui.horizontal(|ui| {
         ui.set_height(dji_log_viewer::layouts::TAB_HEIGHT);
-        // After the system's window buttons, the app's menu: its mark, and on the web, where no
-        // window names it, its name
+        // After the system's window buttons, the app's menu: its mark and its name
         let buttons = crate::window::buttons_width(ui.ctx());
         if buttons > 0.0 {
             ui.add_space(buttons - f32::from(theme::PANEL_GAP));
@@ -143,17 +142,16 @@ fn divider(ui: &mut Ui) {
     );
 }
 
-/// The app's menu, under its mark: open a log, export the open one, the settings, about the app. On the web the
-/// app's name follows the mark.
+/// The app's menu, under its mark and its name: open a log, export the open one, the settings,
+/// about the app.
 fn app_menu(app: &mut ViewerApp, ui: &mut Ui, flight: Option<&FlightLog>) {
     const PAD: f32 = 6.0;
     const MARK: f32 = 22.0;
     const CHEVRON: f32 = 7.0;
-    let name = cfg!(target_arch = "wasm32").then(|| {
+    let name =
         ui.painter()
-            .layout_no_wrap(crate::TITLE.to_owned(), theme::semibold(13.0), theme::ink())
-    });
-    let name_width = name.as_ref().map_or(0.0, |name| name.size().x + 6.0);
+            .layout_no_wrap(crate::TITLE.to_owned(), theme::semibold(13.0), theme::ink());
+    let name_width = name.size().x + 9.0;
     let size = Vec2::new(
         PAD + MARK + name_width + 4.0 + CHEVRON + PAD,
         widgets::COMPACT_HEIGHT,
@@ -175,14 +173,11 @@ fn app_menu(app: &mut ViewerApp, ui: &mut Ui, flight: Option<&FlightLog>) {
         Vec2::splat(MARK),
     );
     crate::logo::paint(painter, mark, theme::ink());
-    let mut x = mark.right() + 4.0;
-    if let Some(name) = name {
-        x += 2.0;
-        let top = rect.center().y - name.size().y / 2.0;
-        let width = name.size().x;
-        painter.galley(egui::pos2(x, top), name, theme::ink());
-        x += width + 4.0;
-    }
+    let mut x = mark.right() + 6.0;
+    let top = rect.center().y - name.size().y / 2.0;
+    let width = name.size().x;
+    painter.galley(egui::pos2(x, top), name, theme::ink());
+    x += width + 7.0;
     widgets::chevron(
         painter,
         egui::pos2(x + CHEVRON / 2.0, rect.center().y + 1.0),
