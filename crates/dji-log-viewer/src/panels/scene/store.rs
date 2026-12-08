@@ -145,7 +145,8 @@ pub(super) struct Store {
     /// The terrains with their edges on their coarser neighbors, for their neighbors
     stitched: HashMap<Stitch, (Arc<TileTerrain>, u64)>,
     /// The parts of the map, and what they were made for: a palette, and the pixels a point
-    map: HashMap<TileId, (Arc<MapTile>, u64)>,
+    /// Keyed by the tile and the vector tile it is painted from
+    map: HashMap<(TileId, TileId), (Arc<MapTile>, u64)>,
     look: (Palette, f32),
     pending: HashSet<(Kind, TileId)>,
     /// Those the server doesn't have
@@ -283,7 +284,7 @@ impl Store {
                     terrain
                 }
             };
-            let skin = self.skin(piece.tile, sources, frame);
+            let skin = self.skin(*piece, sources, frame);
             land.push(LandPiece {
                 terrain,
                 skin,
@@ -315,10 +316,10 @@ impl Store {
                 at = id.parent();
             }
         }
-        forget(&mut self.images, IMAGES_KEPT);
-        forget(&mut self.map, MAP_TILES_KEPT);
-        forget(&mut self.dems, DEMS_KEPT);
-        forget(&mut self.terrains, TERRAINS_KEPT);
+        forget(&mut self.images, IMAGES_KEPT, frame);
+        forget(&mut self.map, MAP_TILES_KEPT, frame);
+        forget(&mut self.dems, DEMS_KEPT, frame);
+        forget(&mut self.terrains, TERRAINS_KEPT, frame);
         land
     }
 
@@ -391,7 +392,7 @@ impl Store {
                 piece.terrain = done;
             }
         }
-        forget(&mut self.stitched, STITCHED_KEPT);
+        forget(&mut self.stitched, STITCHED_KEPT, frame);
     }
 
     /// Whether what a tile is painted with is there
@@ -403,19 +404,26 @@ impl Store {
         }
     }
 
-    /// What a tile is painted with, marked as used
-    fn skin(&mut self, id: TileId, sources: &Sources, frame: u64) -> Option<Draped> {
+    /// What a part of the land is painted with, marked as used. Imagery: the image of its tile.
+    /// The map: the part's own area, painted at its zoom from the sharpest vector tile there, as
+    /// MapLibre draws a tile from its parent's data while its own comes; the parent's image
+    /// would show its lines and names as wide as at its zoom, roads hundreds of meters wide.
+    fn skin(&mut self, piece: Piece, sources: &Sources, frame: u64) -> Option<Draped> {
         match sources.skin {
-            Skin::Imagery(_) => self.images.get_mut(&id).map(|(tile, used)| {
+            Skin::Imagery(_) => self.images.get_mut(&piece.tile).map(|(tile, used)| {
                 *used = frame;
                 Draped::Image(tile.clone())
             }),
             Skin::Map(server, palette, scale) => {
-                let from = source(id, server);
+                let id = piece.clip;
+                let mut from = source(id, server);
+                while !self.vectors.contains_key(&from) {
+                    from = from.parent()?;
+                }
                 let (vector, used) = self.vectors.get_mut(&from)?;
                 *used = frame;
                 let drawing = vector.drawing.clone();
-                let (tile, used) = self.map.entry(id).or_insert_with(|| {
+                let (tile, used) = self.map.entry((id, from)).or_insert_with(|| {
                     let tile = MapTile {
                         id,
                         source: from,
@@ -659,20 +667,22 @@ impl Store {
                 self.buildings.remove(&id);
             }
         }
-        forget(&mut self.vectors, VECTORS_KEPT);
+        forget(&mut self.vectors, VECTORS_KEPT, frame);
     }
 
     /// The tiles that came, then the time and the frame
     fn begin(&mut self, ground: &Arc<Ground>) -> (f64, u64) {
         self.of = Arc::as_ptr(ground) as usize;
         let now = self.ctx.input(|i| i.time);
-        self.receive(now);
-        (now, self.ctx.cumulative_pass_nr())
+        let frame = self.ctx.cumulative_pass_nr();
+        self.receive(now, frame);
+        (now, frame)
     }
 
     /// Takes in the tiles that came for the ground; those of another are dropped: another
-    /// flight was opened meanwhile
-    fn receive(&mut self, now: f64) {
+    /// flight was opened meanwhile. They come as used now: forgotten before they are drawn,
+    /// they would be asked for again and again.
+    fn receive(&mut self, now: f64, frame: u64) {
         for arrived in self.receiver.try_iter() {
             let key = (arrived.kind, arrived.id);
             self.pending.remove(&key);
@@ -684,14 +694,14 @@ impl Store {
                     self.failed.remove(&key);
                     match decoded {
                         Decoded::Image(tile) => {
-                            self.images.insert(arrived.id, (Arc::new(tile), 0));
+                            self.images.insert(arrived.id, (Arc::new(tile), frame));
                         }
                         Decoded::Vector(tile) => {
-                            self.vectors.insert(arrived.id, (Arc::new(tile), 0));
+                            self.vectors.insert(arrived.id, (Arc::new(tile), frame));
                         }
                         Decoded::Elevation(dem) => {
                             self.dem_zoom = self.dem_zoom.max(arrived.id.z);
-                            self.dems.insert(arrived.id, (Arc::new(dem), 0));
+                            self.dems.insert(arrived.id, (Arc::new(dem), frame));
                         }
                     }
                 }
@@ -701,7 +711,7 @@ impl Store {
                         drawing: Arc::new(Drawing::default()),
                         footprints: Some(Arc::new(Vec::new())),
                     };
-                    self.vectors.insert(arrived.id, (Arc::new(empty), 0));
+                    self.vectors.insert(arrived.id, (Arc::new(empty), frame));
                 }
                 Err(Failure::Missing) => {
                     self.missing.insert(key);
@@ -795,11 +805,19 @@ fn source(id: TileId, server: &TileServer) -> TileId {
 }
 
 /// Forgets the tiles used the longest ago, down to `kept`
-fn forget<K: Copy + Eq + std::hash::Hash, T>(tiles: &mut HashMap<K, (T, u64)>, kept: usize) {
+fn forget<K: Copy + Eq + std::hash::Hash, T>(
+    tiles: &mut HashMap<K, (T, u64)>,
+    kept: usize,
+    frame: u64,
+) {
     if tiles.len() <= kept {
         return;
     }
-    let mut by_use: Vec<(u64, K)> = tiles.iter().map(|(id, (_, used))| (*used, *id)).collect();
+    let mut by_use: Vec<(u64, K)> = tiles
+        .iter()
+        .filter(|(_, (_, used))| *used < frame)
+        .map(|(id, (_, used))| (*used, *id))
+        .collect();
     by_use.sort_unstable_by_key(|(used, _)| *used);
     for (_, id) in by_use.into_iter().take(tiles.len() - kept) {
         tiles.remove(&id);
@@ -815,11 +833,22 @@ mod tests {
         let id = |x: u32| TileId { z: 10, x, y: 0 };
         let mut tiles: HashMap<TileId, ((), u64)> =
             (0..10).map(|x| (id(x), ((), u64::from(x)))).collect();
-        forget(&mut tiles, 4);
+        forget(&mut tiles, 4, 10);
         assert_eq!(tiles.len(), 4);
         assert!((6..10).all(|x| tiles.contains_key(&id(x))));
-        forget(&mut tiles, 8);
+        forget(&mut tiles, 8, 10);
         assert_eq!(tiles.len(), 4);
+    }
+
+    #[test]
+    fn the_tiles_drawn_now_are_kept_past_the_limit() {
+        let id = |x: u32| TileId { z: 10, x, y: 0 };
+        let mut tiles: HashMap<TileId, ((), u64)> = (0..10)
+            .map(|x| (id(x), ((), if x < 6 { 7 } else { 3 })))
+            .collect();
+        forget(&mut tiles, 4, 7);
+        assert_eq!(tiles.len(), 6);
+        assert!((0..6).all(|x| tiles.contains_key(&id(x))));
     }
 
     #[test]
@@ -873,5 +902,53 @@ mod tests {
         assert_eq!(dem.z, 15);
         // Without elevation: at sea level at once
         assert!(matches!(store.heights(id, None), Heights::Ready(None)));
+    }
+
+    #[test]
+    fn a_part_of_the_map_drawn_from_an_ancestor_is_painted_at_its_own_zoom() {
+        let mut store = Store::new(&egui::Context::default());
+        let server = TileServer {
+            url: String::new(),
+            credit: String::new(),
+            credit_url: String::new(),
+            tile_size: 512,
+            max_zoom: 14,
+        };
+        let sources = Sources {
+            elevation: None,
+            skin: Skin::Map(&server, Palette::Dark, 1.0),
+        };
+        let clip = TileId {
+            z: 16,
+            x: 33000,
+            y: 22000,
+        };
+        // Only the vector tile two zooms above the clip's own source is there
+        let loaded = ancestor(clip, 12);
+        let vector = VectorTile {
+            drawing: Arc::new(Default::default()),
+            footprints: None,
+        };
+        store.vectors.insert(loaded, (Arc::new(vector), 0));
+        let piece = Piece {
+            tile: ancestor(clip, 11),
+            clip,
+        };
+        let Some(Draped::Map(map)) = store.skin(piece, &sources, 1) else {
+            panic!("no part of the map");
+        };
+        // The clip's own area at its zoom, from the sharpest vector tile there
+        assert_eq!((map.id, map.source), (clip, loaded));
+        // Once its own vector tile comes, painted from it
+        let own = ancestor(clip, 14);
+        let vector = VectorTile {
+            drawing: Arc::new(Default::default()),
+            footprints: None,
+        };
+        store.vectors.insert(own, (Arc::new(vector), 0));
+        let Some(Draped::Map(map)) = store.skin(piece, &sources, 2) else {
+            panic!("no part of the map");
+        };
+        assert_eq!(map.source, own);
     }
 }

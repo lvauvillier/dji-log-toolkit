@@ -20,6 +20,9 @@ use crate::vector::style::Palette;
 const SPLIT: f32 = 1.25;
 /// The most tiles a view draws: enough for a screen of 4K looking far
 pub const MOST: usize = 160;
+/// Zooms below a tile not there yet whose tiles there are drawn in its place, as the view
+/// zooms out from them
+const KEPT_BELOW: u8 = 2;
 /// How much wider than the view the tiles go, so that those just out of it are there when the
 /// camera turns
 const MARGIN: f32 = 1.15;
@@ -298,20 +301,49 @@ pub fn choose(
             chosen.want.push(id);
         }
     }
-    // Each tile as itself, or as the part of its nearest ancestor there over it
+    // Each tile as itself; else as its sharper tiles there, as the view zooms out from them;
+    // else as the part of its nearest ancestor there over it
     let mut pieces: HashSet<Piece> = HashSet::new();
     for &(clip, _) in &leaves {
-        let mut at = Some(clip);
-        while let Some(tile) = at {
-            if ready(tile) {
-                pieces.insert(Piece { tile, clip });
-                break;
-            }
-            at = tile.parent();
-        }
+        cover(clip, KEPT_BELOW, &ready, &mut pieces);
     }
     chosen.draw = merged(pieces);
     chosen
+}
+
+/// Covers a tile with what is there: itself; else, as MapLibre keeps a tile's children while
+/// it comes, those of its descendants down `depth` zooms that are there, each part of it
+/// without them from its nearest ancestor there; else all of it from that ancestor. Zooming
+/// out would otherwise show the land sharp a moment ago coarser than it was, until its tiles
+/// come.
+fn cover(id: TileId, depth: u8, ready: &impl Fn(TileId) -> bool, pieces: &mut HashSet<Piece>) {
+    if ready(id) {
+        pieces.insert(Piece { tile: id, clip: id });
+        return;
+    }
+    if depth > 0 && any_below(id, depth, ready) {
+        for child in id.children() {
+            cover(child, depth - 1, ready, pieces);
+        }
+        return;
+    }
+    let mut at = id.parent();
+    while let Some(tile) = at {
+        if ready(tile) {
+            pieces.insert(Piece { tile, clip: id });
+            return;
+        }
+        at = tile.parent();
+    }
+}
+
+/// Whether some descendant of a tile down `depth` zooms is there
+fn any_below(id: TileId, depth: u8, ready: &impl Fn(TileId) -> bool) -> bool {
+    depth > 0
+        && id
+            .children()
+            .into_iter()
+            .any(|child| ready(child) || any_below(child, depth - 1, ready))
 }
 
 /// For each part drawn, the parts on its north, east, south and west as large as it or larger:
@@ -511,6 +543,38 @@ mod tests {
             |_| None,
         );
         assert!(!far.draw.is_empty());
+    }
+
+    #[test]
+    fn zooming_out_the_sharper_tiles_there_stand_in_for_the_coarser_ones_to_come() {
+        let local = local();
+        let heights = |_: TileId| Some((0.0, 0.0));
+        // Close, everything there
+        let near = OrbitCamera::top([0.0; 3], 600.0);
+        let close = choose(&sight(&near, &local), 256, 19, |_| true, heights);
+        let z = close.draw[0].clip.z;
+        let sharp: HashSet<TileId> = close.draw.iter().map(|p| p.tile).collect();
+        // Farther: its tiles one zoom up aren't there, only the sharper ones and the far coarse
+        let far = OrbitCamera::top([0.0; 3], 1200.0);
+        let ready = |id: TileId| sharp.contains(&id) || id.z <= z - 4;
+        let out = choose(&sight(&far, &local), 256, 19, ready, heights);
+        // Where the sharp tiles were seen, they are drawn as themselves, not from far up
+        let kept = out.draw.iter().filter(|p| sharp.contains(&p.clip)).count();
+        assert!(
+            kept > close.draw.len() / 2,
+            "{kept} of {}",
+            close.draw.len()
+        );
+        assert!(out
+            .draw
+            .iter()
+            .filter(|p| sharp.contains(&p.clip))
+            .all(|p| p.tile == p.clip));
+        // A tile with none of its own below falls to the coarse one over it
+        assert!(out
+            .draw
+            .iter()
+            .all(|p| p.tile == p.clip || p.tile.z <= z - 4));
     }
 
     #[test]

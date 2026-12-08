@@ -29,6 +29,7 @@ use crate::jobs::Jobs;
 use crate::theme;
 
 mod fetch;
+mod labels;
 mod land;
 mod look;
 mod overlay;
@@ -155,6 +156,8 @@ pub struct SceneView {
     offset: f32,
     /// While the camera tilts to 2D or to 3D, or turns north up
     glide: Option<Glide>,
+    /// The names of the map, as they were in the last frames
+    labels: labels::Labels,
     /// While the camera flies to the whole track, and whether it is asked to
     fly: Option<Fly>,
     fit: bool,
@@ -189,6 +192,7 @@ impl SceneView {
             heading: None,
             offset: 0.0,
             glide: None,
+            labels: labels::Labels::default(),
             fly: None,
             fit: false,
             flat: false,
@@ -674,9 +678,13 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
 
     if let Some(palette) = map {
         let height = |lat: f64, lon: f64| view.store.height_at(&ground, lat, lon);
-        overlay::draw_labels(
-            &painter, rect, &camera, &ground, &height, fog, palette, &names,
+        let now = ui.input(|i| i.time);
+        let fading = view.labels.draw(
+            &painter, rect, &camera, &ground, &height, fog, palette, &names, now,
         );
+        if fading {
+            ui.ctx().request_repaint();
+        }
     }
 
     let pointer = response

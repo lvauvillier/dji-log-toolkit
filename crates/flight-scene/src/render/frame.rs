@@ -78,7 +78,8 @@ pub enum TrackShown {
 #[derive(Debug, Clone)]
 pub struct LandPiece {
     pub terrain: Arc<TileTerrain>,
-    /// Imagery or a part of the map, of the terrain's tile; none, the land in its color
+    /// Imagery or a part of the map, of the terrain's tile or of a tile within it; none, the
+    /// land in its color
     pub skin: Option<Draped>,
     /// The tile whose area is drawn: the terrain's, or one of its descendants
     pub clip: TileId,
@@ -92,6 +93,19 @@ impl LandPiece {
             clip: self.clip,
         }
         .rect()
+    }
+
+    /// The area its texture covers, in the texture coordinates of the terrain: all of it, or
+    /// the part of a tile within it
+    pub(super) fn skin_rect(&self) -> [f32; 4] {
+        match &self.skin {
+            Some(skin) if skin.id().z > self.terrain.id.z => Piece {
+                tile: self.terrain.id,
+                clip: skin.id(),
+            }
+            .rect(),
+            _ => [0.0, 0.0, 1.0, 1.0],
+        }
     }
 
     fn same(&self, other: &LandPiece) -> bool {
@@ -153,5 +167,50 @@ impl Frame {
             && self.home == other.home
             && self.fog == other.fog
             && self.style == other.style
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tiles::MapTile;
+
+    #[test]
+    fn a_texture_of_a_tile_within_the_terrain_covers_only_its_part() {
+        let ground = crate::land::tests::ground();
+        let tile = TileId {
+            z: 10,
+            x: 529,
+            y: 366,
+        };
+        let terrain = Arc::new(TileTerrain::new(tile, None, &ground));
+        let within = TileId {
+            z: 12,
+            x: 529 * 4 + 1,
+            y: 366 * 4 + 2,
+        };
+        let map = |id: TileId| {
+            Some(Draped::Map(Arc::new(MapTile {
+                id,
+                source: tile,
+                drawing: Arc::new(Default::default()),
+                palette: Palette::Dark,
+                scale: 1.0,
+            })))
+        };
+        let piece = LandPiece {
+            terrain: terrain.clone(),
+            skin: map(within),
+            clip: within,
+        };
+        assert_eq!(piece.skin_rect(), [0.25, 0.5, 0.5, 0.75]);
+        assert_eq!(piece.skin_rect(), piece.rect());
+        // The terrain's own texture, over all of it
+        let whole = LandPiece {
+            terrain,
+            skin: map(tile),
+            clip: within,
+        };
+        assert_eq!(whole.skin_rect(), [0.0, 0.0, 1.0, 1.0]);
     }
 }

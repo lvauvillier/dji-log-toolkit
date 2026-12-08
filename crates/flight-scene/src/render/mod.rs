@@ -34,6 +34,8 @@ struct Uniforms {
     tint: [f32; 4],
     /// The terrain: the area of it drawn, in its texture coordinates, west, north, east, south
     clip: [f32; 4],
+    /// The terrain: the area of it its texture covers, the same way
+    skin: [f32; 4],
 }
 
 pub struct Renderer {

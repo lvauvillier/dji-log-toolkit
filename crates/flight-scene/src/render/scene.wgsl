@@ -25,6 +25,8 @@ struct Uniforms {
     tint: vec4<f32>,
     // The terrain: the area of it drawn, in its texture coordinates, west, north, east, south
     clip: vec4<f32>,
+    // The terrain: the area of it its texture covers, the same way
+    skin: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -78,7 +80,8 @@ fn vs_terrain(
 @fragment
 fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
     // Sampled before leaving, in uniform control flow for its mipmaps
-    let sampled = mix(textureSample(image, image_sampler, in.uv).rgb, u.tint.rgb, u.tint.a);
+    let st = (in.uv - u.skin.xy) / (u.skin.zw - u.skin.xy);
+    let sampled = mix(textureSample(image, image_sampler, st).rgb, u.tint.rgb, u.tint.a);
     // A pixel past its edge: the next part starts there, and no crack shows between them
     let pad = fwidth(in.uv);
     if (any(in.uv < u.clip.xy - pad) || any(in.uv > u.clip.zw + pad)) {

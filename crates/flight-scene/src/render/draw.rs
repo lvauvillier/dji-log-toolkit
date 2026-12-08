@@ -66,6 +66,7 @@ impl Renderer {
             fog,
             tint: linear(style.imagery_tint),
             clip: [0.0, 0.0, 1.0, 1.0],
+            skin: [0.0, 0.0, 1.0, 1.0],
         };
         let write = |slot: &Slot, u: Uniforms| {
             queue.write_buffer(&slot.buffer, 0, bytemuck::bytes_of(&u));
@@ -82,6 +83,7 @@ impl Renderer {
                 }
             }
             u.clip = piece.rect();
+            u.skin = piece.skin_rect();
             write(slot, u);
         }
         write(
