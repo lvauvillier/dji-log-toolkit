@@ -153,58 +153,86 @@ fn controls(ui: &mut Ui, view: &mut MapView, map: Rect, switches: Switches) {
             }
             Control::Layers => {
                 plate(ui, rect);
+                // A list of the panel open: a click outside the panel is for the list
+                let list_open = egui::Popup::is_any_open(ui.ctx());
+                if view.layers_open {
+                    ui.painter().rect_filled(
+                        rect.shrink(3.0),
+                        CornerRadius::same(theme::CONTROL_RADIUS),
+                        theme::wash_hover(),
+                    );
+                }
                 let response = icon_button(ui, rect, "map_layers", Icon::Layers, "Layers", false);
-                egui::Popup::menu(&response)
+                if response.clicked() {
+                    view.layers_open = !view.layers_open;
+                }
+                let shown_panel = egui::Popup::from_response(&response)
+                    .open(view.layers_open)
                     .gap(GAP)
                     .align(egui::RectAlign::LEFT_START)
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     // Rows of their own, not of a menu: room around them
-                    .frame(widgets::popup_frame().inner_margin(Margin::symmetric(10, 8)))
+                    .frame(widgets::popup_frame().inner_margin(Margin::symmetric(10, 6)))
                     .show(|ui| layers(ui, view, switches, &shown));
+                // Closed by a click outside it and its button, or by Escape, as a menu
+                if let Some(panel) = shown_panel {
+                    let outside = ui.input(|i| {
+                        i.pointer.any_click()
+                            && i.pointer.interact_pos().is_some_and(|at| {
+                                !panel.response.rect.contains(at) && !rect.contains(at)
+                            })
+                    });
+                    let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                    if (outside || escape) && !list_open {
+                        view.layers_open = false;
+                    }
+                }
             }
         }
     }
 }
 
-/// What the map shows, each as a row of choices side by side; and the dimension and the camera
-/// when the stack has no room for them
+/// What the map shows, each a line with its name and, on the right, a list to choose from, or
+/// a switch for what is only shown or hidden, together at the end; and the dimension and the
+/// camera when the stack has no room for them
 fn layers(ui: &mut Ui, view: &mut MapView, switches: Switches, stacked: &[Control]) {
-    const NAMES: [&str; 6] = ["View", "Camera", "Map", "Buildings", "Track", "Sticks"];
-    // The choices in a column, after the longest name and a gap
+    const WIDTH: f32 = 172.0;
     let font = theme::mono(12.0);
-    let label_width = NAMES
-        .iter()
-        .map(|name| {
-            ui.painter()
-                .layout_no_wrap((*name).to_owned(), font.clone(), theme::ink_3())
-                .size()
-                .x
-        })
-        .fold(0.0, f32::max)
-        + 16.0;
-    ui.spacing_mut().item_spacing = vec2(0.0, 6.0);
-    // Each row its own id: two rows may offer the same choices
-    let row = |ui: &mut Ui, label: &str, options: &[&str], selected: usize| {
+    ui.set_width(WIDTH);
+    ui.spacing_mut().item_spacing = vec2(0.0, 4.0);
+    // Its name on the left, its control on the right; each its own id
+    fn line<R>(
+        ui: &mut Ui,
+        label: &str,
+        font: &egui::FontId,
+        control: impl FnOnce(&mut Ui) -> R,
+    ) -> R {
         ui.push_id(label, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                let (rect, _) =
-                    ui.allocate_exact_size(vec2(label_width, SIDE - 6.0), Sense::hover());
-                ui.painter().text(
-                    rect.left_center(),
-                    egui::Align2::LEFT_CENTER,
-                    label,
-                    font.clone(),
-                    theme::ink_3(),
-                );
-                widgets::segmented_sized(ui, options, selected, 12.0, SIDE - 6.0)
-            })
+            let (rect, _) =
+                ui.allocate_exact_size(vec2(WIDTH, widgets::COMPACT_HEIGHT), Sense::hover());
+            ui.painter().text(
+                rect.left_center(),
+                egui::Align2::LEFT_CENTER,
+                label,
+                font.clone(),
+                theme::ink_3(),
+            );
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(rect)
+                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                control,
+            )
             .inner
         })
         .inner
+    }
+    let choose = |ui: &mut Ui, label: &str, options: &[&str], selected: usize| {
+        line(ui, label, &font, |ui| {
+            widgets::dropdown(ui, &format!("map_layers_{label}"), options, selected)
+        })
     };
     if !stacked.contains(&Control::Dimension) {
-        if let Some(index) = row(ui, "View", &["2D", "3D"], usize::from(view.three_d())) {
+        if let Some(index) = choose(ui, "View", &["2D", "3D"], usize::from(view.three_d())) {
             view.switch_dimension(index == 1);
         }
     }
@@ -214,7 +242,7 @@ fn layers(ui: &mut Ui, view: &mut MapView, switches: Switches, stacked: &[Contro
             .iter()
             .position(|&c| c == view.scene.mode)
             .unwrap_or(0);
-        if let Some(index) = row(ui, "Camera", &labels, selected) {
+        if let Some(index) = choose(ui, "Camera", &labels, selected) {
             view.scene.mode = MapCamera::ALL[index];
         }
     }
@@ -224,31 +252,32 @@ fn layers(ui: &mut Ui, view: &mut MapView, switches: Switches, stacked: &[Contro
             .iter()
             .position(|&b| b == view.scene.basemap)
             .unwrap_or(0);
-        if let Some(index) = row(ui, "Map", &labels, selected) {
+        // Two short choices: side by side, as they fit
+        let picked = line(ui, "Map", &font, |ui| {
+            widgets::segmented_sized(ui, &labels, selected, 12.0, widgets::COMPACT_HEIGHT)
+        });
+        if let Some(index) = picked {
             view.scene.basemap = Basemap::ALL[index];
         }
-    }
-    let shown = usize::from(!view.scene.show_buildings);
-    if let Some(index) = row(ui, "Buildings", &["Shown", "Hidden"], shown) {
-        view.scene.show_buildings = index == 0;
     }
     let labels = Shown::ALL.map(Shown::label);
     let selected = Shown::ALL
         .iter()
         .position(|&s| s == view.shown)
         .unwrap_or(0);
-    if let Some(index) = row(ui, "Track", &labels, selected) {
+    if let Some(index) = choose(ui, "Track", &labels, selected) {
         view.shown = Shown::ALL[index];
     }
-    if switches.sticks {
-        if let Some(index) = row(
-            ui,
-            "Sticks",
-            &["Shown", "Hidden"],
-            usize::from(!view.sticks),
-        ) {
-            view.sticks = index == 0;
-        }
+    // What is only shown or hidden, together under a line
+    ui.separator();
+    let switch = |ui: &mut Ui, label: &str, on: bool| {
+        line(ui, label, &font, |ui| widgets::switch(ui, on, label, 16.0))
+    };
+    if switch(ui, "Buildings", view.scene.show_buildings) {
+        view.scene.show_buildings = !view.scene.show_buildings;
+    }
+    if switches.sticks && switch(ui, "Sticks", view.sticks) {
+        view.sticks = !view.sticks;
     }
 }
 
@@ -566,6 +595,63 @@ fn credit_link(ui: &mut Ui, server: &TileServer) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::panels::map::{MapSources, MapView, Switches};
+
+    /// A frame of the map's controls, with a click there if any
+    fn frame(ctx: &egui::Context, view: &mut MapView, map: Rect, click: Option<Pos2>) {
+        let mut input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0))),
+            ..Default::default()
+        };
+        if let Some(at) = click {
+            input.events.push(egui::Event::PointerMoved(at));
+            for pressed in [true, false] {
+                input.events.push(egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+            }
+        }
+        let mut output = ctx.run_ui(input, |ui| {
+            controls(ui, view, map, Switches { sticks: true });
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn the_layers_panel_stays_open_while_one_of_its_lists_is() {
+        let ctx = egui::Context::default();
+        let mut view = MapView::new(&ctx, &MapSources::none());
+        let map = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
+        // Where the layers' button is in the stack
+        let mut top = map.top() + MARGIN;
+        let mut button = Rect::NOTHING;
+        for control in stack(map.height() - 2.0 * MARGIN - BOTTOM) {
+            let rect = Rect::from_min_size(
+                Pos2::new(map.right() - MARGIN - SIDE, top),
+                vec2(SIDE, control.height()),
+            );
+            if control == Control::Layers {
+                button = rect;
+            }
+            top += control.height() + GAP;
+        }
+        let away = Pos2::new(100.0, 700.0);
+        frame(&ctx, &mut view, map, None);
+        frame(&ctx, &mut view, map, Some(button.center()));
+        assert!(view.layers_open);
+        // A list of its open: a click outside the panel is for the list
+        egui::Popup::open_id(&ctx, egui::Id::unique("a list"));
+        frame(&ctx, &mut view, map, Some(away));
+        assert!(view.layers_open);
+        // No list open: a click outside closes it
+        egui::Popup::close_all(&ctx);
+        frame(&ctx, &mut view, map, None);
+        frame(&ctx, &mut view, map, Some(away));
+        assert!(!view.layers_open);
+    }
 
     #[test]
     fn a_small_map_keeps_fit_and_the_layers_and_leaves_out_the_zoom_first() {

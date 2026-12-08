@@ -564,6 +564,32 @@ pub fn segmented_sized(
     chosen
 }
 
+/// A switch, on or off, `height` points high and nearly twice as wide: its knob slides to the
+/// right and its track takes the accent when on. Returns whether it was flipped.
+pub fn switch(ui: &mut Ui, on: bool, label: &str, height: f32) -> bool {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(height * 1.8, height), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, label));
+    let shown = ui.ctx().animate_bool_with_time(response.id, on, 0.12);
+    let track = theme::sunken().lerp_to_gamma(theme::accent(), shown);
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same((height / 2.0) as u8), track);
+    if response.hovered() {
+        painter.rect_filled(
+            rect,
+            CornerRadius::same((height / 2.0) as u8),
+            theme::wash(),
+        );
+    }
+    let radius = height / 2.0 - 2.0;
+    let x = egui::lerp(
+        (rect.left() + 2.0 + radius)..=(rect.right() - 2.0 - radius),
+        shown,
+    );
+    let knob = if on { Color32::WHITE } else { theme::ink_2() };
+    painter.circle_filled(egui::pos2(x, rect.center().y), radius, knob);
+    response.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
     Neutral,

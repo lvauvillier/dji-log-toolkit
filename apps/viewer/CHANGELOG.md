@@ -40,7 +40,7 @@ All notable changes to the viewer are documented in this file. The viewer has it
 - Map compass in the controls: its needle points north, flat however the map is tilted, and a click turns the map north up
 - Fit the track: the camera flies there instead of jumping, and a double click on the map does the same; any move of the user's stops it
 - Map credits folded into a round info button in the bottom-right corner, as on web maps: folded at first, a click opens or folds them
-- Map controls as on web maps, fit for small maps: a stack of buttons down the right side (zoom, fit, camera, layers, 2D/3D, compass), the layers' panel for the map, buildings, track and sticks, and the legend choosing what the colors show; on a small map the zoom, then the camera and the 2D/3D switch, move into the panel
+- Map controls as on web maps, fit for small maps: a stack of buttons down the right side (zoom, fit, camera, layers, 2D/3D, compass), a compact layers' panel with the map's paint side by side and a list for the track, then switches for the buildings and the sticks, and the legend choosing what the colors show; on a small map the zoom, then the camera and the 2D/3D switch, move into the panel
 - The track always smoothed, the Smooth track choice gone
 - Map: no more blurry roads hundreds of meters wide flashing on the land while its tiles come, a tile waiting for its own drawn from its parent's data at its own zoom
 - Map zoom toward the pointer with the wheel or a pinch, the land under it staying under it, as on web maps

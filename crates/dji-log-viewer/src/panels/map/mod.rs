@@ -247,6 +247,9 @@ pub struct MapView {
     /// The credits of the map's sources, open beside their button or folded into it, as at
     /// first
     credits_open: bool,
+    /// Whether the layers' panel is open: kept here, as egui keeps one popup open at a time and
+    /// its lists are popups too
+    layers_open: bool,
 }
 
 impl MapView {
@@ -266,6 +269,7 @@ impl MapView {
             scene,
             track: None,
             credits_open: false,
+            layers_open: false,
         }
     }
 
