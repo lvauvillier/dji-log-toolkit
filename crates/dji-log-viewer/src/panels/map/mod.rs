@@ -53,20 +53,21 @@ pub enum MapCamera {
     /// Where the user puts it
     #[default]
     Free,
-    /// Around the aircraft, wherever it goes: the user still turns, tilts and zooms
+    /// Around the aircraft, wherever it goes, turning with its heading in 3D: the user still
+    /// turns, tilts and zooms around it
     Follow,
-    /// Behind the aircraft, turning with its heading
-    Chase,
+    /// In the aircraft's place, looking where its camera looks: nothing the user moves
+    Fpv,
 }
 
 impl MapCamera {
-    const ALL: [MapCamera; 3] = [MapCamera::Free, MapCamera::Follow, MapCamera::Chase];
+    const ALL: [MapCamera; 3] = [MapCamera::Free, MapCamera::Follow, MapCamera::Fpv];
 
     fn label(self) -> &'static str {
         match self {
             MapCamera::Free => "Free camera",
             MapCamera::Follow => "Follow",
-            MapCamera::Chase => "Chase",
+            MapCamera::Fpv => "FPV",
         }
     }
 }

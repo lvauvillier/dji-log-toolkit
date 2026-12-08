@@ -6,7 +6,8 @@
 //! flight and goes anywhere, the land fading into the background toward the horizon. The user
 //! pans with a drag, zooms with the wheel or a pinch toward the pointer, and turns and tilts
 //! the camera with a drag and Shift, Ctrl or Cmd, or with the right button, never under the
-//! land. The follow and chase cameras stay on the aircraft: there a drag turns and tilts. The map in 2D is the same scene with the camera
+//! land. The follow camera stays on the aircraft and turns with it: there a drag turns and
+//! tilts; the FPV camera is the aircraft's. The map in 2D is the same scene with the camera
 //! tilted all the way up, looking straight down: as it nears the top the buildings sink into
 //! the ground and the curtain under the track fades, and from the top the free camera follows
 //! the aircraft when it leaves the view while playing. The user tilts to it and away from it as
@@ -43,14 +44,18 @@ const HORIZON: (f32, f32, f32) = (14.0, 4000.0, 4_000_000.0);
 const FADE: (f32, f32) = (0.3, 1.2);
 /// The nearest and farthest the camera goes from its target, in meters
 const ZOOM: (f32, f32) = (5.0, 2_000_000.0);
-/// Seconds the chase camera takes to turn most of the way to the aircraft's heading: it follows
-/// the turns without the jitter of the heading
-const CHASE_LAG: f32 = 0.5;
-/// Meters behind the aircraft and tilt when the chase starts
-const CHASE_DISTANCE: f32 = 45.0;
-const CHASE_PITCH: f32 = 0.3;
+/// Seconds the follow camera takes to turn most of the way to the aircraft's heading: it
+/// follows the turns without the jitter of the heading
+const TURN_LAG: f32 = 0.5;
 /// The farthest the follow camera starts from the aircraft, in meters
 const FOLLOW_DISTANCE: f32 = 200.0;
+/// Meters ahead of the aircraft the FPV camera looks at, and its tilt down where the log has no
+/// gimbal; its steepest tilt down, short of the top, where the scene would flatten as a 2D map
+const FPV_AHEAD: f32 = 100.0;
+const FPV_PITCH: f32 = 0.1;
+const FPV_STEEPEST: f32 = TOP - 2.0 * FLAT;
+/// Meters the FPV camera keeps above the land under it, where the aircraft would be under it
+const FPV_CLEARANCE: f32 = 1.5;
 /// Meters the camera keeps above the ground under it
 const CLEARANCE: f32 = 4.0;
 /// The tilt the camera takes from a 2D map
@@ -151,7 +156,7 @@ pub struct SceneView {
     /// How the camera moves with the aircraft, and the mode its camera was last set for
     pub mode: MapCamera,
     applied: MapCamera,
-    /// The chase camera's heading, smoothed, and how far the user turned it from there
+    /// The follow camera's heading, smoothed, and how far the user turned it from there
     heading: Option<f32>,
     offset: f32,
     /// While the camera tilts to 2D or to 3D, or turns north up
@@ -224,19 +229,19 @@ impl SceneView {
                 camera.pitch = TILT;
             }
         }
-        if flat && self.mode == MapCamera::Chase {
+        if flat && self.mode == MapCamera::Fpv {
             self.mode = MapCamera::Free;
         }
     }
 
     /// To 2D or to 3D, the camera tilting from where it is: to the top and north up, or down
-    /// from the top. The chase camera looks ahead of the aircraft: 2D leaves it for the free one.
+    /// from the top. The FPV camera is the aircraft's: 2D leaves it for the free one.
     pub(super) fn glide_flat(&mut self, flat: bool) {
         let Some(camera) = self.camera else {
             return self.set_flat(flat);
         };
         self.flat = flat;
-        if flat && self.mode == MapCamera::Chase {
+        if flat && self.mode == MapCamera::Fpv {
             self.mode = MapCamera::Free;
         }
         self.fly = None;
@@ -252,13 +257,13 @@ impl SceneView {
         self.camera.map(|camera| camera.yaw)
     }
 
-    /// The camera turning north up, as tilted as it is. The chase camera looks ahead of the
-    /// aircraft: north up leaves it for the free one.
+    /// The camera turning north up, as tilted as it is. The follow and FPV cameras turn with
+    /// the aircraft: north up leaves them for the free one.
     pub(super) fn face_north(&mut self) {
         let Some(camera) = self.camera else {
             return;
         };
-        if self.mode == MapCamera::Chase {
+        if self.mode != MapCamera::Free {
             self.mode = MapCamera::Free;
         }
         self.fly = None;
@@ -453,6 +458,8 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
     // the top where the map is in 2D. Locked on the aircraft, the camera doesn't pan: every
     // drag turns it around the aircraft.
     let free = view.mode == MapCamera::Free;
+    // In the aircraft's place: nothing the user moves
+    let fpv = view.mode == MapCamera::Fpv;
     let modifier = ui.input(|i| i.modifiers.shift || i.modifiers.ctrl || i.modifiers.command);
     let still = view.glide.is_some();
     // A move of the user's stops the camera's flight where it is
@@ -462,8 +469,9 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
     if touched && !still {
         view.fly = None;
     }
-    if still {
-        // The map goes from 2D to 3D or back: no move of the user's
+    if still || fpv {
+        // The map goes from 2D to 3D or back, or the camera is the aircraft's: no move of the
+        // user's
     } else if response.dragged_by(PointerButton::Secondary)
         || response.dragged_by(PointerButton::Middle)
         || (response.dragged_by(PointerButton::Primary) && (modifier || !free))
@@ -484,7 +492,7 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
         camera.pitch = TOP;
     }
     let limits = ZOOM;
-    if response.hovered() && !still {
+    if response.hovered() && !still && !fpv {
         let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
         let factor = (-scroll * 0.002).exp() / pinch;
         if factor != 1.0 {
@@ -573,28 +581,26 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
         // The camera of the new mode, from where the old one left it
         view.fly = None;
         match view.mode {
-            MapCamera::Free => {}
-            MapCamera::Follow => camera.distance = camera.distance.min(FOLLOW_DISTANCE),
-            MapCamera::Chase => {
-                camera.distance = CHASE_DISTANCE;
-                camera.pitch = CHASE_PITCH;
-                view.offset = 0.0;
+            MapCamera::Free | MapCamera::Fpv => {}
+            MapCamera::Follow => {
+                // Turning from where it looks: at the angle it is from the aircraft's heading
+                camera.distance = camera.distance.min(FOLLOW_DISTANCE);
                 view.heading = aircraft.map(|pose| pose.yaw);
-                if let Some(pose) = aircraft {
-                    camera.yaw = pose.yaw.rem_euclid(std::f32::consts::TAU);
-                }
             }
         }
         view.applied = view.mode;
     }
     if let (Some(pose), true) = (aircraft, view.mode != MapCamera::Free) {
         camera.target = math::wide(pose.position);
-        if view.mode == MapCamera::Chase {
+        if view.mode == MapCamera::Follow && (still || camera.pitch >= TOP - FLAT) {
+            // In 2D, or on the way: north up stays, the heading kept to turn from in 3D
+            view.heading = Some(pose.yaw);
+        } else if view.mode == MapCamera::Follow {
             let dt = ui.input(|i| i.stable_dt).min(0.1);
             let heading = view.heading.unwrap_or(pose.yaw);
             // What the user turned since the last frame turns the camera from the heading
             view.offset = camera.yaw - heading;
-            let share = 1.0 - (-dt / CHASE_LAG).exp();
+            let share = 1.0 - (-dt / TURN_LAG).exp();
             let next = flight_scene::camera::turn_toward(heading, pose.yaw, share);
             view.heading = Some(next);
             camera.yaw = (next + view.offset).rem_euclid(std::f32::consts::TAU);
@@ -617,16 +623,38 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
             }
         }
     }
+    // In the aircraft's place, looking where its camera looks, else ahead of it
+    if let (Some(pose), true) = (aircraft, fpv) {
+        let (pitch, yaw) = pose
+            .gimbal
+            .map_or((FPV_PITCH, pose.yaw), |(pitch, yaw)| (-pitch, yaw));
+        // Never under the land, where the log or the elevation is off: on it, where it was
+        let at = pose.position;
+        let eye = [at[0], at[1], at[2].max(land_at(at) + FPV_CLEARANCE)];
+        *camera = OrbitCamera::looking_from(
+            math::wide(eye),
+            yaw.rem_euclid(std::f32::consts::TAU),
+            pitch.clamp(-FPV_STEEPEST, FPV_STEEPEST),
+            FPV_AHEAD,
+        );
+    }
     // Never under the land: against it, as MapLibre's camera stops on the terrain. Only the
-    // view is tilted: zooming into a slope and out again, the camera is tilted as it was.
+    // view is tilted: zooming into a slope and out again, the camera is tilted as it was. The
+    // aircraft's own camera is where the aircraft was, only raised onto the land.
     let camera = {
         let mut shown = *camera;
-        shown.keep_above(land_at, CLEARANCE);
+        if !fpv {
+            shown.keep_above(land_at, CLEARANCE);
+        }
         shown
     };
     view.shown_pitch = Some(camera.pitch);
     // Near the top the scene flattens into a 2D map
-    let stands = 1.0 - flatness(camera.pitch);
+    let stands = if fpv {
+        1.0
+    } else {
+        1.0 - flatness(camera.pitch)
+    };
 
     // The buildings rise as they come and as they are shown, and sink as they are hidden
     if view.is_moving() {
@@ -677,8 +705,11 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
     } else {
         Vec::new()
     };
+    // From the aircraft, the view as from its camera: no track
+    let shown = if fpv { TrackShown::Hidden } else { input.shown };
     let frame = Frame {
-        aircraft,
+        // Not in its own camera's view
+        aircraft: aircraft.filter(|_| !fpv),
         home: look::home_at(&ground, flight, input.playhead),
         fog: Some(fog),
         ground: ground.clone(),
@@ -696,12 +727,12 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
             .filter(|(_, risen)| *risen > 0.0)
             .collect(),
         track: track.clone(),
-        shown: input.shown,
+        shown,
         camera,
         size: pixels,
         style: {
             let mut style = look::style(pixels_per_point);
-            style.curtain_shown = stands;
+            style.curtain_shown = if fpv { 0.0 } else { stands };
             style
         },
     };
@@ -729,7 +760,7 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
         .interact_pointer_pos()
         .filter(|_| response.clicked());
     let hover = response.hover_pos().filter(|_| !response.dragged());
-    let picked = |at: Pos2| overlay::pick(&camera, &track, rect, at, input.shown);
+    let picked = |at: Pos2| overlay::pick(&camera, &track, rect, at, shown);
     if let Some(at) = pointer {
         return picked(at);
     }
@@ -856,9 +887,9 @@ mod tests {
         // Tilted by the user
         view.camera.as_mut().unwrap().pitch = 1.0;
         assert!(!view.is_flat());
-        // To 2D from the controls: the camera goes to the top and north up, the chase is left
+        // To 2D from the controls: the camera goes to the top and north up, the FPV is left
         view.camera.as_mut().unwrap().yaw = 1.0;
-        view.mode = MapCamera::Chase;
+        view.mode = MapCamera::Fpv;
         view.glide_flat(true);
         assert!(view.is_flat() && view.mode == MapCamera::Free);
         let glide = view.glide.unwrap();
@@ -884,11 +915,19 @@ mod tests {
         let mut camera = OrbitCamera::top([0.0; 3], 100.0);
         (camera.yaw, camera.pitch) = (2.0, 0.9);
         view.camera = Some(camera);
-        view.mode = MapCamera::Chase;
+        view.mode = MapCamera::Follow;
         view.face_north();
         let glide = view.glide.unwrap();
         assert_eq!((glide.pitch, glide.yaw), ((0.9, 0.9), Some((2.0, 0.0))));
         assert_eq!(view.mode, MapCamera::Free);
         assert!(!view.is_flat());
+        // The aircraft's own camera too
+        view.mode = MapCamera::Fpv;
+        view.face_north();
+        assert_eq!(view.mode, MapCamera::Free);
+        // In 2D the follow camera stays, north up
+        view.mode = MapCamera::Follow;
+        view.glide_flat(true);
+        assert_eq!(view.mode, MapCamera::Follow);
     }
 }

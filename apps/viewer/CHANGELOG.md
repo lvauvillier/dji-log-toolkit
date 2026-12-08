@@ -43,6 +43,8 @@ All notable changes to the viewer are documented in this file. The viewer has it
 - Map controls as on web maps, fit for small maps: a stack of buttons down the right side (zoom, fit, camera, layers, 2D/3D, compass), a compact layers' panel with the map's paint side by side and a list for the track, then switches for the buildings and the sticks, and the legend choosing what the colors show; on a small map the zoom, then the camera and the 2D/3D switch, move into the panel
 - The track always smoothed, the Smooth track choice gone
 - Map: no more blurry roads hundreds of meters wide flashing on the land while its tiles come, a tile waiting for its own drawn from its parent's data at its own zoom
+- Follow camera turning with the aircraft's heading in 3D, at the angle the user sets, north up in 2D
+- FPV camera for the 3D map: the view from the aircraft, looking where its gimbal looks, nothing to move by hand, without the aircraft nor the track, never under the land
 - Map zoom toward the pointer with the wheel or a pinch, the land under it staying under it, as on web maps
 - The 3D camera never goes under the land, in every camera: tilting down against a mountain, it stops on it, as MapLibre's; only the view is tilted over the land, so zooming into a slope and out again gives back the tilt it had
 - Zooming out, the sharp tiles there stay until the coarser ones come, instead of the land turning blurry for a moment

@@ -931,7 +931,7 @@ mod tests {
             units: Units::Imperial,
             sticks: false,
             map_3d: true,
-            map_camera: MapCamera::Chase,
+            map_camera: MapCamera::Fpv,
             map_buildings: false,
             map_basemap: Basemap::Map,
             ..ViewerState::default()
@@ -942,7 +942,7 @@ mod tests {
         assert_eq!(back.units, Units::Imperial);
         assert!(!back.sticks);
         assert!(back.map_3d);
-        assert_eq!(back.map_camera, MapCamera::Chase);
+        assert_eq!(back.map_camera, MapCamera::Fpv);
         assert!(!back.map_buildings);
         assert_eq!(back.map_basemap, Basemap::Map);
         assert!(back.layouts.is_none());

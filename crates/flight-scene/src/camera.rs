@@ -77,6 +77,20 @@ impl OrbitCamera {
         math::scale([-sy * cp, -cy * cp, sp], self.distance)
     }
 
+    /// From a point, looking to `yaw` and down by `pitch` (up where negative), as a camera on
+    /// the aircraft: its target `distance` meters ahead, as far as the view goes from it
+    pub fn looking_from(eye: DVec3, yaw: f32, pitch: f32, distance: f32) -> Self {
+        let mut camera = OrbitCamera {
+            target: eye,
+            yaw,
+            pitch,
+            distance,
+        };
+        let back = camera.back();
+        camera.target = [0, 1, 2].map(|k| eye[k] - f64::from(back[k]));
+        camera
+    }
+
     /// Where it is
     pub fn eye(&self) -> DVec3 {
         let back = self.back();
@@ -339,6 +353,35 @@ mod tests {
         let far = seen([512_000.0, -384_000.0, 10.0]);
         let off = (far[0] - near[0]).hypot(far[1] - near[1]);
         assert!(off < 0.05, "{off} pixels off");
+    }
+
+    #[test]
+    fn a_camera_on_the_aircraft_is_where_it_is_and_looks_where_its_camera_does() {
+        let at = [1200.0, -300.0, 85.0];
+        // Looking east, 30 degrees down
+        let camera = OrbitCamera::looking_from(
+            at,
+            std::f32::consts::FRAC_PI_2,
+            std::f32::consts::FRAC_PI_6,
+            100.0,
+        );
+        let eye = camera.eye();
+        assert!((0..3).all(|k| (eye[k] - at[k]).abs() < 1e-3), "{eye:?}");
+        let ahead = math::between(eye, camera.target);
+        assert!(
+            ahead[0] > 80.0 && ahead[1].abs() < 1e-3 && ahead[2] < -45.0,
+            "{ahead:?}"
+        );
+        // What it looks at is in the middle of the view
+        let point = [at[0] as f32 + 50.0, at[1] as f32, at[2] as f32 - 28.87];
+        let [x, y] = camera.project(point, [1600.0, 1000.0]).unwrap();
+        assert!(
+            (x - 800.0).abs() < 1.0 && (y - 500.0).abs() < 1.0,
+            "{x} {y}"
+        );
+        // Looking up, the sky
+        let up = OrbitCamera::looking_from(at, 0.0, -0.3, 100.0);
+        assert!(up.target[2] > at[2]);
     }
 
     #[test]

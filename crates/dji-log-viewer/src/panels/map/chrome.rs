@@ -237,7 +237,7 @@ fn layers(ui: &mut Ui, view: &mut MapView, switches: Switches, stacked: &[Contro
         }
     }
     if !stacked.contains(&Control::Camera) {
-        let labels = ["Free", "Follow", "Chase"];
+        let labels = ["Free", "Follow", "FPV"];
         let selected = MapCamera::ALL
             .iter()
             .position(|&c| c == view.scene.mode)
