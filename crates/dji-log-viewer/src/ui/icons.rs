@@ -39,6 +39,12 @@ pub enum Icon {
     Info,
     /// An arrow out of a tray, to export
     Export,
+    /// A minus, to take away
+    Remove,
+    /// Sheets stacked, for what a map shows
+    Layers,
+    /// A film camera, for how a view's camera moves
+    Camera,
 }
 
 /// Paints `icon` in the square `rect`. A translucent color is first made opaque over the panel
@@ -200,6 +206,15 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             ring(5.5, 18.5, 3.0),
             ring(18.5, 18.5, 3.0),
             filled(&[(10.0, 10.0), (14.0, 10.0), (14.0, 14.0), (10.0, 14.0)]),
+        ],
+        Icon::Remove => vec![line(&[(5.0, 12.0), (19.0, 12.0)])],
+        Icon::Layers => vec![
+            closed(&[(12.0, 4.0), (21.0, 9.0), (12.0, 14.0), (3.0, 9.0)]),
+            line(&[(3.0, 13.5), (12.0, 18.5), (21.0, 13.5)]),
+        ],
+        Icon::Camera => vec![
+            closed(&[(3.0, 7.0), (15.0, 7.0), (15.0, 17.0), (3.0, 17.0)]),
+            closed(&[(15.0, 10.5), (21.0, 7.5), (21.0, 16.5), (15.0, 13.5)]),
         ],
         Icon::Fit => vec![
             line(&[(4.0, 9.0), (4.0, 4.0), (9.0, 4.0)]),

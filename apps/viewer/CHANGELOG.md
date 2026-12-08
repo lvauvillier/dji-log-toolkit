@@ -37,3 +37,8 @@ All notable changes to the viewer are documented in this file. The viewer has it
 - Buildings: courtyards left open, with their walls inside, and no more roofs spilling over the streets where a building's outline is cut at the edge of its tile
 - 3D terrain: tiles stitched to their coarser neighbors, so no steps show where zooms or elevations of other sharpness meet, and buildings stand on ground as sharp as the land drawn around them, no more pierced by it
 - 3D map far from the takeoff: no more shaking tiles up close, nor buildings with their roofs cut in combs, hundreds or thousands of kilometers away
+- Map compass in the controls: its needle points north, flat however the map is tilted, and a click turns the map north up
+- Fit the track: the camera flies there instead of jumping, and a double click on the map does the same; any move of the user's stops it
+- Map credits folded into a round info button in the bottom-right corner, as on web maps: folded at first, a click opens or folds them
+- Map controls as on web maps, fit for small maps: a stack of buttons down the right side (zoom, fit, camera, layers, 2D/3D, compass), the layers' panel for the map, buildings, track and sticks, and the legend choosing what the colors show; on a small map the zoom, then the camera and the 2D/3D switch, move into the panel
+- The track always smoothed, the Smooth track choice gone

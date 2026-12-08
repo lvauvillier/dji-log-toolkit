@@ -62,6 +62,10 @@ const FLAT: f32 = 0.01;
 const SNAP: f32 = 0.06;
 /// Seconds from 2D to 3D or back
 const GLIDE: f64 = 1.2;
+/// Seconds the camera takes to fly to the whole track
+const FLY: f64 = 1.2;
+/// Seconds a step of the zoom buttons takes
+const STEP: f64 = 0.3;
 
 /// How flat the scene is drawn for a tilt: 0 as it stands, 1 from the top, as a 2D map
 fn flatness(pitch: f32) -> f32 {
@@ -87,6 +91,21 @@ struct Glide {
     /// The turn it started from and the one it goes to; none leaves the turn as it is
     yaw: Option<(f32, f32)>,
 }
+/// The camera flying to another view, as web maps ease to one: its target in a line, its distance
+/// by the same factor at each step, its turn the short way round. The user's first move stops it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Fly {
+    /// When it started: at its first frame
+    started: Option<f64>,
+    from: OrbitCamera,
+    to: OrbitCamera,
+    /// How long it takes
+    seconds: f64,
+    /// Only nearer or further: the rest of the camera goes on moving as it does, with the
+    /// aircraft or the user
+    zoom_only: bool,
+}
+
 /// Seconds the buildings take to rise from the ground, or to sink into it
 const RISE: f32 = 0.8;
 
@@ -134,8 +153,11 @@ pub struct SceneView {
     /// The chase camera's heading, smoothed, and how far the user turned it from there
     heading: Option<f32>,
     offset: f32,
-    /// While the camera tilts to 2D or to 3D
+    /// While the camera tilts to 2D or to 3D, or turns north up
     glide: Option<Glide>,
+    /// While the camera flies to the whole track, and whether it is asked to
+    fly: Option<Fly>,
+    fit: bool,
     /// Whether a new camera looks straight down, as a 2D map, or is tilted
     flat: bool,
 }
@@ -167,6 +189,8 @@ impl SceneView {
             heading: None,
             offset: 0.0,
             glide: None,
+            fly: None,
+            fit: false,
             flat: false,
         }
     }
@@ -184,6 +208,7 @@ impl SceneView {
     pub(super) fn set_flat(&mut self, flat: bool) {
         self.flat = flat;
         self.glide = None;
+        self.fly = None;
         if let Some(camera) = &mut self.camera {
             if flat {
                 (camera.pitch, camera.yaw) = (TOP, 0.0);
@@ -206,10 +231,51 @@ impl SceneView {
         if flat && self.mode == MapCamera::Chase {
             self.mode = MapCamera::Free;
         }
+        self.fly = None;
         self.glide = Some(Glide {
             started: None,
             pitch: (camera.pitch, if flat { TOP } else { TILT }),
             yaw: flat.then_some((camera.yaw, 0.0)),
+        });
+    }
+
+    /// Where the camera looks, in radians clockwise from the north
+    pub(super) fn heading(&self) -> Option<f32> {
+        self.camera.map(|camera| camera.yaw)
+    }
+
+    /// The camera turning north up, as tilted as it is. The chase camera looks ahead of the
+    /// aircraft: north up leaves it for the free one.
+    pub(super) fn face_north(&mut self) {
+        let Some(camera) = self.camera else {
+            return;
+        };
+        if self.mode == MapCamera::Chase {
+            self.mode = MapCamera::Free;
+        }
+        self.fly = None;
+        let pitch = self.glide.map_or(camera.pitch, |glide| glide.pitch.1);
+        self.glide = Some(Glide {
+            started: None,
+            pitch: (camera.pitch, pitch),
+            yaw: Some((camera.yaw, 0.0)),
+        });
+    }
+
+    /// Nearer for a factor below 1, further above, as the zoom buttons of web maps: in a short
+    /// glide, from where the last step goes when steps come one after the other
+    pub(super) fn zoom_by(&mut self, factor: f32) {
+        let Some(camera) = self.camera else {
+            return;
+        };
+        let mut to = self.fly.map_or(camera, |fly| fly.to);
+        to.zoom(factor, ZOOM);
+        self.fly = Some(Fly {
+            started: None,
+            from: camera,
+            to,
+            seconds: STEP,
+            zoom_only: true,
         });
     }
 
@@ -232,6 +298,8 @@ impl SceneView {
             || self.store.is_busy()
             || self.is_moving()
             || self.glide.is_some()
+            || self.fly.is_some()
+            || self.fit
     }
 
     /// Whether the buildings stand
@@ -246,11 +314,13 @@ impl SceneView {
         self.risen != target || up && self.store.buildings.values().any(|built| built.risen < 1.0)
     }
 
-    /// Back to the view of the whole track, in 2D or tilted as it was, the camera free again
+    /// Back to the view of the whole track, in 2D or tilted as it was, the camera free again:
+    /// flying there from where it is
     pub fn reset_camera(&mut self) {
         self.flat = self.is_flat();
         self.glide = None;
-        self.camera = None;
+        self.fly = None;
+        self.fit = self.camera.is_some();
         self.mode = MapCamera::Free;
     }
 
@@ -377,6 +447,13 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
     let free = view.mode == MapCamera::Free;
     let modifier = ui.input(|i| i.modifiers.shift || i.modifiers.ctrl || i.modifiers.command);
     let still = view.glide.is_some();
+    // A move of the user's stops the camera's flight where it is
+    let touched = response.dragged()
+        || response.hovered()
+            && ui.input(|i| i.smooth_scroll_delta.y != 0.0 || i.zoom_delta() != 1.0);
+    if touched && !still {
+        view.fly = None;
+    }
     if still {
         // The map goes from 2D to 3D or back: no move of the user's
     } else if response.dragged_by(PointerButton::Secondary)
@@ -407,7 +484,33 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
     // The whole track, in the free camera only: the others stay on the aircraft until the user
     // leaves them from the controls
     if response.double_clicked() && free && !still {
-        *camera = whole(camera.pitch >= TOP - FLAT);
+        view.flat = camera.pitch >= TOP - FLAT;
+        view.fit = true;
+    }
+    if std::mem::take(&mut view.fit) {
+        view.fly = Some(Fly {
+            started: None,
+            from: *camera,
+            to: whole(view.flat),
+            seconds: FLY,
+            zoom_only: false,
+        });
+    }
+    if let Some(fly) = &mut view.fly {
+        let now = ui.input(|i| i.time);
+        let started = *fly.started.get_or_insert(now);
+        let progress = ((now - started) / fly.seconds).clamp(0.0, 1.0);
+        let between = fly.from.between(&fly.to, ease_in_out(progress) as f32);
+        if fly.zoom_only {
+            camera.distance = between.distance;
+        } else {
+            *camera = between;
+        }
+        if progress >= 1.0 {
+            view.fly = None;
+        } else {
+            ui.ctx().request_repaint();
+        }
     }
     // A step to 2D or to 3D
     if let Some(glide) = &mut view.glide {
@@ -432,6 +535,7 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
     let aircraft = look::pose_at(&ground, &track, flight, input.playhead);
     if view.applied != view.mode {
         // The camera of the new mode, from where the old one left it
+        view.fly = None;
         match view.mode {
             MapCamera::Free => {}
             MapCamera::Follow => camera.distance = camera.distance.min(FOLLOW_DISTANCE),
@@ -718,9 +822,27 @@ mod tests {
         view.set_flat(false);
         assert!(!view.is_flat() && view.glide.is_none());
         assert_eq!(view.camera.unwrap().pitch, TILT);
-        // The whole track again keeps the dimension
+        // The whole track again keeps the dimension, the camera flying there
         view.set_flat(true);
         view.reset_camera();
-        assert!(view.is_flat() && view.camera.is_none());
+        assert!(view.is_flat() && view.fit && view.camera.is_some());
+    }
+
+    #[test]
+    fn the_compass_turns_the_map_north_up_as_tilted_as_it_is() {
+        let ctx = egui::Context::default();
+        let mut view = SceneView::new(&ctx, None, None, None);
+        // No camera yet: nothing to turn
+        view.face_north();
+        assert!(view.glide.is_none() && view.heading().is_none());
+        let mut camera = OrbitCamera::top([0.0; 3], 100.0);
+        (camera.yaw, camera.pitch) = (2.0, 0.9);
+        view.camera = Some(camera);
+        view.mode = MapCamera::Chase;
+        view.face_north();
+        let glide = view.glide.unwrap();
+        assert_eq!((glide.pitch, glide.yaw), ((0.9, 0.9), Some((2.0, 0.0))));
+        assert_eq!(view.mode, MapCamera::Free);
+        assert!(!view.is_flat());
     }
 }

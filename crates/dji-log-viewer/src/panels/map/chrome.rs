@@ -1,0 +1,583 @@
+//! What the map shows over its scene, as web maps do: a stack of controls down its right side,
+//! the layers' panel one of them opens, the legend of the track's colors, the sticks and the
+//! credits. On a small map the controls that matter least leave the stack for the panel.
+
+use egui::{
+    vec2, Align, CornerRadius, CursorIcon, Frame, Layout, Margin, Pos2, Rect, Sense, Shape, Stroke,
+    Ui, UiBuilder, Vec2,
+};
+use flight_session::Session;
+
+use super::{ramp, Basemap, ColorBy, MapCamera, MapView, Shown, Switches, TileServer, Track};
+use crate::theme;
+use crate::ui::icons::{self, Icon};
+use crate::ui::widgets;
+use crate::units::Units;
+
+/// The side of a control of the stack, the gap between two and their margin from the map's edge
+const SIDE: f32 = 30.0;
+const GAP: f32 = 6.0;
+const MARGIN: f32 = 10.0;
+/// Room left at the bottom of the map for the legend and the credits
+const BOTTOM: f32 = 44.0;
+
+/// A control of the stack, from the top
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Control {
+    /// Nearer and further, two buttons
+    Zoom,
+    Fit,
+    /// How the camera moves with the aircraft
+    Camera,
+    /// What the map shows, in a panel
+    Layers,
+    /// To 2D or to 3D
+    Dimension,
+    Compass,
+}
+
+impl Control {
+    fn height(self) -> f32 {
+        if self == Control::Zoom {
+            2.0 * SIDE
+        } else {
+            SIDE
+        }
+    }
+}
+
+/// The controls that fit in `height` points, from the top: the zoom first left out, then the
+/// camera, the dimension and the compass, those two into the layers' panel. Fit and the layers
+/// stay.
+fn stack(height: f32) -> Vec<Control> {
+    use Control::*;
+    let mut shown = vec![Zoom, Fit, Camera, Layers, Dimension, Compass];
+    let need = |shown: &[Control]| {
+        shown.iter().map(|c| c.height()).sum::<f32>() + GAP * (shown.len() - 1) as f32
+    };
+    for leaving in [Zoom, Camera, Dimension, Compass] {
+        if need(&shown) <= height {
+            break;
+        }
+        shown.retain(|&c| c != leaving);
+    }
+    shown
+}
+
+/// The overlays of the map: the legend, the sticks, the credits and the controls
+pub(super) fn chrome(
+    ui: &mut Ui,
+    view: &mut MapView,
+    session: &Session,
+    units: Units,
+    switches: Switches,
+    rect: Rect,
+) {
+    let (Some(flight), Some(track)) = (session.flight(), view.track.as_ref()) else {
+        return;
+    };
+    let mut color_by = view.color_by;
+    legend(ui, rect, track, units, &mut color_by);
+    view.color_by = color_by;
+    if view.sticks {
+        crate::panels::sticks::overlay(ui, rect, flight, session.playhead());
+    }
+    let credits: Vec<TileServer> = view.scene.servers().into_iter().cloned().collect();
+    attribution(ui, rect, &credits, &mut view.credits_open);
+    controls(ui, view, rect, switches);
+}
+
+/// The stack of controls down the map's right side
+fn controls(ui: &mut Ui, view: &mut MapView, map: Rect, switches: Switches) {
+    let shown = stack(map.height() - 2.0 * MARGIN - BOTTOM);
+    let left = map.right() - MARGIN - SIDE;
+    let mut top = map.top() + MARGIN;
+    for control in &shown {
+        let rect = Rect::from_min_size(Pos2::new(left, top), Vec2::new(SIDE, control.height()));
+        top += control.height() + GAP;
+        match control {
+            Control::Zoom => {
+                plate(ui, rect);
+                let (upper, lower) = rect.split_top_bottom_at_fraction(0.5);
+                ui.painter().hline(
+                    rect.x_range().shrink(6.0),
+                    rect.center().y,
+                    Stroke::new(1.0, theme::line()),
+                );
+                if icon_button(ui, upper, "map_zoom_in", Icon::Add, "Zoom in", false).clicked() {
+                    view.scene.zoom_by(0.5);
+                }
+                if icon_button(ui, lower, "map_zoom_out", Icon::Remove, "Zoom out", false).clicked()
+                {
+                    view.scene.zoom_by(2.0);
+                }
+            }
+            Control::Fit => {
+                plate(ui, rect);
+                if icon_button(ui, rect, "map_fit", Icon::Fit, "Fit the track", false).clicked() {
+                    view.scene.reset_camera();
+                }
+            }
+            Control::Dimension => {
+                plate(ui, rect);
+                let three_d = view.three_d();
+                let (label, tooltip) = if three_d {
+                    ("2D", "Switch to 2D")
+                } else {
+                    ("3D", "Switch to 3D")
+                };
+                if text_button(ui, rect, "map_dimension", label, tooltip).clicked() {
+                    view.switch_dimension(!three_d);
+                }
+            }
+            Control::Compass => compass(ui, view, rect),
+            Control::Camera => {
+                plate(ui, rect);
+                // Lit while it moves with the aircraft
+                let locked = view.scene.mode != MapCamera::Free;
+                let response = icon_button(ui, rect, "map_camera", Icon::Camera, "Camera", locked);
+                egui::Popup::menu(&response)
+                    .gap(GAP)
+                    .align(egui::RectAlign::LEFT_START)
+                    .frame(widgets::popup_frame())
+                    .show(|ui| {
+                        ui.set_width(150.0);
+                        ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+                        for mode in MapCamera::ALL {
+                            let chosen = view.scene.mode == mode;
+                            if widgets::menu_row(ui, None, mode.label(), None, chosen).clicked() {
+                                view.scene.mode = mode;
+                            }
+                        }
+                    });
+            }
+            Control::Layers => {
+                plate(ui, rect);
+                let response = icon_button(ui, rect, "map_layers", Icon::Layers, "Layers", false);
+                egui::Popup::menu(&response)
+                    .gap(GAP)
+                    .align(egui::RectAlign::LEFT_START)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    // Rows of their own, not of a menu: room around them
+                    .frame(widgets::popup_frame().inner_margin(Margin::symmetric(10, 8)))
+                    .show(|ui| layers(ui, view, switches, &shown));
+            }
+        }
+    }
+}
+
+/// What the map shows, each as a row of choices side by side; and the dimension and the camera
+/// when the stack has no room for them
+fn layers(ui: &mut Ui, view: &mut MapView, switches: Switches, stacked: &[Control]) {
+    const NAMES: [&str; 6] = ["View", "Camera", "Map", "Buildings", "Track", "Sticks"];
+    // The choices in a column, after the longest name and a gap
+    let font = theme::mono(12.0);
+    let label_width = NAMES
+        .iter()
+        .map(|name| {
+            ui.painter()
+                .layout_no_wrap((*name).to_owned(), font.clone(), theme::ink_3())
+                .size()
+                .x
+        })
+        .fold(0.0, f32::max)
+        + 16.0;
+    ui.spacing_mut().item_spacing = vec2(0.0, 6.0);
+    // Each row its own id: two rows may offer the same choices
+    let row = |ui: &mut Ui, label: &str, options: &[&str], selected: usize| {
+        ui.push_id(label, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let (rect, _) =
+                    ui.allocate_exact_size(vec2(label_width, SIDE - 6.0), Sense::hover());
+                ui.painter().text(
+                    rect.left_center(),
+                    egui::Align2::LEFT_CENTER,
+                    label,
+                    font.clone(),
+                    theme::ink_3(),
+                );
+                widgets::segmented_sized(ui, options, selected, 12.0, SIDE - 6.0)
+            })
+            .inner
+        })
+        .inner
+    };
+    if !stacked.contains(&Control::Dimension) {
+        if let Some(index) = row(ui, "View", &["2D", "3D"], usize::from(view.three_d())) {
+            view.switch_dimension(index == 1);
+        }
+    }
+    if !stacked.contains(&Control::Camera) {
+        let labels = ["Free", "Follow", "Chase"];
+        let selected = MapCamera::ALL
+            .iter()
+            .position(|&c| c == view.scene.mode)
+            .unwrap_or(0);
+        if let Some(index) = row(ui, "Camera", &labels, selected) {
+            view.scene.mode = MapCamera::ALL[index];
+        }
+    }
+    if view.scene.has_map() {
+        let labels = Basemap::ALL.map(Basemap::label);
+        let selected = Basemap::ALL
+            .iter()
+            .position(|&b| b == view.scene.basemap)
+            .unwrap_or(0);
+        if let Some(index) = row(ui, "Map", &labels, selected) {
+            view.scene.basemap = Basemap::ALL[index];
+        }
+    }
+    let shown = usize::from(!view.scene.show_buildings);
+    if let Some(index) = row(ui, "Buildings", &["Shown", "Hidden"], shown) {
+        view.scene.show_buildings = index == 0;
+    }
+    let labels = Shown::ALL.map(Shown::label);
+    let selected = Shown::ALL
+        .iter()
+        .position(|&s| s == view.shown)
+        .unwrap_or(0);
+    if let Some(index) = row(ui, "Track", &labels, selected) {
+        view.shown = Shown::ALL[index];
+    }
+    if switches.sticks {
+        if let Some(index) = row(
+            ui,
+            "Sticks",
+            &["Shown", "Hidden"],
+            usize::from(!view.sticks),
+        ) {
+            view.sticks = index == 0;
+        }
+    }
+}
+
+/// The plate under a control: as the other overlays
+fn plate(ui: &Ui, rect: Rect) {
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(theme::CONTROL_RADIUS + 3),
+        theme::panel().gamma_multiply(0.92),
+        Stroke::new(1.0, theme::line()),
+        egui::StrokeKind::Inside,
+    );
+}
+
+/// A button over its plate: washed under the pointer, `lit` in the accent
+fn button(ui: &Ui, rect: Rect, id: &str, tooltip: &str) -> egui::Response {
+    let response = ui
+        .interact(rect, ui.scope_id().with(id), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(tooltip);
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
+    if response.hovered() || open {
+        ui.painter().rect_filled(
+            rect.shrink(3.0),
+            CornerRadius::same(theme::CONTROL_RADIUS),
+            theme::wash_hover(),
+        );
+    }
+    response
+}
+
+fn icon_button(
+    ui: &Ui,
+    rect: Rect,
+    id: &str,
+    icon: Icon,
+    tooltip: &str,
+    lit: bool,
+) -> egui::Response {
+    let response = button(ui, rect, id, tooltip);
+    let ink = if lit {
+        theme::accent()
+    } else if response.hovered() {
+        theme::ink()
+    } else {
+        theme::ink_2()
+    };
+    icons::paint(
+        ui.painter(),
+        Rect::from_center_size(rect.center(), Vec2::splat(16.0)),
+        icon,
+        ink,
+    );
+    response
+}
+
+fn text_button(ui: &Ui, rect: Rect, id: &str, text: &str, tooltip: &str) -> egui::Response {
+    let response = button(ui, rect, id, tooltip);
+    let ink = if response.hovered() {
+        theme::ink()
+    } else {
+        theme::ink_2()
+    };
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        text,
+        theme::mono(12.0),
+        ink,
+    );
+    response
+}
+
+/// The compass, round: its needle points north on the map, flat on the screen however the map
+/// is tilted. A click turns the map north up.
+fn compass(ui: &mut Ui, view: &mut MapView, rect: Rect) {
+    let Some(yaw) = view.scene.heading() else {
+        return;
+    };
+    let (center, radius) = (rect.center(), SIDE / 2.0);
+    let response = ui
+        .interact(rect, ui.scope_id().with("map_compass"), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text("Face north");
+    if response.clicked() {
+        view.scene.face_north();
+    }
+    let painter = ui.painter();
+    painter.circle(
+        center,
+        radius - 0.5,
+        theme::panel().gamma_multiply(0.92),
+        Stroke::new(1.0, theme::line()),
+    );
+    if response.hovered() {
+        painter.circle_filled(center, radius - 3.0, theme::wash_hover());
+    }
+    // The north and the east, turned by where the camera looks
+    let (sin, cos) = yaw.sin_cos();
+    let north = Vec2::new(-sin, -cos);
+    let east = Vec2::new(cos, -sin);
+    let (long, wide) = (radius - 5.0, 3.5);
+    let tip = center + north * long;
+    let tail = center - north * long;
+    let (west_side, east_side) = (center - east * wide, center + east * wide);
+    // Clockwise on the screen, as egui fills them
+    painter.add(Shape::convex_polygon(
+        vec![tip, east_side, west_side],
+        theme::error(),
+        Stroke::NONE,
+    ));
+    painter.add(Shape::convex_polygon(
+        vec![tail, west_side, east_side],
+        theme::ink_3(),
+        Stroke::NONE,
+    ));
+}
+
+fn overlay_frame() -> Frame {
+    Frame::new()
+        .fill(theme::panel().gamma_multiply(0.92))
+        .stroke(Stroke::new(1.0, theme::line()))
+        // The radius of the controls inside, plus the margin, so that their washes follow it
+        .corner_radius(CornerRadius::same(theme::CONTROL_RADIUS + 3))
+        .inner_margin(Margin::same(3))
+}
+
+/// The gradient and its range, bottom left: a click on it chooses what the colors show
+fn legend(ui: &mut Ui, map: Rect, track: &Track, units: Units, color_by_now: &mut ColorBy) {
+    let Some((lo, hi)) = track.range else {
+        return;
+    };
+    let area = map.shrink(10.0);
+    ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(area)
+            .layout(Layout::bottom_up(Align::Min)),
+        |ui| {
+            // As high as the controls, and in their type
+            let shown = overlay_frame()
+                .inner_margin(Margin::symmetric(8, 3))
+                .show(ui, |ui| {
+                    ui.spacing_mut().interact_size.y = widgets::COMPACT_HEIGHT;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let font = theme::mono(12.0);
+                        ui.label(
+                            egui::RichText::new(track.color_by.label())
+                                .font(font.clone())
+                                .color(theme::ink_3()),
+                        );
+                        let label = |v: f32| match track.quantity {
+                            Some(q) => format!(
+                                "{} {}",
+                                widgets::number(units.convert(q, f64::from(v)), 1),
+                                units.unit(q)
+                            ),
+                            None => widgets::number(f64::from(v), 1),
+                        };
+                        ui.label(
+                            egui::RichText::new(label(lo))
+                                .font(font.clone())
+                                .color(theme::ink_2()),
+                        );
+                        let (bar, _) =
+                            ui.allocate_exact_size(vec2(96.0, 6.0), egui::Sense::hover());
+                        let steps = 32;
+                        for i in 0..steps {
+                            let f0 = i as f32 / steps as f32;
+                            let f1 = (i + 1) as f32 / steps as f32;
+                            let cell = Rect::from_x_y_ranges(
+                                bar.left() + bar.width() * f0..=bar.left() + bar.width() * f1,
+                                bar.y_range(),
+                            );
+                            ui.painter().rect_filled(cell, 0.0, ramp((f0 + f1) / 2.0));
+                        }
+                        ui.label(
+                            egui::RichText::new(label(hi))
+                                .font(font)
+                                .color(theme::ink_2()),
+                        );
+                        // A list opens on a click: what the colors show
+                        let (mark, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                        widgets::chevron(ui.painter(), mark.center(), theme::ink_3());
+                    });
+                });
+            let response = shown
+                .response
+                .interact(Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text("What the colors show");
+            egui::Popup::menu(&response)
+                .gap(4.0)
+                .align(egui::RectAlign::TOP_START)
+                .frame(widgets::popup_frame())
+                .show(|ui| {
+                    ui.set_width(140.0);
+                    ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+                    for color_by in ColorBy::ALL {
+                        let chosen = *color_by_now == color_by;
+                        if widgets::menu_row(ui, None, color_by.label(), None, chosen).clicked() {
+                            *color_by_now = color_by;
+                        }
+                    }
+                });
+        },
+    );
+}
+
+/// The credits of the map's sources in the bottom-right corner, as web maps fold them: a round
+/// info button, and beside it, when open, the credits in a pill that ends with it. A click on the
+/// button opens or folds them.
+fn attribution(ui: &mut Ui, map: Rect, servers: &[TileServer], open: &mut bool) {
+    if servers.is_empty() {
+        return;
+    }
+    let side = widgets::COMPACT_HEIGHT - 4.0;
+    let button = Rect::from_min_size(
+        map.right_bottom() - Vec2::splat(6.0 + side),
+        Vec2::splat(side),
+    );
+    let response = ui
+        .interact(button, ui.scope_id().with("map_credits"), Sense::click())
+        .on_hover_text(if *open { "Hide the credits" } else { "Credits" });
+    if response.clicked() {
+        *open = !*open;
+    }
+    let fill = theme::panel().gamma_multiply(0.92);
+    let stroke = Stroke::new(1.0, theme::line());
+    let rounding = CornerRadius::same((side / 2.0).ceil() as u8);
+    if *open {
+        let font = theme::body(10.0);
+        let gap = 8.0;
+        let width: f32 = servers
+            .iter()
+            .map(|server| {
+                ui.painter()
+                    .layout_no_wrap(server.credit.clone(), font.clone(), theme::ink_3())
+                    .size()
+                    .x
+            })
+            .sum::<f32>()
+            + gap * (servers.len() - 1) as f32;
+        // From the left of the map at most: wider, the credits are cut
+        let left = (button.left() - 6.0 - width - 10.0).max(map.left() + 6.0);
+        let pill = Rect::from_min_max(Pos2::new(left, button.top()), button.max);
+        ui.painter()
+            .rect(pill, rounding, fill, stroke, egui::StrokeKind::Inside);
+        let text = Rect::from_min_max(
+            Pos2::new(left + 10.0, button.top()),
+            Pos2::new(button.left() - 6.0, button.bottom()),
+        );
+        ui.scope_builder(
+            UiBuilder::new()
+                .max_rect(text)
+                .layout(Layout::left_to_right(Align::Center)),
+            |ui| {
+                ui.set_clip_rect(text.intersect(ui.clip_rect()));
+                ui.spacing_mut().item_spacing.x = gap;
+                // The map's own first, the imagery's last
+                for server in servers.iter().rev() {
+                    credit_link(ui, server);
+                }
+            },
+        );
+    }
+    let painter = ui.painter();
+    if !*open {
+        // The same shape as the pill, folded to the button: the same height and edge
+        painter.rect(button, rounding, fill, stroke, egui::StrokeKind::Inside);
+    }
+    if response.hovered() {
+        painter.circle_filled(button.center(), side / 2.0 - 2.0, theme::wash_hover());
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let ink = if response.hovered() || *open {
+        theme::ink()
+    } else {
+        theme::ink_2()
+    };
+    crate::ui::icons::paint(painter, button.shrink(3.0), Icon::Info, ink);
+}
+
+/// A credit that opens its page, if it has one: lighter under the pointer, without the
+/// underline of a link
+fn credit_link(ui: &mut Ui, server: &TileServer) {
+    let text = server.credit.clone();
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.clone(), theme::body(10.0), theme::ink_3());
+    let link = !server.credit_url.is_empty();
+    let sense = if link {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(galley.size(), sense);
+    let color = if link && response.hovered() {
+        theme::ink()
+    } else {
+        theme::ink_3()
+    };
+    ui.painter().galley(rect.min, galley, color);
+    if !link {
+        return;
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, &text));
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if response.clicked() {
+        ui.ctx()
+            .open_url(egui::OpenUrl::new_tab(server.credit_url.clone()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_small_map_keeps_fit_and_the_layers_and_leaves_out_the_zoom_first() {
+        use Control::*;
+        assert_eq!(
+            stack(400.0),
+            vec![Zoom, Fit, Camera, Layers, Dimension, Compass]
+        );
+        // No room for the zoom's two buttons
+        assert_eq!(stack(200.0), vec![Fit, Camera, Layers, Dimension, Compass]);
+        assert_eq!(stack(150.0), vec![Fit, Layers, Dimension, Compass]);
+        assert_eq!(stack(60.0), vec![Fit, Layers]);
+        assert_eq!(stack(0.0), vec![Fit, Layers]);
+    }
+}

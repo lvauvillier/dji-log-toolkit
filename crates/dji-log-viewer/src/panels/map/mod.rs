@@ -5,18 +5,16 @@
 
 use std::sync::Arc;
 
-use egui::{
-    vec2, Align, Color32, CornerRadius, Frame, Layout, Margin, Rect, Stroke, Ui, UiBuilder,
-};
+use egui::{Color32, Rect, Ui};
 use flight_model::{Channel, FlightLog, Quantity};
 use flight_session::{Call, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::scene::{self, SceneView};
+
+mod chrome;
 use crate::theme;
-use crate::ui::icons::Icon;
-use crate::ui::widgets;
 use crate::units::Units;
 
 /// Seconds of the Gaussian that smooths the track: the noise of the position, a meter or so
@@ -226,10 +224,10 @@ impl Shown {
 
     fn label(self) -> &'static str {
         match self {
-            Shown::Full => "Full track",
-            Shown::Flown => "Flown track",
+            Shown::Full => "Full",
+            Shown::Flown => "Flown",
             Shown::Trail => "Trail",
-            Shown::None => "No track",
+            Shown::None => "None",
         }
     }
 }
@@ -242,12 +240,13 @@ pub struct MapView {
     color_by: ColorBy,
     /// How much of the track is drawn
     shown: Shown,
-    /// The track without the noise of the position
-    smooth: bool,
     /// The sticks of the remote controller over the map
     pub sticks: bool,
     scene: SceneView,
     track: Option<Track>,
+    /// The credits of the map's sources, open beside their button or folded into it, as at
+    /// first
+    credits_open: bool,
 }
 
 impl MapView {
@@ -263,10 +262,10 @@ impl MapView {
         MapView {
             color_by: ColorBy::Speed,
             shown: Shown::default(),
-            smooth: true,
             sticks: true,
             scene,
             track: None,
+            credits_open: false,
         }
     }
 
@@ -336,7 +335,7 @@ impl MapView {
 struct Track {
     flight: Arc<FlightLog>,
     color_by: ColorBy,
-    smooth: bool,
+    /// Without the noise of the position
     points: Vec<TrackPoint>,
     /// The lowest and highest values, for the gradient
     range: Option<(f32, f32)>,
@@ -357,7 +356,7 @@ struct TrackPoint {
 }
 
 impl Track {
-    fn new(flight: &Arc<FlightLog>, color_by: ColorBy, smooth: bool) -> Self {
+    fn new(flight: &Arc<FlightLog>, color_by: ColorBy) -> Self {
         let channel = color_by
             .channels()
             .iter()
@@ -384,9 +383,7 @@ impl Track {
                 }
             })
             .collect();
-        if smooth {
-            smoothed(&mut points);
-        }
+        smoothed(&mut points);
         let range = points.iter().map(|p| p.value).filter(|v| !v.is_nan()).fold(
             None,
             |range: Option<(f32, f32)>, v| {
@@ -396,7 +393,6 @@ impl Track {
         Track {
             flight: flight.clone(),
             color_by,
-            smooth,
             points,
             range,
             quantity: channel.map(|c| c.info().quantity),
@@ -542,38 +538,16 @@ pub fn ui(
     let Some(flight) = session.flight() else {
         return;
     };
-    let stale = !view.track.as_ref().is_some_and(|track| {
-        Arc::ptr_eq(&track.flight, flight)
-            && track.color_by == view.color_by
-            && track.smooth == view.smooth
-    });
+    let stale = !view
+        .track
+        .as_ref()
+        .is_some_and(|track| Arc::ptr_eq(&track.flight, flight) && track.color_by == view.color_by);
     if stale {
-        view.track = Some(Track::new(flight, view.color_by, view.smooth));
+        view.track = Some(Track::new(flight, view.color_by));
     }
     let rect = ui.available_rect_before_wrap();
     draw_scene(ui, view, session, rect, calls);
-    chrome(ui, view, session, units, switches, rect);
-}
-
-/// The overlays of the map: the legend, the sticks, the credits and the controls
-fn chrome(
-    ui: &mut Ui,
-    view: &mut MapView,
-    session: &Session,
-    units: Units,
-    switches: Switches,
-    rect: Rect,
-) {
-    let (Some(flight), Some(track)) = (session.flight(), view.track.as_ref()) else {
-        return;
-    };
-    legend(ui, rect, track, units);
-    if view.sticks {
-        super::sticks::overlay(ui, rect, flight, session.playhead());
-    }
-    let credits: Vec<TileServer> = view.scene.servers().into_iter().cloned().collect();
-    attribution(ui, rect, &credits);
-    controls(ui, view, rect, switches);
+    chrome::chrome(ui, view, session, units, switches, rect);
 }
 
 /// The scene in the map's rectangle
@@ -611,7 +585,6 @@ fn draw_scene(
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         (Arc::as_ptr(flight) as usize).hash(&mut hasher);
         (track.color_by as u8).hash(&mut hasher);
-        track.smooth.hash(&mut hasher);
         dark.hash(&mut hasher);
         hasher.finish()
     };
@@ -634,236 +607,6 @@ fn draw_scene(
     let seek = scene::ui(ui, &mut view.scene, rect, &input);
     if let Some(t) = seek {
         calls.push(Call::new("playback_seek", json!({ "t": t })));
-    }
-}
-
-/// The choices over the map's top-right corner
-fn controls(ui: &mut Ui, view: &mut MapView, map: Rect, switches: Switches) {
-    let area = map.shrink(10.0);
-    let mut fit_clicked = false;
-    ui.scope_builder(
-        UiBuilder::new()
-            .max_rect(area)
-            .layout(Layout::right_to_left(Align::Min)),
-        |ui| {
-            overlay_frame().show(ui, |ui| {
-                // A row as high as its controls, so that the margin is the same on all four sides
-                ui.spacing_mut().interact_size.y = widgets::COMPACT_HEIGHT;
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    // From the right
-                    if switches.sticks {
-                        if let Some(index) = widgets::dropdown(
-                            ui,
-                            "map_sticks",
-                            &["Sticks", "No sticks"],
-                            usize::from(!view.sticks),
-                        ) {
-                            view.sticks = index == 0;
-                        }
-                    }
-                    // The whole track, the part flown up to the playhead, its last seconds, or none
-                    let labels = Shown::ALL.map(Shown::label);
-                    let selected = Shown::ALL
-                        .iter()
-                        .position(|&s| s == view.shown)
-                        .unwrap_or(0);
-                    if let Some(index) = widgets::dropdown(ui, "map_track", &labels, selected) {
-                        view.shown = Shown::ALL[index];
-                    }
-                    if let Some(index) = widgets::dropdown(
-                        ui,
-                        "map_smooth",
-                        &["Smooth track", "Raw track"],
-                        usize::from(!view.smooth),
-                    ) {
-                        view.smooth = index == 0;
-                    }
-                    let labels = ColorBy::ALL.map(ColorBy::label);
-                    let selected = ColorBy::ALL
-                        .iter()
-                        .position(|&c| c == view.color_by)
-                        .unwrap_or(0);
-                    if let Some(index) = widgets::dropdown(ui, "map_color", &labels, selected) {
-                        view.color_by = ColorBy::ALL[index];
-                    }
-                    let three_d = view.three_d();
-                    {
-                        let labels = MapCamera::ALL.map(MapCamera::label);
-                        let selected = MapCamera::ALL
-                            .iter()
-                            .position(|&c| c == view.scene.mode)
-                            .unwrap_or(0);
-                        if let Some(index) = widgets::dropdown(ui, "map_camera", &labels, selected)
-                        {
-                            view.scene.mode = MapCamera::ALL[index];
-                        }
-                    }
-                    if three_d {
-                        if let Some(index) = widgets::dropdown(
-                            ui,
-                            "map_buildings",
-                            &["Buildings", "No buildings"],
-                            usize::from(!view.scene.show_buildings),
-                        ) {
-                            view.scene.show_buildings = index == 0;
-                        }
-                    }
-                    if view.scene.has_map() {
-                        let labels = Basemap::ALL.map(Basemap::label);
-                        let selected = Basemap::ALL
-                            .iter()
-                            .position(|&b| b == view.scene.basemap)
-                            .unwrap_or(0);
-                        if let Some(index) = widgets::dropdown(ui, "map_basemap", &labels, selected)
-                        {
-                            view.scene.basemap = Basemap::ALL[index];
-                        }
-                    }
-                    if let Some(index) =
-                        widgets::dropdown(ui, "map_dimension", &["2D", "3D"], usize::from(three_d))
-                    {
-                        view.switch_dimension(index == 1);
-                    }
-                    if widgets::compact_icon_button(ui, Icon::Fit, "Fit the track").clicked() {
-                        fit_clicked = true;
-                    }
-                });
-            });
-        },
-    );
-    if fit_clicked {
-        view.scene.reset_camera();
-    }
-}
-
-fn overlay_frame() -> Frame {
-    Frame::new()
-        .fill(theme::panel().gamma_multiply(0.92))
-        .stroke(Stroke::new(1.0, theme::line()))
-        // The radius of the controls inside, plus the margin, so that their washes follow it
-        .corner_radius(CornerRadius::same(theme::CONTROL_RADIUS + 3))
-        .inner_margin(Margin::same(3))
-}
-
-/// The gradient and its range, bottom left
-fn legend(ui: &mut Ui, map: Rect, track: &Track, units: Units) {
-    let Some((lo, hi)) = track.range else {
-        return;
-    };
-    let area = map.shrink(10.0);
-    ui.scope_builder(
-        UiBuilder::new()
-            .max_rect(area)
-            .layout(Layout::bottom_up(Align::Min)),
-        |ui| {
-            // As high as the controls at the top, and in their type
-            overlay_frame()
-                .inner_margin(Margin::symmetric(8, 3))
-                .show(ui, |ui| {
-                    ui.spacing_mut().interact_size.y = widgets::COMPACT_HEIGHT;
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        let font = theme::mono(12.0);
-                        ui.label(
-                            egui::RichText::new(track.color_by.label())
-                                .font(font.clone())
-                                .color(theme::ink_3()),
-                        );
-                        let label = |v: f32| match track.quantity {
-                            Some(q) => format!(
-                                "{} {}",
-                                widgets::number(units.convert(q, f64::from(v)), 1),
-                                units.unit(q)
-                            ),
-                            None => widgets::number(f64::from(v), 1),
-                        };
-                        ui.label(
-                            egui::RichText::new(label(lo))
-                                .font(font.clone())
-                                .color(theme::ink_2()),
-                        );
-                        let (bar, _) =
-                            ui.allocate_exact_size(vec2(96.0, 6.0), egui::Sense::hover());
-                        let steps = 32;
-                        for i in 0..steps {
-                            let f0 = i as f32 / steps as f32;
-                            let f1 = (i + 1) as f32 / steps as f32;
-                            let cell = Rect::from_x_y_ranges(
-                                bar.left() + bar.width() * f0..=bar.left() + bar.width() * f1,
-                                bar.y_range(),
-                            );
-                            ui.painter().rect_filled(cell, 0.0, ramp((f0 + f1) / 2.0));
-                        }
-                        ui.label(
-                            egui::RichText::new(label(hi))
-                                .font(font)
-                                .color(theme::ink_2()),
-                        );
-                    });
-                });
-        },
-    );
-}
-
-/// Credits of the tiles, bottom right, as their licenses ask
-fn attribution(ui: &mut Ui, map: Rect, servers: &[TileServer]) {
-    if servers.is_empty() {
-        return;
-    }
-    let area = map.shrink(4.0);
-    ui.scope_builder(
-        UiBuilder::new()
-            .max_rect(area)
-            .layout(Layout::bottom_up(Align::Max)),
-        |ui| {
-            Frame::new()
-                .fill(theme::sunken().gamma_multiply(0.75))
-                .corner_radius(CornerRadius::same(theme::CONTROL_RADIUS))
-                .inner_margin(Margin::symmetric(6, 2))
-                .show(ui, |ui| {
-                    // A row as tall as the text, not as a button
-                    let font = theme::body(10.0);
-                    ui.spacing_mut().interact_size.y = ui.fonts_mut(|f| f.row_height(&font));
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        for server in servers {
-                            credit_link(ui, server);
-                        }
-                    });
-                });
-        },
-    );
-}
-
-/// A credit that opens its page, if it has one: lighter under the pointer, without the
-/// underline of a link
-fn credit_link(ui: &mut Ui, server: &TileServer) {
-    let text = server.credit.clone();
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.clone(), theme::body(10.0), theme::ink_3());
-    let link = !server.credit_url.is_empty();
-    let sense = if link {
-        egui::Sense::click()
-    } else {
-        egui::Sense::hover()
-    };
-    let (rect, response) = ui.allocate_exact_size(galley.size(), sense);
-    let color = if link && response.hovered() {
-        theme::ink()
-    } else {
-        theme::ink_3()
-    };
-    ui.painter().galley(rect.min, galley, color);
-    if !link {
-        return;
-    }
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, &text));
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    if response.clicked() {
-        ui.ctx()
-            .open_url(egui::OpenUrl::new_tab(server.credit_url.clone()));
     }
 }
 
