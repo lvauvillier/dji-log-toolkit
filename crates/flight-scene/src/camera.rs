@@ -93,7 +93,7 @@ impl OrbitCamera {
     /// precise, as globes draw relative to the eye
     pub fn view_projection(&self, aspect: f32) -> Mat4 {
         let view = Mat4::look_at([0.0; 3], math::scale(self.back(), -1.0), [0.0, 0.0, 1.0]);
-        let near = (self.distance * 0.01).max(0.1);
+        let near = self.near();
         let far = self.distance * 20.0 + 50_000.0;
         Mat4::perspective(FOV_Y, aspect.max(0.01), near, far).mul(&view)
     }
@@ -121,15 +121,110 @@ impl OrbitCamera {
         self.target = [0, 1, 2].map(|k| self.target[k] + f64::from(moved[k]));
     }
 
-    /// Tilts up until it is `clearance` meters above the ground under it, or as high as it goes
+    /// Keeps the eye `clearance` meters above the land around it: where it would go under, it
+    /// stops on the land, tilted as little more as keeps it over, at its distance from its
+    /// target, so that tilting down further does nothing, as MapLibre's camera stops on the
+    /// terrain. The land is taken a little around the eye, so that a slope beside it doesn't
+    /// come into the view.
     pub fn keep_above(&mut self, ground: impl Fn(Vec3) -> f32, clearance: f32) {
-        for _ in 0..80 {
-            let eye = self.eye().map(|v| v as f32);
-            if eye[2] >= ground(eye) + clearance || self.pitch >= PITCH.1 {
-                return;
-            }
-            self.pitch = (self.pitch + 0.02).min(PITCH.1);
+        let around = (self.near() * 4.0).max(2.0);
+        let clear = |camera: &OrbitCamera| {
+            let eye = camera.eye().map(|v| v as f32);
+            [
+                (0.0, 0.0),
+                (around, 0.0),
+                (-around, 0.0),
+                (0.0, around),
+                (0.0, -around),
+            ]
+            .into_iter()
+            .all(|(dx, dy)| eye[2] >= ground([eye[0] + dx, eye[1] + dy, eye[2]]) + clearance)
+        };
+        if clear(self) {
+            return;
         }
+        let mut tilted = *self;
+        tilted.pitch = PITCH.1;
+        if !clear(&tilted) {
+            self.pitch = PITCH.1;
+            return;
+        }
+        // The least tilt over the land, between where it is and the top
+        let (mut under, mut over) = (self.pitch, PITCH.1);
+        for _ in 0..24 {
+            tilted.pitch = (under + over) / 2.0;
+            if clear(&tilted) {
+                over = tilted.pitch;
+            } else {
+                under = tilted.pitch;
+            }
+        }
+        self.pitch = over;
+    }
+
+    /// Nearer by a factor below 1, further above, the point `anchor` of the scene staying where
+    /// it is on the view, as web maps zoom toward the pointer: the eye and the target both
+    /// move toward it
+    pub fn zoom_at(&mut self, factor: f32, limits: (f32, f32), anchor: DVec3) {
+        let before = self.distance;
+        self.zoom(factor, limits);
+        let share = f64::from(self.distance / before);
+        self.target = [0, 1, 2].map(|k| anchor[k] + (self.target[k] - anchor[k]) * share);
+    }
+
+    /// The direction from the eye through a point of a view of that size, from its top-left
+    /// corner
+    pub fn ray(&self, at: [f32; 2], size: [f32; 2]) -> Vec3 {
+        let forward = math::normalize(math::scale(self.back(), -1.0));
+        let right = math::normalize(math::cross(forward, [0.0, 0.0, 1.0]));
+        let up = math::cross(right, forward);
+        let half = (FOV_Y / 2.0).tan();
+        let x = (2.0 * at[0] / size[0].max(1.0) - 1.0) * half * size[0] / size[1].max(1.0);
+        let y = (1.0 - 2.0 * at[1] / size[1].max(1.0)) * half;
+        math::normalize(math::add(
+            forward,
+            math::add(math::scale(right, x), math::scale(up, y)),
+        ))
+    }
+
+    /// Where a ray from the eye meets the land `ground` gives, within the view's far end; none
+    /// toward the sky
+    pub fn hit(&self, ray: Vec3, ground: impl Fn(Vec3) -> f32) -> Option<DVec3> {
+        let eye = self.eye();
+        let point = |t: f32| [0, 1, 2].map(|k| eye[k] + f64::from(ray[k] * t));
+        let above = |t: f32| {
+            let p = point(t);
+            p[2] as f32 - ground([p[0] as f32, p[1] as f32, p[2] as f32])
+        };
+        let far = self.distance * 20.0 + 50_000.0;
+        let (mut before, mut t) = (0.0, 0.0);
+        for _ in 0..512 {
+            let gap = above(t);
+            if gap <= 0.0 {
+                // Between the last step over the land and this one under it
+                let (mut lo, mut hi) = (before, t);
+                for _ in 0..24 {
+                    let mid = (lo + hi) / 2.0;
+                    if above(mid) > 0.0 {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                return Some(point(hi));
+            }
+            if t >= far {
+                return None;
+            }
+            before = t;
+            t = (t + (gap * 0.5).max(self.distance * 0.002).max(0.25)).min(far);
+        }
+        None
+    }
+
+    /// The nearest plane of the view, in meters from the eye
+    fn near(&self) -> f32 {
+        (self.distance * 0.01).max(0.1)
     }
 
     /// Nearer for a factor below 1, further above
@@ -247,15 +342,57 @@ mod tests {
     }
 
     #[test]
-    fn the_camera_rises_over_a_hill_behind_it() {
+    fn the_camera_stops_on_a_hill_behind_it_tilting_down() {
         let mut camera = OrbitCamera::fit([0.0; 3], 100.0);
         camera.pitch = 0.1;
         camera.distance = 100.0;
         // A hill 30 meters high everywhere but at the target
         camera.keep_above(|_| 30.0, 5.0);
-        assert!(camera.eye()[2] >= 35.0, "{:?}", camera.eye());
-        let pitch = camera.pitch;
+        let eye = camera.eye();
+        assert!((eye[2] - 35.0).abs() < 0.01, "{eye:?}");
+        // At its distance, still looking at its target
+        assert_eq!((camera.distance, camera.target), (100.0, [0.0; 3]));
+        // Tilting down further: it stays where it stopped
+        let stopped = camera;
+        camera.orbit(0.0, -50.0, 1000.0);
+        camera.keep_above(|_| 30.0, 5.0);
+        assert!((camera.pitch - stopped.pitch).abs() < 1e-4);
         camera.keep_above(|_| 0.0, 5.0);
-        assert_eq!(camera.pitch, pitch);
+        assert!((camera.pitch - stopped.pitch).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_point_under_the_pointer_stays_under_it_as_the_view_zooms() {
+        let mut camera = OrbitCamera::fit([1000.0, -500.0, 20.0], 300.0);
+        camera.pitch = 0.6;
+        camera.yaw = 0.7;
+        let size = [1600.0, 1000.0];
+        let pointer = [1300.0, 750.0];
+        let ground = |p: Vec3| 20.0 + 0.05 * p[0];
+        let anchor = camera.hit(camera.ray(pointer, size), ground).unwrap();
+        let a = anchor.map(|v| v as f32);
+        assert!((a[2] - ground(a)).abs() < 0.05, "{a:?}");
+        // The ray goes through the pointer
+        let seen = camera.project(a, size).unwrap();
+        assert!(
+            (seen[0] - pointer[0]).hypot(seen[1] - pointer[1]) < 0.5,
+            "{seen:?}"
+        );
+        for factor in [0.5, 1.7] {
+            let mut zoomed = camera;
+            zoomed.zoom_at(factor, (1.0, 1e6), anchor);
+            assert!((zoomed.distance - camera.distance * factor).abs() < 1e-2);
+            let seen = zoomed.project(a, size).unwrap();
+            assert!(
+                (seen[0] - pointer[0]).hypot(seen[1] - pointer[1]) < 0.5,
+                "{seen:?}"
+            );
+        }
+        // Toward the sky, nothing
+        let mut level = camera;
+        level.pitch = 0.08;
+        let up = level.ray([800.0, 0.0], size);
+        assert!(up[2] > 0.0);
+        assert!(level.hit(up, |_| 0.0).is_none());
     }
 }

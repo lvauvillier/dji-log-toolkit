@@ -4,9 +4,9 @@
 //! own. As on web maps, the tiles are chosen from the camera each frame, fetched as the view
 //! needs them, the nearest first, and forgotten once no longer seen: the view starts over the
 //! flight and goes anywhere, the land fading into the background toward the horizon. The user
-//! pans with a drag, zooms with the wheel or a pinch, and turns and tilts the camera with a drag
-//! and Shift, Ctrl or Cmd, or with the right button. The follow and chase cameras stay on the
-//! aircraft: there a drag turns and tilts. The map in 2D is the same scene with the camera
+//! pans with a drag, zooms with the wheel or a pinch toward the pointer, and turns and tilts
+//! the camera with a drag and Shift, Ctrl or Cmd, or with the right button, never under the
+//! land. The follow and chase cameras stay on the aircraft: there a drag turns and tilts. The map in 2D is the same scene with the camera
 //! tilted all the way up, looking straight down: as it nears the top the buildings sink into
 //! the ground and the curtain under the track fades, and from the top the free camera follows
 //! the aircraft when it leaves the view while playing. The user tilts to it and away from it as
@@ -163,6 +163,9 @@ pub struct SceneView {
     fit: bool,
     /// Whether a new camera looks straight down, as a 2D map, or is tilted
     flat: bool,
+    /// The tilt shown in the last frame: the camera's, or more where the land would have it
+    /// under it. The camera keeps the user's, so that it comes back once away from the land.
+    shown_pitch: Option<f32>,
 }
 
 impl SceneView {
@@ -196,6 +199,7 @@ impl SceneView {
             fly: None,
             fit: false,
             flat: false,
+            shown_pitch: None,
         }
     }
 
@@ -465,6 +469,10 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
         || (response.dragged_by(PointerButton::Primary) && (modifier || !free))
     {
         let delta = response.drag_delta();
+        // Tilting up from where the land held it: at once, not after the tilt it was kept from
+        if delta.y > 0.0 {
+            camera.pitch = camera.pitch.max(view.shown_pitch.unwrap_or(camera.pitch));
+        }
         camera.orbit(delta.x, delta.y, size.y);
     } else if response.dragged_by(PointerButton::Primary) {
         let delta = response.drag_delta();
@@ -478,11 +486,35 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
     let limits = ZOOM;
     if response.hovered() && !still {
         let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
-        if scroll != 0.0 {
-            camera.zoom((-scroll * 0.002).exp(), limits);
-        }
-        if pinch != 1.0 {
-            camera.zoom(1.0 / pinch, limits);
+        let factor = (-scroll * 0.002).exp() / pinch;
+        if factor != 1.0 {
+            // Toward the land under the pointer, as web maps zoom; locked on the aircraft,
+            // toward it
+            let view_size = [size.x, size.y];
+            let anchor = response.hover_pos().filter(|_| free).and_then(|pointer| {
+                // From the view as shown, tilted over the land where it holds it
+                let mut seen = *camera;
+                seen.keep_above(land_at, CLEARANCE);
+                let at = pointer - rect.min;
+                seen.hit(seen.ray([at.x, at.y], view_size), land_at)
+            });
+            match anchor {
+                Some(anchor) => {
+                    camera.zoom_at(factor, limits, anchor);
+                    // The target back on the land in the middle of the view, the eye where
+                    // it is: the view doesn't move, and the camera turns around the land
+                    let middle = camera.ray([size.x / 2.0, size.y / 2.0], view_size);
+                    if let Some(on_land) = camera.hit(middle, land_at) {
+                        let eye = camera.eye();
+                        let distance = math::length(math::between(eye, on_land));
+                        if (limits.0..=limits.1).contains(&distance) {
+                            camera.target = on_land;
+                            camera.distance = distance;
+                        }
+                    }
+                }
+                None => camera.zoom(factor, limits),
+            }
         }
     }
     // The whole track, in the free camera only: the others stay on the aircraft until the user
@@ -571,7 +603,6 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
                 ui.ctx().request_repaint();
             }
         }
-        camera.keep_above(land_at, CLEARANCE);
     }
     if free && !still && camera.pitch >= TOP - FLAT {
         // As a 2D map: on the ground under the target
@@ -586,7 +617,14 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
             }
         }
     }
-    let camera = *camera;
+    // Never under the land: against it, as MapLibre's camera stops on the terrain. Only the
+    // view is tilted: zooming into a slope and out again, the camera is tilted as it was.
+    let camera = {
+        let mut shown = *camera;
+        shown.keep_above(land_at, CLEARANCE);
+        shown
+    };
+    view.shown_pitch = Some(camera.pitch);
     // Near the top the scene flattens into a 2D map
     let stands = 1.0 - flatness(camera.pitch);
 

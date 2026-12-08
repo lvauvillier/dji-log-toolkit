@@ -43,6 +43,8 @@ All notable changes to the viewer are documented in this file. The viewer has it
 - Map controls as on web maps, fit for small maps: a stack of buttons down the right side (zoom, fit, camera, layers, 2D/3D, compass), the layers' panel for the map, buildings, track and sticks, and the legend choosing what the colors show; on a small map the zoom, then the camera and the 2D/3D switch, move into the panel
 - The track always smoothed, the Smooth track choice gone
 - Map: no more blurry roads hundreds of meters wide flashing on the land while its tiles come, a tile waiting for its own drawn from its parent's data at its own zoom
+- Map zoom toward the pointer with the wheel or a pinch, the land under it staying under it, as on web maps
+- The 3D camera never goes under the land, in every camera: tilting down against a mountain, it stops on it, as MapLibre's; only the view is tilted over the land, so zooming into a slope and out again gives back the tilt it had
 - Zooming out, the sharp tiles there stay until the coarser ones come, instead of the land turning blurry for a moment
 - Map tiles in view no longer forgotten while drawn, so the map no longer flips between its detailed and its coarse data
 - Map names steady as the view moves, as on web maps: a road's name stays at places fixed along its road instead of sliding along it, names fade in and out instead of blinking, keep their state from a tile to another of another zoom, are placed again only every 0.3 s, and those shown keep their room over others of their kind
