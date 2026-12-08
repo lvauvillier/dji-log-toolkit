@@ -128,11 +128,19 @@ const SPEED: &[Series] = &[
     series(Channel::VerticalSpeed, Hue::Pink, "V"),
     series(Channel::WindSpeed, Hue::Teal, "Wind"),
 ];
-const BATTERY: &[Series] = &[series(
-    battery(BatteryChannel::ChargeLevel),
-    Hue::Amber,
-    "Charge",
-)];
+/// The charge, then what the aircraft needs to return home and to land, thinner: the charge
+/// left to fly is the way down to the first
+const BATTERY: &[Series] = &[
+    series(battery(BatteryChannel::ChargeLevel), Hue::Amber, "Charge"),
+    Series {
+        pen: Pen::Thin,
+        ..series(battery(BatteryChannel::ReturnCharge), Hue::Purple, "Return")
+    },
+    Series {
+        pen: Pen::Thin,
+        ..series(battery(BatteryChannel::LandCharge), Hue::Pink, "Land")
+    },
+];
 const DISTANCE: &[Series] = &[series(Channel::DistanceToHome, Hue::Purple, "Home")];
 const VOLTAGE: &[Series] = &[series(
     battery(BatteryChannel::Voltage),
@@ -307,7 +315,11 @@ impl Chart {
                         pen: Pen::Thin,
                         ..BATTERY[0]
                     };
-                    return std::iter::once(total).chain(per_pack(BATTERY)).collect();
+                    // What it needs is the aircraft's, not a pack's
+                    return std::iter::once(total)
+                        .chain(per_pack(&BATTERY[..1]))
+                        .chain(BATTERY[1..].iter().copied())
+                        .collect();
                 }
                 Chart::Voltage | Chart::Current | Chart::Temperature => {
                     return per_pack(self.series(false).as_slice());
@@ -576,6 +588,12 @@ pub fn ui(
                 })
                 .label_spacing(egui::Rangef::new(8.0, 10.0))
                 .min_thickness(124.0)])
+    } else if chart == Chart::Battery {
+        plot.auto_bounds([false, false])
+            .default_y_bounds(0.0, 100.0)
+            .custom_y_axes(vec![axis(AxisHints::new_y())
+                .label_spacing(egui::Rangef::new(14.0, 20.0))
+                .min_thickness(36.0)])
     } else if chart == Chart::Obstacles {
         let length = |meters| units.convert(Quantity::Length, meters);
         plot.auto_bounds([false, false])
@@ -597,6 +615,34 @@ pub fn ui(
         let (from, to) = (bounds.min()[0], bounds.max()[0]);
         let width = plot_ui.response().rect.width();
         let max = (width * POINTS_PER_PIXEL).max(64.0) as usize;
+        if chart == Chart::Battery {
+            // Under the critical warning red, under the low one amber, as the pilot set them
+            let set = |channel| {
+                flight
+                    .series(battery(channel))?
+                    .iter()
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .last()
+            };
+            let critical = set(BatteryChannel::CriticalWarning);
+            let low = set(BatteryChannel::LowWarning);
+            let zones = [
+                critical.map(|c| (0.0, c, theme::error())),
+                low.map(|l| (critical.unwrap_or(0.0), l, theme::warning())),
+            ];
+            for (low, high, color) in zones.into_iter().flatten() {
+                plot_ui.polygon(
+                    Polygon::new(
+                        "warning",
+                        PlotPoints::new(vec![[from, low], [to, low], [to, high], [from, high]]),
+                    )
+                    .id(("warning", low.to_bits()))
+                    .fill_color(color.gamma_multiply(0.1))
+                    .stroke(egui::Stroke::NONE)
+                    .allow_hover(false),
+                );
+            }
+        }
         if chart == Chart::Obstacles {
             // The near and close zones, faint, under the lines
             for (low, high, close) in OBSTACLES_ZONES {
@@ -980,7 +1026,12 @@ mod tests {
         };
         let voltage = Chart::Voltage.series(true);
         assert_eq!((pack(&voltage, 1), pack(&voltage, 2)), (1, 1));
-        assert_eq!(Chart::Battery.series(true).len(), 3);
+        // The total, a line per pack, then the charges to return and to land, the aircraft's
+        let battery = Chart::Battery.series(true);
+        assert_eq!(
+            (battery.len(), pack(&battery, 1), pack(&battery, 2)),
+            (5, 1, 1)
+        );
         let cells = Chart::Cells(2).series(true);
         assert!(cells.len() > 1 && pack(&cells, 2) == cells.len());
         assert_eq!(pack(&Chart::Voltage.series(false), 1), 0);
