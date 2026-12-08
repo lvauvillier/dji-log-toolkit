@@ -5,9 +5,11 @@
 
 use std::collections::HashMap;
 
-use egui::{vec2, Align2, Color32, Painter, Pos2, Rect, Rgba, Sense, Shape, Stroke, Ui};
+use egui::{
+    vec2, Align2, Color32, CornerRadius, Painter, Pos2, Rect, Rgba, Sense, Shape, Stroke, Ui,
+};
 
-use flight_model::{Angle, Channel, FlightLog};
+use flight_model::{Angle, Channel, Direction, FlightLog};
 use flight_scene::math::{self, Mat4};
 use flight_scene::models::{self, aircraft_mesh, camera_mesh};
 use flight_scene::AircraftColors;
@@ -116,13 +118,16 @@ fn bearing(from: (f64, f64), to: (f64, f64)) -> f64 {
 pub const OVERLAY_SIZE: egui::Vec2 = vec2(120.0, 120.0);
 /// Over the map, points per unit of the aircraft's drawing
 const OVERLAY_SCALE: f32 = 27.0;
+/// Meters within which an obstacle shows on the rim of the overlay, and turns red
+const OBSTACLE_NEAR: f64 = 10.0;
+const OBSTACLE_CLOSE: f64 = 4.0;
 
 /// The drawing small over the map at `rect` of [`OVERLAY_SIZE`], kept to what reads at that size:
 /// a flat compass, seen from above and turned so that the heading points up, its cardinal points
 /// and ticks inside its rim and the home on it; the aircraft in the middle, seen from behind as
 /// in the panel, without the gimbal's camera, which the map shows. Nothing when the log has no
 /// attitude.
-pub fn overlay(ui: &Ui, rect: Rect, flight: &FlightLog, t: f64) {
+pub fn overlay(ui: &Ui, rect: Rect, flight: &FlightLog, t: f64, obstacles: bool) {
     let Some(attitude) = attitude_at(flight, t) else {
         return;
     };
@@ -181,6 +186,42 @@ pub fn overlay(ui: &Ui, rect: Rect, flight: &FlightLog, t: f64) {
             ..attitude
         },
     );
+    // The nearest obstacle on each side, an arc on the rim: amber within 10 m, red within 4 m,
+    // with its distance
+    let sides = [
+        (Direction::Front, 0.0),
+        (Direction::Right, 90.0),
+        (Direction::Back, 180.0),
+        (Direction::Left, 270.0),
+    ];
+    for (direction, angle) in sides.into_iter().filter(|_| obstacles) {
+        let Some(distance) = flight
+            .value_at(Channel::Obstacle(direction), t)
+            .filter(|d| d.is_finite() && *d <= OBSTACLE_NEAR)
+        else {
+            continue;
+        };
+        let color = if distance <= OBSTACLE_CLOSE {
+            theme::error()
+        } else {
+            theme::warning()
+        };
+        let band = rim + 4.5;
+        let points: Vec<Pos2> = (0..=12)
+            .map(|i| {
+                let a = (angle - 28.0 + 56.0 * f64::from(i) / 12.0).to_radians() as f32;
+                center + vec2(a.sin(), -a.cos()) * band
+            })
+            .collect();
+        painter.add(Shape::line(points, Stroke::new(4.0, color)));
+        let a = (angle as f32).to_radians();
+        let at = center + vec2(a.sin(), -a.cos()) * band;
+        let galley =
+            painter.layout_no_wrap(format!("{distance:.1}"), theme::mono(9.5), theme::panel());
+        let pill = Rect::from_center_size(at, galley.size() + vec2(6.0, 2.0));
+        painter.rect_filled(pill, CornerRadius::same(5), color);
+        painter.galley(pill.min + vec2(3.0, 1.0), galley, theme::panel());
+    }
     // The home on the rim, over all
     if let Some(home) = attitude.home {
         let at = toward(home, radius - 4.5);

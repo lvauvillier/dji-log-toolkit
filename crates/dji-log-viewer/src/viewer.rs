@@ -70,6 +70,10 @@ pub struct ViewerState {
     pub map_status: bool,
     pub map_values: bool,
     pub map_attitude: bool,
+    /// The charge and the flight time left, centered at the top of the map
+    pub map_battery: bool,
+    /// The nearby obstacles over the map
+    pub map_obstacles: bool,
     /// The gimbal's pitch over the map
     pub map_gimbal: bool,
 }
@@ -88,6 +92,8 @@ impl Default for ViewerState {
             map_status: true,
             map_values: true,
             map_attitude: true,
+            map_battery: true,
+            map_obstacles: true,
             map_gimbal: true,
         }
     }
@@ -205,6 +211,8 @@ impl Viewer {
         map.status = given.map_status;
         map.values = given.map_values;
         map.attitude = given.map_attitude;
+        map.battery = given.map_battery;
+        map.obstacles = given.map_obstacles;
         map.gimbal = given.map_gimbal;
         let mut viewer = Viewer {
             session,
@@ -270,6 +278,8 @@ impl Viewer {
             map_status: self.map.status,
             map_values: self.map.values,
             map_attitude: self.map.attitude,
+            map_battery: self.map.battery,
+            map_obstacles: self.map.obstacles,
             map_gimbal: self.map.gimbal,
         }
     }

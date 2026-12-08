@@ -149,6 +149,14 @@ fn fs_solid(in: SolidOut) -> @location(0) vec4<f32> {
     return vec4<f32>(rgb * in.color.a, in.color.a);
 }
 
+// A white shape in the uniform color, linear, its opacity the vertices' times the color's:
+// unlit, as a mark on the scene
+@fragment
+fn fs_tint(in: SolidOut) -> @location(0) vec4<f32> {
+    let alpha = in.color.a * u.color.a;
+    return vec4<f32>(u.color.rgb * alpha, alpha);
+}
+
 // The curtain under the track, faint by the color's last value: gone seen from the top
 @fragment
 fn fs_curtain(in: SolidOut) -> @location(0) vec4<f32> {

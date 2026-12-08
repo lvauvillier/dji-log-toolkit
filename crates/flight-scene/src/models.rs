@@ -131,6 +131,50 @@ pub fn home_mesh(color: [u8; 4]) -> Mesh<SolidVertex> {
     mesh
 }
 
+/// Where the arcs of the obstacles are from the aircraft's middle, in units of its model, and
+/// how far each spans either side of its direction, in radians
+pub const ARC_RADIUS: f32 = 1.8;
+pub const ARC_SPAN: f32 = 0.7;
+
+/// An arc in front of the aircraft, in its plane, for an obstacle on that side: white, its
+/// opacity a narrow band with a soft glow either side, fading out toward its ends; the scene
+/// tints it and turns it to its side
+pub fn arc_mesh() -> Mesh<SolidVertex> {
+    // Across it, from the inside out: how far from the middle, and how opaque
+    let profile = [
+        (-0.3, 0.0),
+        (-0.09, 0.22),
+        (-0.07, 1.0),
+        (0.07, 1.0),
+        (0.09, 0.22),
+        (0.3, 0.0),
+    ];
+    let steps = 48;
+    let mut mesh = Mesh::default();
+    for i in 0..=steps {
+        let s = i as f32 / steps as f32 * 2.0 - 1.0;
+        let angle = s * ARC_SPAN;
+        let fade = (1.0 - s.powi(4)).max(0.0);
+        for (offset, opacity) in profile {
+            let r = ARC_RADIUS + offset;
+            mesh.vertices.push(SolidVertex {
+                position: [angle.sin() * r, angle.cos() * r, 0.0],
+                normal: [0.0; 3],
+                color: [255, 255, 255, (opacity * fade * 255.0).round() as u8],
+            });
+        }
+        if i > 0 {
+            let n = profile.len() as u32;
+            let (a, b) = ((i as u32 - 1) * n, i as u32 * n);
+            for j in 0..n - 1 {
+                mesh.indices
+                    .extend([a + j, a + j + 1, b + j, a + j + 1, b + j + 1, b + j]);
+            }
+        }
+    }
+    mesh
+}
+
 /// A column one high from its base at the origin, for the line from the aircraft to the ground
 pub fn stem_mesh(color: [u8; 4]) -> Mesh<SolidVertex> {
     let mut mesh = Mesh::default();
@@ -444,6 +488,7 @@ mod tests {
             camera_mesh([0, 0, 255, 255], 1.0),
             home_mesh([255; 4]),
             stem_mesh([255; 4]),
+            arc_mesh(),
         ] {
             assert_eq!(mesh.indices.len() % 3, 0);
             assert!(mesh

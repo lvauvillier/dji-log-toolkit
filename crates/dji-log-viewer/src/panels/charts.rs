@@ -8,9 +8,10 @@
 use std::sync::Arc;
 
 use egui::{Id, Stroke, Ui};
-use egui_plot::{AxisHints, GridMark, Line, Plot, PlotPoints, Points};
+use egui_plot::{AxisHints, GridMark, Line, Plot, PlotPoints, Points, Polygon};
 use flight_model::{
-    Angle, BatteryChannel, BatteryId, Channel, Direction, FlightLog, Link, RtkChannel, Stick,
+    Angle, BatteryChannel, BatteryId, Channel, Direction, FlightLog, Link, Quantity, RtkChannel,
+    Stick,
 };
 use flight_session::{Call, Session};
 use serde_json::json;
@@ -214,6 +215,11 @@ const RTK: &[Series] = &[
         "Alt",
     ),
 ];
+/// Meters the obstacles chart shows up to, the sensors reporting far more when they see nothing;
+/// and within which an obstacle is near, then close: the amber and the red zones under its lines
+const OBSTACLES_SHOWN: f64 = 15.0;
+const OBSTACLES_ZONES: [(f64, f64, bool); 2] = [(0.0, 4.0, true), (4.0, 10.0, false)];
+
 const OBSTACLES: &[Series] = &[
     series(Channel::Obstacle(Direction::Front), Hue::Blue, "Front"),
     series(Channel::Obstacle(Direction::Back), Hue::Green, "Back"),
@@ -570,6 +576,13 @@ pub fn ui(
                 })
                 .label_spacing(egui::Rangef::new(8.0, 10.0))
                 .min_thickness(124.0)])
+    } else if chart == Chart::Obstacles {
+        let length = |meters| units.convert(Quantity::Length, meters);
+        plot.auto_bounds([false, false])
+            .default_y_bounds(0.0, length(OBSTACLES_SHOWN))
+            .custom_y_axes(vec![axis(AxisHints::new_y())
+                .label_spacing(egui::Rangef::new(14.0, 20.0))
+                .min_thickness(36.0)])
     } else {
         plot.auto_bounds([false, true])
             .custom_y_axes(vec![axis(AxisHints::new_y())
@@ -584,6 +597,30 @@ pub fn ui(
         let (from, to) = (bounds.min()[0], bounds.max()[0]);
         let width = plot_ui.response().rect.width();
         let max = (width * POINTS_PER_PIXEL).max(64.0) as usize;
+        if chart == Chart::Obstacles {
+            // The near and close zones, faint, under the lines
+            for (low, high, close) in OBSTACLES_ZONES {
+                let color = if close {
+                    theme::error()
+                } else {
+                    theme::warning()
+                };
+                let (low, high) = (
+                    units.convert(Quantity::Length, low),
+                    units.convert(Quantity::Length, high),
+                );
+                plot_ui.polygon(
+                    Polygon::new(
+                        "zone",
+                        PlotPoints::new(vec![[from, low], [to, low], [to, high], [from, high]]),
+                    )
+                    .id(("zone", low.to_bits()))
+                    .fill_color(color.gamma_multiply(0.1))
+                    .stroke(egui::Stroke::NONE)
+                    .allow_hover(false),
+                );
+            }
+        }
         for line in series.iter().filter(|s| s.drawn) {
             let channel = line.channel;
             let Some(pyramid) = view.pyramid(channel) else {

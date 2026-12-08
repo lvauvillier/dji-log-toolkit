@@ -68,6 +68,7 @@ pub(super) struct Models {
     pub(super) camera: Buffers,
     pub(super) home: Buffers,
     pub(super) stem: Buffers,
+    pub(super) arc: Buffers,
 }
 
 /// What a view draws, kept between frames
@@ -98,6 +99,8 @@ pub(super) struct Slots {
     pub(super) home: Slot,
     pub(super) stem: Slot,
     pub(super) hidden: Slot,
+    /// The arcs of the obstacles, in front, on the right, behind and on the left
+    pub(super) obstacles: [Slot; 4],
 }
 
 impl Renderer {
@@ -125,6 +128,7 @@ impl Renderer {
             home: slot(),
             stem: slot(),
             hidden: slot(),
+            obstacles: [slot(), slot(), slot(), slot()],
         }
     }
 }
@@ -256,6 +260,7 @@ impl View {
                 camera: Buffers::of(device, &models::camera_mesh(style.camera, CAMERA_DEPTH)),
                 home: Buffers::of(device, &models::home_mesh(style.home)),
                 stem: Buffers::of(device, &models::stem_mesh(style.stem)),
+                arc: Buffers::of(device, &models::arc_mesh()),
             });
         }
     }

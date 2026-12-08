@@ -81,8 +81,36 @@ pub(super) fn pose_at(ground: &Ground, track: &Track, flight: &FlightLog, t: f64
             .zip(value(Channel::Gimbal(Angle::Yaw)))
             .map(|(pitch, yaw)| ((pitch as f32).to_radians(), (yaw as f32).to_radians())),
         ghost,
+        obstacles: [None; 4],
     })
 }
+
+/// The obstacles within 10 m on each side, in front, on the right, behind and on the left:
+/// amber, red within 4 m
+pub(super) fn obstacles_at(flight: &FlightLog, t: f64) -> [Option<(f64, Color32)>; 4] {
+    use flight_model::Direction;
+    [
+        Direction::Front,
+        Direction::Right,
+        Direction::Back,
+        Direction::Left,
+    ]
+    .map(|direction| {
+        let distance = flight
+            .value_at(Channel::Obstacle(direction), t)
+            .filter(|d| d.is_finite() && *d <= OBSTACLE_NEAR)?;
+        let color = if distance <= OBSTACLE_CLOSE {
+            theme::error()
+        } else {
+            theme::warning()
+        };
+        Some((distance, color))
+    })
+}
+
+/// Meters within which an obstacle shows around the aircraft, and turns red
+const OBSTACLE_NEAR: f64 = 10.0;
+const OBSTACLE_CLOSE: f64 = 4.0;
 
 /// The home point at a time, on the ground
 pub(super) fn home_at(ground: &Ground, flight: &FlightLog, t: f64) -> Option<[f32; 3]> {

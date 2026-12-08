@@ -47,6 +47,8 @@ pub enum Icon {
     Camera,
     /// A key, for what opens the encrypted logs
     Key,
+    /// Arcs over a dot, for the obstacles around the aircraft
+    Proximity,
 }
 
 /// Paints `icon` in the square `rect`. A translucent color is first made opaque over the panel
@@ -112,6 +114,24 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(3.0, 3.0), (3.0, 21.0), (21.0, 21.0)]),
             line(&[(6.5, 16.0), (10.5, 10.5), (14.0, 13.5), (20.0, 6.0)]),
         ],
+        Icon::Proximity => {
+            // Two arcs in front of the aircraft, and one behind
+            let arc = |r: f32, from: f32, to: f32| {
+                let points: Vec<(f32, f32)> = (0..=12)
+                    .map(|i| {
+                        let a = (from + (to - from) * i as f32 / 12.0).to_radians();
+                        (12.0 + a.sin() * r, 14.0 - a.cos() * r)
+                    })
+                    .collect();
+                line(&points)
+            };
+            vec![
+                dot(12.0, 14.0, 2.0),
+                arc(5.5, -45.0, 45.0),
+                arc(10.0, -40.0, 40.0),
+                arc(5.5, 140.0, 220.0),
+            ]
+        }
         Icon::Key => vec![
             ring(8.0, 12.0, 4.5),
             line(&[(12.5, 12.0), (21.0, 12.0)]),

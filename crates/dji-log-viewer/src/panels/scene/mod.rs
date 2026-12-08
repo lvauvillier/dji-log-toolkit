@@ -387,6 +387,8 @@ pub struct Input<'a> {
     /// Whether the playback runs: seen from the top, the camera follows the aircraft once it
     /// nears the edge
     pub playing: bool,
+    /// The nearby obstacles around the aircraft, their distances in these units; none hidden
+    pub obstacles: Option<crate::units::Units>,
 }
 
 /// Draws the scene in `rect`; gives the time of the track's point the user clicked
@@ -576,7 +578,15 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
     }
 
-    let aircraft = look::pose_at(&ground, &track, flight, input.playhead);
+    let mut aircraft = look::pose_at(&ground, &track, flight, input.playhead);
+    // The nearby obstacles as arcs of the aircraft, but from its own camera
+    let obstacles = input
+        .obstacles
+        .filter(|_| view.mode != MapCamera::Fpv)
+        .map(|units| (units, look::obstacles_at(flight, input.playhead)));
+    if let (Some(pose), Some((_, sides))) = (&mut aircraft, &obstacles) {
+        pose.obstacles = sides.map(|side| side.map(|(_, color)| color.to_srgba_unmultiplied()));
+    }
     if view.applied != view.mode {
         // The camera of the new mode, from where the old one left it
         view.fly = None;
@@ -754,6 +764,11 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
         if fading {
             ui.ctx().request_repaint();
         }
+    }
+
+    // The distances of the nearby obstacles, by their arcs
+    if let (Some((units, sides)), Some(pose), false) = (obstacles, aircraft, fpv) {
+        overlay::obstacles(&painter, rect, &camera, &pose, &sides, units);
     }
 
     let pointer = response

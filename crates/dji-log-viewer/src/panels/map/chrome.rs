@@ -82,8 +82,30 @@ pub(super) fn chrome(
     let t = session.playhead();
     // Left of the controls, and of the credits' button at the bottom
     let room = rect.width() - 3.0 * MARGIN - SIDE;
-    if view.status {
-        hud::status(ui, flight, t, rect.min + Vec2::splat(MARGIN), room);
+    let status = view
+        .status
+        .then(|| hud::status(ui, flight, t, rect.min + Vec2::splat(MARGIN), room))
+        .flatten();
+    if view.battery {
+        // Centered at the top, between the status bar and the controls
+        let left = status.map_or(rect.left() + MARGIN, |s| s.right() + GAP);
+        let right = rect.right() - 2.0 * MARGIN - SIDE;
+        hud::battery(
+            ui,
+            flight,
+            t,
+            rect.center().x,
+            rect.top() + MARGIN,
+            left..=right,
+        );
+    }
+    // The obstacle ahead, under the bars at the top, as the aircraft's camera sees it
+    if view.obstacles && view.camera() == MapCamera::Fpv && view.three_d() {
+        let top = rect.top() + MARGIN + widgets::COMPACT_HEIGHT + 8.0 * GAP;
+        // A quarter of the map or so, clear of the controls
+        let room = rect.width() - 2.0 * (2.0 * MARGIN + SIDE);
+        let width = (rect.width() * 0.32).clamp(280.0, 720.0).min(room);
+        hud::obstacle_ahead(ui, flight, t, units, rect.center().x, top, width);
     }
     bottom_row(ui, view, flight, t, units, rect);
     if view.gimbal {
@@ -117,23 +139,29 @@ fn bottom_row(
     let bottom = map.bottom() - MARGIN;
     if let Some(size) = attitude {
         let rect = Rect::from_min_size(Pos2::new(x, bottom - size.y), size);
-        attitude::overlay(ui, rect, flight, t);
+        attitude::overlay(ui, rect, flight, t, view.obstacles);
         x += size.x + GAP;
     }
+    let mut values_rect = None;
     if values.is_some() {
         let max = map.right() - MARGIN - widgets::COMPACT_HEIGHT - GAP - x;
-        if let Some(rect) = hud::values(ui, flight, t, units, Pos2::new(x, bottom), max) {
+        values_rect = hud::values(ui, flight, t, units, Pos2::new(x, bottom), max);
+        if let Some(rect) = values_rect {
             x = rect.right() + GAP;
         }
     }
     let row_right = x - GAP;
     if let Some(size) = sticks::overlay_size(flight).filter(|_| view.sticks) {
-        let centered = map.center().x - size.x / 2.0;
-        let left = centered.max(row_right + 2.0 * GAP);
-        if left + size.x <= map.right() - MARGIN - widgets::COMPACT_HEIGHT {
-            let rect = Rect::from_min_size(Pos2::new(left, bottom - size.y), size);
-            sticks::overlay(ui, rect, flight, t);
-        }
+        // Centered, beside the row while it leaves them room, else over the values
+        let left = (map.center().x - size.x / 2.0).max(map.left() + MARGIN);
+        let beside = left >= row_right + 2.0 * GAP
+            && left + size.x <= map.right() - MARGIN - widgets::COMPACT_HEIGHT;
+        let bottom = match values_rect {
+            Some(rect) if !beside => rect.top() - GAP,
+            _ => bottom,
+        };
+        let rect = Rect::from_min_size(Pos2::new(left, bottom - size.y), size);
+        sticks::overlay(ui, rect, flight, t);
     }
 }
 
@@ -390,11 +418,17 @@ fn layers(ui: &mut Ui, view: &mut MapView, switches: Switches, stacked: &[Contro
     if switch(ui, "Status bar", view.status) {
         view.status = !view.status;
     }
+    if switch(ui, "Battery", view.battery) {
+        view.battery = !view.battery;
+    }
     if switch(ui, "Values", view.values) {
         view.values = !view.values;
     }
     if switch(ui, "Attitude", view.attitude) {
         view.attitude = !view.attitude;
+    }
+    if switch(ui, "Obstacles", view.obstacles) {
+        view.obstacles = !view.obstacles;
     }
     if switch(ui, "Gimbal", view.gimbal) {
         view.gimbal = !view.gimbal;

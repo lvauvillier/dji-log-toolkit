@@ -141,6 +141,11 @@ fn nan_if(missing: bool, value: f32) -> f32 {
     }
 }
 
+/// A value the log gives as 0 when it has none
+fn given(value: Option<f32>) -> f32 {
+    value.filter(|v| *v > 0.0).unwrap_or(f32::NAN)
+}
+
 fn opt(value: Option<f32>) -> f32 {
     value.unwrap_or(f32::NAN)
 }
@@ -216,6 +221,32 @@ fn series(frames: &[Frame]) -> BTreeMap<Channel, Series> {
     f32s(
         total(BatteryChannel::RemainingCapacity),
         &battery(|f| f.battery.current_capacity as f32),
+    );
+    // What the aircraft works out from the charge, and the warnings the pilot set: 0 when the
+    // log doesn't give them
+    f32s(
+        total(BatteryChannel::FlightTimeLeft),
+        &battery(|f| given(f.battery.useful_time.map(f32::from))),
+    );
+    f32s(
+        total(BatteryChannel::ReturnTime),
+        &battery(|f| given(f.battery.go_home_time.map(f32::from))),
+    );
+    f32s(
+        total(BatteryChannel::ReturnCharge),
+        &battery(|f| given(f.battery.go_home_battery.map(f32::from))),
+    );
+    f32s(
+        total(BatteryChannel::LandCharge),
+        &battery(|f| given(f.battery.land_battery.map(f32::from))),
+    );
+    f32s(
+        total(BatteryChannel::LowWarning),
+        &battery(|f| given(f.battery.low_warning.map(f32::from))),
+    );
+    f32s(
+        total(BatteryChannel::CriticalWarning),
+        &battery(|f| given(f.battery.serious_low_warning.map(f32::from))),
     );
     f32s(
         total(BatteryChannel::CellDeviation),

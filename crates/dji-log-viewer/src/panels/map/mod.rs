@@ -248,6 +248,10 @@ pub struct MapView {
     pub status: bool,
     pub values: bool,
     pub attitude: bool,
+    /// The charge and the flight time left, centered at the top
+    pub battery: bool,
+    /// The nearby obstacles: around the aircraft, on the attitude's rim, and ahead in FPV
+    pub obstacles: bool,
     /// The gimbal's pitch, on a scale down the right side
     pub gimbal: bool,
     scene: SceneView,
@@ -277,6 +281,8 @@ impl MapView {
             status: true,
             values: true,
             attitude: true,
+            battery: true,
+            obstacles: true,
             gimbal: true,
             scene,
             track: None,
@@ -559,7 +565,7 @@ pub fn ui(
         view.track = Some(Track::new(flight, view.color_by));
     }
     let rect = ui.available_rect_before_wrap();
-    draw_scene(ui, view, session, rect, calls);
+    draw_scene(ui, view, session, units, rect, calls);
     chrome::chrome(ui, view, session, units, switches, rect);
 }
 
@@ -568,6 +574,7 @@ fn draw_scene(
     ui: &mut Ui,
     view: &mut MapView,
     session: &Session,
+    units: Units,
     rect: Rect,
     calls: &mut Vec<Call>,
 ) {
@@ -616,6 +623,7 @@ fn draw_scene(
             Shown::None => flight_scene::TrackShown::Hidden,
         },
         playing: session.is_playing(),
+        obstacles: view.obstacles.then_some(units),
     };
     let seek = scene::ui(ui, &mut view.scene, rect, &input);
     if let Some(t) = seek {

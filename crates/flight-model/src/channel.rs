@@ -121,6 +121,18 @@ pub enum BatteryChannel {
     CellVoltage(u8),
     /// Volts between the highest and the lowest cell
     CellDeviation,
+    /// Seconds of flight left, as the aircraft estimates them
+    FlightTimeLeft,
+    /// Seconds the aircraft needs to return home
+    ReturnTime,
+    /// Percent of charge the aircraft needs to return home
+    ReturnCharge,
+    /// Percent of charge the aircraft needs to land where it is
+    LandCharge,
+    /// Percent of charge of the low battery warning, as the pilot set it
+    LowWarning,
+    /// Percent of charge of the critical battery warning, as the pilot set it
+    CriticalWarning,
 }
 
 /// The sticks, named after what they do in the usual mode 2
@@ -214,6 +226,8 @@ pub enum Quantity {
     Power,
     /// Watt-hours
     Energy,
+    /// Seconds
+    Duration,
     Percent,
     Count,
     /// A value from a list: flight mode, status
@@ -233,6 +247,7 @@ impl Quantity {
             Quantity::Charge => "mAh",
             Quantity::Power => "W",
             Quantity::Energy => "Wh",
+            Quantity::Duration => "s",
             Quantity::Percent => "%",
             Quantity::Count | Quantity::State => "",
         }
@@ -278,6 +293,13 @@ impl Channel {
                 BatteryChannel::Current => (Quantity::Current, 1),
                 BatteryChannel::Temperature => (Quantity::Temperature, 1),
                 BatteryChannel::RemainingCapacity => (Quantity::Charge, 0),
+                BatteryChannel::FlightTimeLeft | BatteryChannel::ReturnTime => {
+                    (Quantity::Duration, 0)
+                }
+                BatteryChannel::ReturnCharge
+                | BatteryChannel::LandCharge
+                | BatteryChannel::LowWarning
+                | BatteryChannel::CriticalWarning => (Quantity::Percent, 0),
             },
             Stick(_) => (Quantity::Percent, 2),
             Signal(_) => (Quantity::Percent, 0),
@@ -363,6 +385,12 @@ impl Channel {
                     BatteryChannel::RemainingCapacity => "remaining capacity".into(),
                     BatteryChannel::CellVoltage(cell) => format!("cell {cell} voltage"),
                     BatteryChannel::CellDeviation => "cell deviation".into(),
+                    BatteryChannel::FlightTimeLeft => "flight time left".into(),
+                    BatteryChannel::ReturnTime => "time to return home".into(),
+                    BatteryChannel::ReturnCharge => "charge to return home".into(),
+                    BatteryChannel::LandCharge => "charge to land".into(),
+                    BatteryChannel::LowWarning => "low warning".into(),
+                    BatteryChannel::CriticalWarning => "critical warning".into(),
                 };
                 match id {
                     BatteryId::Total => format!("Battery {channel}"),

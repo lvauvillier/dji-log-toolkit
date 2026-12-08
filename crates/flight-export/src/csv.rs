@@ -69,6 +69,7 @@ fn column(channel: Channel) -> String {
         Quantity::Charge => "mah",
         Quantity::Power => "w",
         Quantity::Energy => "wh",
+        Quantity::Duration => "s",
         Quantity::Percent => "percent",
         Quantity::Count | Quantity::State => "",
     };

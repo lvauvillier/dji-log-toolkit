@@ -1,5 +1,7 @@
 //! A frame of a view: the uniforms of each draw, then the draws.
 
+use std::f32::consts::FRAC_PI_2;
+
 use super::frame::{Frame, TrackShown};
 use super::gpu::Slot;
 use super::map::linear;
@@ -132,6 +134,13 @@ impl Renderer {
                 u
             };
             write(&slots.aircraft, ghostly(uniforms(model, none, 0.0)));
+            // Each arc turned to its side, clockwise from the nose
+            for (side, (slot, color)) in slots.obstacles.iter().zip(pose.obstacles).enumerate() {
+                if let Some(color) = color {
+                    let turned = model.mul(&Mat4::rotation_z(-(side as f32) * FRAC_PI_2));
+                    write(slot, uniforms(turned, linear(color), 0.0));
+                }
+            }
             if let Some((pitch, heading)) = pose.gimbal {
                 // On the aircraft, but turned by the gimbal alone
                 let lens = model.transform(models::LENS);
@@ -298,6 +307,14 @@ impl Renderer {
                 if pose.gimbal.is_some() {
                     pass.set_bind_group(0, &slots.camera.group, &[]);
                     models.camera.draw(&mut pass, u32::MAX);
+                }
+            }
+            // The arcs of the obstacles after it, so that it hides them where it is nearer
+            pass.set_pipeline(&self.tinted);
+            for (slot, color) in slots.obstacles.iter().zip(pose.obstacles) {
+                if color.is_some() {
+                    pass.set_bind_group(0, &slot.group, &[]);
+                    models.arc.draw(&mut pass, u32::MAX);
                 }
             }
         }

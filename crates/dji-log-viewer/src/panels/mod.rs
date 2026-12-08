@@ -18,6 +18,7 @@ mod details;
 mod events;
 pub use events::kind_label as event_label;
 pub mod map;
+mod proximity;
 mod pyramid;
 pub(crate) mod scene;
 mod states;
@@ -33,6 +34,8 @@ pub enum Pane {
     Telemetry,
     Attitude,
     Sticks,
+    /// The obstacles around the aircraft, from above
+    Proximity,
     Events,
     Details,
     /// Saved by a newer version, or no longer there: dropped from the layout
@@ -65,7 +68,12 @@ pub const CATALOG: [(&str, &[Pane]); 4] = [
     ),
     (
         "Instruments",
-        &[Pane::Attitude, Pane::Sticks, Pane::Telemetry],
+        &[
+            Pane::Attitude,
+            Pane::Sticks,
+            Pane::Proximity,
+            Pane::Telemetry,
+        ],
     ),
     ("Lists", &[Pane::Events, Pane::Details]),
 ];
@@ -78,6 +86,7 @@ impl Pane {
             Pane::Telemetry => "Telemetry",
             Pane::Attitude => "Attitude",
             Pane::Sticks => "Sticks",
+            Pane::Proximity => "Proximity",
             Pane::Events => "Events",
             Pane::Details => "Details",
             Pane::Unknown => "Unknown",
@@ -92,6 +101,7 @@ impl Pane {
             Pane::Telemetry => Icon::Gauge,
             Pane::Attitude => Icon::Aircraft,
             Pane::Sticks => Icon::Sticks,
+            Pane::Proximity => Icon::Proximity,
             Pane::Events => Icon::List,
             Pane::Details => Icon::Info,
             Pane::Unknown => Icon::Warning,
@@ -106,6 +116,7 @@ impl Pane {
             Pane::Telemetry => "telemetry".into(),
             Pane::Attitude => "attitude".into(),
             Pane::Sticks => "sticks".into(),
+            Pane::Proximity => "proximity".into(),
             Pane::Events => "events".into(),
             Pane::Details => "details".into(),
             Pane::Unknown => "unknown".into(),
@@ -117,6 +128,7 @@ impl Pane {
         match (self, flight) {
             (Pane::Chart(chart), Some(flight)) => chart.has_data(flight),
             (Pane::Sticks, Some(flight)) => sticks::has_sticks(flight),
+            (Pane::Proximity, Some(flight)) => proximity::has_obstacles(flight),
             _ => true,
         }
     }
@@ -238,7 +250,10 @@ impl Template {
                     Node::Grid {
                         grid: charts(&[Height, Speed, DistanceToHome, Gps, Signal, Obstacles]),
                     },
-                    Node::Panel(Pane::Map),
+                    Node::column(
+                        vec![Node::Panel(Pane::Map), Node::Panel(Pane::Proximity)],
+                        &[1.6, 1.0],
+                    ),
                 ],
                 &[2.0, 1.0],
             ),
@@ -578,6 +593,9 @@ impl Behavior<Pane> for Panels<'_> {
                 }
                 (Pane::Attitude, Some(flight)) => attitude::ui(ui, flight, self.session.playhead()),
                 (Pane::Sticks, Some(flight)) => sticks::ui(ui, flight, self.session.playhead()),
+                (Pane::Proximity, Some(flight)) => {
+                    proximity::ui(ui, flight, self.session.playhead(), self.units)
+                }
                 (Pane::Telemetry, Some(flight)) => {
                     telemetry::ui(ui, flight, self.session, self.units)
                 }

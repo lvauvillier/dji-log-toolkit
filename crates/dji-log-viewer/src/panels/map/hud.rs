@@ -1,5 +1,6 @@
 //! The flight at the playhead over the map, as a pilot's screen shows it: a status bar at the top
-//! (flight mode, satellites, links, battery), a bar of the flight's values at the bottom
+//! (flight mode, satellites, links, battery), the charge and the flight time left centered beside
+//! it, a bar of the flight's values at the bottom
 //! (height, distance, speeds), beside the attitude, and the gimbal's pitch down the right side.
 //! Each can be switched off in the layers' panel.
 
@@ -7,7 +8,7 @@ use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use egui::{vec2, Color32, CornerRadius, Galley, Painter, Pos2, Rect, Stroke, Ui, Vec2};
-use flight_model::{Angle, BatteryChannel, BatteryId, Channel, FlightLog, Link};
+use flight_model::{Angle, BatteryChannel, BatteryId, Channel, Direction, FlightLog, Link};
 
 use crate::theme;
 use crate::ui::widgets;
@@ -16,6 +17,8 @@ use crate::units::Units;
 /// The room inside a plate, and between two parts of a line
 const PAD: f32 = 8.0;
 const PART_GAP: f32 = 14.0;
+/// The width of the charge's track, from where the map is narrow to where it has room
+const CHARGE_WIDTH: RangeInclusive<f32> = 110.0..=340.0;
 /// Between a label and its value
 const LABEL_GAP: f32 = 5.0;
 
@@ -36,6 +39,16 @@ enum Piece {
         level: f32,
         color: Color32,
     },
+    /// The charge on a track, all in percent: red up to the charge needed to land, amber up to
+    /// the one needed to return home, marked by an H, green beyond, lit up to `level`; the
+    /// warnings as hairlines
+    Charge {
+        width: f32,
+        level: f32,
+        land: Option<f32>,
+        home: Option<f32>,
+        warnings: [Option<f32>; 2],
+    },
 }
 
 impl Piece {
@@ -46,6 +59,7 @@ impl Piece {
             Piece::Bars { count, .. } => vec2(*count as f32 * 4.0 - 1.5, 11.0),
             Piece::Dot(_) => vec2(8.0, 8.0),
             Piece::Gauge { .. } => vec2(24.0, 11.0),
+            Piece::Charge { width, .. } => vec2(*width, 14.0),
         }
     }
 
@@ -72,6 +86,72 @@ impl Piece {
             }
             Piece::Dot(color) => {
                 painter.circle_filled(rect.center(), 3.5, *color);
+            }
+            Piece::Charge {
+                level,
+                land,
+                width: _,
+                home,
+                warnings,
+            } => {
+                let track = Rect::from_center_size(rect.center(), vec2(rect.width() - 8.0, 5.0));
+                let x =
+                    |percent: f32| track.left() + track.width() * (percent / 100.0).clamp(0.0, 1.0);
+                let span =
+                    |from: f32, to: f32| Rect::from_x_y_ranges(x(from)..=x(to), track.y_range());
+                painter.rect_filled(track, 2.5, theme::ink_4());
+                // Red what only lands, amber what returns home, green what is left to fly: lit
+                // up to the charge, faint beyond
+                let land = land.unwrap_or(0.0);
+                let home = home.unwrap_or(land).max(land);
+                for (from, to, color) in [
+                    (0.0, land, theme::error()),
+                    (land, home, theme::warning()),
+                    (home, 100.0, theme::success()),
+                ] {
+                    if to <= from {
+                        continue;
+                    }
+                    let lit = to.min(*level);
+                    if lit > from {
+                        painter.rect_filled(span(from, lit), 0.0, color);
+                    }
+                    if to > lit.max(from) {
+                        painter.rect_filled(
+                            span(lit.max(from), to),
+                            0.0,
+                            color.gamma_multiply(0.22),
+                        );
+                    }
+                }
+                // The warnings as hairlines across the track
+                for warning in warnings.iter().flatten() {
+                    painter.vline(
+                        x(*warning),
+                        track.y_range().expand(1.5),
+                        Stroke::new(1.0, theme::ink_2()),
+                    );
+                }
+                // The return home as an H over the track
+                if home > 0.0 {
+                    let at = Pos2::new(x(home), track.center().y);
+                    painter.circle(at, 6.5, theme::warning(), Stroke::new(1.0, theme::panel()));
+                    painter.text(
+                        at,
+                        egui::Align2::CENTER_CENTER,
+                        "H",
+                        theme::semibold(8.5),
+                        theme::panel(),
+                    );
+                }
+                // The charge as a mark, over all
+                painter.rect(
+                    Rect::from_center_size(Pos2::new(x(*level), track.center().y), vec2(3.0, 11.0)),
+                    1.0,
+                    theme::ink(),
+                    Stroke::new(1.0, theme::panel()),
+                    egui::StrokeKind::Outside,
+                );
             }
             Piece::Gauge { level, color } => {
                 let body = Rect::from_min_size(rect.min, vec2(rect.width() - 2.5, rect.height()));
@@ -313,24 +393,16 @@ pub(super) fn status(
             parts.push(line);
         }
     }
-    let battery = Channel::Battery(BatteryId::Total, BatteryChannel::ChargeLevel);
-    if let Some(level) = value(flight, battery, t) {
-        let color = if level <= 15.0 {
-            theme::error()
-        } else if level <= 30.0 {
-            theme::warning()
-        } else {
-            theme::ink_2()
-        };
+    if let Some(charge) = Charge::at(flight, t) {
         let mut line = Line::default();
         line.push(Piece::Gauge {
-            level: (level / 100.0) as f32,
-            color,
+            level: (charge.level / 100.0) as f32,
+            color: charge.color,
         })
         .push(Piece::Gap(5.0))
         .text(
             painter,
-            &format!("{level:.0}%"),
+            &format!("{:.0}%", charge.level),
             theme::mono(12.0),
             theme::ink(),
         );
@@ -371,6 +443,106 @@ fn bar(painter: &Painter, parts: &[Line], at: Pos2, max_width: f32) -> Option<Re
         x += part.width();
     }
     Some(rect)
+}
+
+/// The battery at a time, all in percent: its charge, what the aircraft needs to land and to
+/// return home, the warnings the pilot set, and its color
+struct Charge {
+    level: f64,
+    land: Option<f64>,
+    home: Option<f64>,
+    low: Option<f64>,
+    critical: Option<f64>,
+    color: Color32,
+}
+
+impl Charge {
+    fn at(flight: &FlightLog, t: f64) -> Option<Charge> {
+        let battery = |channel| value(flight, Channel::Battery(BatteryId::Total, channel), t);
+        let level = battery(BatteryChannel::ChargeLevel)?;
+        let land = battery(BatteryChannel::LandCharge);
+        let home = battery(BatteryChannel::ReturnCharge);
+        let low = battery(BatteryChannel::LowWarning);
+        let critical = battery(BatteryChannel::CriticalWarning);
+        // Red once it can only land, or past the critical warning; amber once it must return
+        // home, or past the low warning
+        let reached = |threshold: Option<f64>, default: f64| level <= threshold.unwrap_or(default);
+        let color = if reached(land, 0.0) || reached(critical, 15.0) {
+            theme::error()
+        } else if reached(home, 0.0) || reached(low, 30.0) {
+            theme::warning()
+        } else {
+            theme::ink_2()
+        };
+        Some(Charge {
+            level,
+            land,
+            home,
+            low,
+            critical,
+            color,
+        })
+    }
+}
+
+/// The charge on its track, with the flight time left, centered on `center` at `top` within
+/// `room` and as wide as it allows: nothing without the charges the aircraft needs nor the
+/// time left. Returns its rectangle.
+pub(super) fn battery(
+    ui: &Ui,
+    flight: &FlightLog,
+    t: f64,
+    center: f32,
+    top: f32,
+    room: RangeInclusive<f32>,
+) -> Option<Rect> {
+    let charge = Charge::at(flight, t)?;
+    let left = value(
+        flight,
+        Channel::Battery(BatteryId::Total, BatteryChannel::FlightTimeLeft),
+        t,
+    );
+    if charge.land.is_none() && charge.home.is_none() && left.is_none() {
+        return None;
+    }
+    let painter = ui.painter();
+    let mut line = Line::default();
+    line.push(Piece::Charge {
+        width: *CHARGE_WIDTH.end(),
+        level: charge.level as f32,
+        land: charge.land.map(|v| v as f32),
+        home: charge.home.map(|v| v as f32),
+        warnings: [charge.low, charge.critical].map(|v| v.map(|v| v as f32)),
+    });
+    if let Some(left) = left {
+        let ink = if charge.color == theme::ink_2() {
+            theme::ink()
+        } else {
+            charge.color
+        };
+        let seconds = left.round() as u64;
+        line.push(Piece::Gap(10.0)).text(
+            painter,
+            &format!("{}:{:02}", seconds / 60, seconds % 60),
+            theme::mono(12.0),
+            ink,
+        );
+    }
+    let mut parts = vec![line];
+    // Narrower where the room is short, down to the narrowest track
+    let available = room.end() - room.start();
+    let excess = bar_width(&parts, 1) - available;
+    if excess > 0.0 {
+        if let Some(Piece::Charge { width, .. }) = parts[0].0.first_mut() {
+            *width = (*width - excess).max(*CHARGE_WIDTH.start());
+        }
+    }
+    let width = bar_width(&parts, 1);
+    if width > available {
+        return None;
+    }
+    let x = (center - width / 2.0).clamp(*room.start(), room.end() - width);
+    bar(painter, &parts, Pos2::new(x, top), width)
 }
 
 /// The values of the flight, each a part of a bar: height, distance, vertical and horizontal
@@ -512,4 +684,190 @@ pub(super) fn gimbal(ui: &Ui, flight: &FlightLog, t: f64, x: f32, span: RangeInc
         theme::overlay(),
     );
     painter.galley(plate.min + vec2(4.0, 2.0), galley, theme::ink());
+}
+
+/// The rows of the obstacle's arcs, from the farthest at the top: each lit within its distance,
+/// in meters, amber then red
+const OBSTACLE_ROWS: [(f64, bool); 4] = [(10.0, false), (7.0, false), (4.0, true), (2.0, true)];
+
+/// The obstacle ahead as the FPV view shows it: flat arcs over the view as if lying ahead of
+/// the aircraft, the nearer ones lower and wider, centered on `center` from `top`, the nearest
+/// `width` wide; lit amber then red as it comes closer, the others faint, its distance on the
+/// nearest. Nothing without one within 10 m.
+pub(super) fn obstacle_ahead(
+    ui: &Ui,
+    flight: &FlightLog,
+    t: f64,
+    units: Units,
+    center: f32,
+    top: f32,
+    width: f32,
+) {
+    let Some(distance) =
+        value(flight, Channel::Obstacle(Direction::Front), t).filter(|d| *d <= OBSTACLE_ROWS[0].0)
+    else {
+        return;
+    };
+    let painter = ui.painter();
+    // Edges soft over a pixel, as egui's own shapes
+    let feather = 1.0 / ui.ctx().pixels_per_point();
+    let rows = OBSTACLE_ROWS.len();
+    let widest = width / 2.0;
+    // Thicker and further apart as it grows
+    let scale = (widest / 200.0).clamp(0.9, 1.6);
+    // Each row: its far edge in the middle, its half width, how much its ends sink
+    let row = |i: usize| {
+        let near = i as f32 / (rows - 1) as f32;
+        let half = widest * (0.78 + 0.22 * near);
+        let y = top + i as f32 * (12.0 + 2.0 * near) * scale;
+        (y, half, half * (0.07 + 0.03 * near))
+    };
+    let faint = theme::ink().gamma_multiply(0.08);
+    // The cuts between the wings and the middle, from the farthest row to the nearest, toward
+    // the vanishing point
+    let (first, last) = (row(0), row(rows - 1));
+    let cuts = [-0.36_f32, 0.36].map(|u| {
+        let at = |(y, half, sag): (f32, f32, f32)| Pos2::new(center + u * half, y + sag * u * u);
+        [at(first), at(last)]
+    });
+    for (i, (within, red)) in OBSTACLE_ROWS.into_iter().enumerate() {
+        let (y, half, sag) = row(i);
+        let curve = Curve {
+            center,
+            half,
+            sag,
+            feather,
+        };
+        if distance > within {
+            painter.add(curve.band(y, 1.2, (-1.0, -1.0), (1.0, 1.0), faint));
+            continue;
+        }
+        let color = if red {
+            theme::error()
+        } else {
+            theme::warning()
+        };
+        // Wings and a middle, split along the cuts, a soft glow under them
+        let thick = 4.0 * scale;
+        let pad = 2.0 * scale;
+        let layers = [
+            (y - pad, thick + 2.0 * pad, color.gamma_multiply(0.14)),
+            (y, thick, color.gamma_multiply(0.9)),
+        ];
+        for (top, thick, color) in layers {
+            // Where a cut crosses the band, at its top and its bottom edge, `gap` aside
+            let across = |cut: &[Pos2; 2], gap: f32| {
+                let at = |edge: f32| curve.cross(cut, edge) + gap / half;
+                (at(top), at(top + thick))
+            };
+            let gap = 2.5;
+            for (from, to) in [
+                ((-1.0, -1.0), across(&cuts[0], -gap)),
+                (across(&cuts[0], gap), across(&cuts[1], -gap)),
+                (across(&cuts[1], gap), (1.0, 1.0)),
+            ] {
+                painter.add(curve.band(top, thick, from, to, color));
+            }
+        }
+    }
+    for cut in cuts {
+        painter.line_segment(cut, Stroke::new(1.0, faint));
+    }
+    // The distance on the nearest row, outlined in the color of the nearest row lit
+    let (number, unit) = (
+        widgets::number(units.convert(flight_model::Quantity::Length, distance), 1),
+        units.unit(flight_model::Quantity::Length),
+    );
+    let mut line = Line::default();
+    line.value(painter, Some((number, unit)), None, 13.0);
+    let height = 20.0;
+    let size = vec2(line.width() + 2.0 * 10.0, height);
+    let pill = Rect::from_center_size(Pos2::new(center, last.0 + 6.0), size);
+    let outline = OBSTACLE_ROWS
+        .iter()
+        .rev()
+        .find(|(within, _)| distance <= *within)
+        .map_or(theme::line(), |(_, red)| {
+            if *red {
+                theme::error()
+            } else {
+                theme::warning()
+            }
+        });
+    painter.rect(
+        pill,
+        CornerRadius::same((height / 2.0) as u8),
+        theme::overlay(),
+        Stroke::new(1.0, outline),
+        egui::StrokeKind::Inside,
+    );
+    line.paint(painter, pill.left() + 10.0, pill.center().y);
+}
+
+/// An arc bowed down at its ends: `half` wide each side of `center`, sinking by `sag` at the
+/// ends, its edges softened over `feather`
+struct Curve {
+    center: f32,
+    half: f32,
+    sag: f32,
+    feather: f32,
+}
+
+impl Curve {
+    /// Where across the curve (-1 to 1) the line `cut` crosses it, its middle at `top`
+    fn cross(&self, cut: &[Pos2; 2], top: f32) -> f32 {
+        let [a, b] = *cut;
+        let mut u = (a.x - self.center) / self.half;
+        // The curve is nearly flat: a few steps settle it
+        for _ in 0..4 {
+            let y = top + self.sag * u * u;
+            let x = a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y);
+            u = (x - self.center) / self.half;
+        }
+        u
+    }
+
+    /// A band along the curve, its top at `top` in the middle, from `from` to `to` across it
+    /// (-1 to 1), each given at its top and at its bottom edge, fading out toward the ends
+    fn band(
+        &self,
+        top: f32,
+        thick: f32,
+        from: (f32, f32),
+        to: (f32, f32),
+        color: Color32,
+    ) -> egui::Shape {
+        let steps = (((to.0 - from.0) * self.half / 4.0).ceil() as usize).max(2);
+        let mut mesh = egui::Mesh::default();
+        let f = self.feather;
+        for i in 0..=steps {
+            let s = i as f32 / steps as f32;
+            let upper = from.0 + (to.0 - from.0) * s;
+            let lower = from.1 + (to.1 - from.1) * s;
+            // From above to below: clear, the top edge, the bottom edge, clear
+            for (u, dy, clear) in [
+                (upper, -f / 2.0, true),
+                (upper, f / 2.0, false),
+                (lower, thick - f / 2.0, false),
+                (lower, thick + f / 2.0, true),
+            ] {
+                let shade = if clear {
+                    Color32::TRANSPARENT
+                } else {
+                    color.gamma_multiply((1.0 - u.powi(4)).max(0.0))
+                };
+                let x = self.center + u * self.half;
+                mesh.colored_vertex(Pos2::new(x, top + self.sag * u * u + dy), shade);
+            }
+            if i > 0 {
+                let k = 4 * i as u32;
+                for j in 0..3 {
+                    let (a, b) = (k - 4 + j, k + j);
+                    mesh.add_triangle(a, a + 1, b);
+                    mesh.add_triangle(a + 1, b + 1, b);
+                }
+            }
+        }
+        egui::Shape::mesh(mesh)
+    }
 }

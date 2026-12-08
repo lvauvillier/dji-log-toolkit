@@ -53,6 +53,9 @@ pub struct Renderer {
     /// parts don't show through each other
     ghost_depth: wgpu::RenderPipeline,
     ghost: wgpu::RenderPipeline,
+    /// The arcs of the obstacles around the aircraft, in their color, hidden by it where it is
+    /// nearer
+    tinted: wgpu::RenderPipeline,
     blit: wgpu::RenderPipeline,
     uniform_layout: wgpu::BindGroupLayout,
     image_layout: wgpu::BindGroupLayout,

@@ -270,6 +270,18 @@ impl Renderer {
             compare: wgpu::CompareFunction::Equal,
             color: true,
         });
+        let tinted = pipeline(Spec {
+            layout: &solid_layout,
+            vertex: "vs_solid",
+            fragment: "fs_tint",
+            attributes: &solid_attributes,
+            stride: std::mem::size_of::<SolidVertex>() as u64,
+            blend: Some(premultiplied),
+            depth_write: false,
+            cull: None,
+            compare: wgpu::CompareFunction::LessEqual,
+            color: true,
+        });
         let blit = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("flight-scene copy"),
             layout: Some(&blit_layout),
@@ -323,6 +335,7 @@ impl Renderer {
             hidden,
             ghost_depth,
             ghost,
+            tinted,
             blit,
             uniform_layout,
             image_layout,

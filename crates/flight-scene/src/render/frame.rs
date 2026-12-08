@@ -28,6 +28,9 @@ pub struct Pose {
     /// Where the log lost the aircraft and the host guesses its pose: drawn as a ghost, faint
     /// and pale, without its stem
     pub ghost: bool,
+    /// The nearby obstacles in front, on the right, behind and on the left: the color of an
+    /// arc around the aircraft on that side, as part of it; none without one
+    pub obstacles: [Option<[u8; 4]>; 4],
 }
 
 /// The colors and sizes of a view, in sRGB
