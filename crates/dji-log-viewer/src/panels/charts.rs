@@ -1,7 +1,9 @@
 //! The charts, one per panel, which the user can tab, split and move. They share the time axis,
 //! the pointer and the playhead: zooming one zooms them all, hovering one shows its time on all.
 //! A click moves the playhead, a drag of the playhead line scrubs; the wheel and a drag elsewhere
-//! zoom and pan the time, a double click shows it all.
+//! zoom and pan the time, a double click shows it all. While the flight plays, the charts follow it:
+//! the playhead stays in the middle and the lines move under it, the wheel widening or narrowing
+//! the time shown.
 
 use std::sync::Arc;
 
@@ -28,6 +30,8 @@ const GRAB_DISTANCE: f32 = 5.0;
 /// The height of the row of values above a chart, and with the choice of a pack
 const VALUES_HEIGHT: f32 = 14.0;
 const PACK_CHOICE_HEIGHT: f32 = 20.0;
+/// The time shown while the flight plays, in seconds, until the wheel changes it
+const FOLLOW_SPAN: f64 = 60.0;
 
 /// A chart, and the panel showing it
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -390,6 +394,8 @@ pub struct ChartsView {
     /// What the charts see this frame, shown from the next one
     next_hover: Option<f64>,
     next_near_playhead: bool,
+    /// The time shown while the flight plays, in seconds
+    span: f64,
 }
 
 impl ChartsView {
@@ -417,6 +423,7 @@ impl ChartsView {
             })
             .collect();
         self.lanes = states::lanes(flight);
+        self.span = FOLLOW_SPAN;
         self.flight = Some(flight.clone());
     }
 
@@ -468,6 +475,10 @@ pub fn ui(
     // The values shown: under the pointer, on any chart, else at the playhead
     let hover = view.hover.filter(|_| !scrubbing);
     let grab = view.near_playhead || scrubbing;
+    // While it plays, the time shown follows the playhead, unless the playhead is dragged
+    let duration = (end - start).max(f64::EPSILON);
+    let follow = session.is_playing() && !scrubbing;
+    let window = follow.then(|| following(playhead, view.span.min(duration), start, end));
     // The vertical lines are known once the chart is drawn, but go under its curves: their place
     // is kept here, before them
     let lines = ui.painter().add(egui::Shape::Noop);
@@ -500,9 +511,10 @@ pub fn ui(
         .link_axis(group, [true, false])
         .default_x_bounds(start, end)
         .allow_zoom([true, false])
-        .allow_scroll([true, false])
+        // Following, the time is the playhead's to move
+        .allow_scroll([!follow, false])
         // Grabbing the playhead drags it rather than the time
-        .allow_drag([!grab, false])
+        .allow_drag([!grab && !follow, false])
         .allow_boxed_zoom(false)
         .show_background(false)
         .show_crosshair(false)
@@ -544,6 +556,9 @@ pub fn ui(
                 .min_thickness(36.0)])
     };
     let response = plot.show(ui, |plot_ui| {
+        if let Some((from, to)) = window {
+            plot_ui.set_plot_bounds_x(from..=to);
+        }
         let bounds = plot_ui.plot_bounds();
         let (from, to) = (bounds.min()[0], bounds.max()[0]);
         let width = plot_ui.response().rect.width();
@@ -593,6 +608,14 @@ pub fn ui(
     });
     let transform = response.transform;
     let frame = *transform.frame();
+    if follow {
+        // The wheel zooms the time shown, a double click shows it all
+        view.span = if response.response.double_clicked() {
+            duration
+        } else {
+            transform.bounds().width().clamp(1.0, duration)
+        };
+    }
     let x_of = |t: f64| transform.position_from_point_x(t);
     let t_of = |x: f32| {
         transform
@@ -673,6 +696,13 @@ pub fn ui(
             json!({ "t": t.clamp(start, end) }),
         ));
     }
+}
+
+/// The time shown around the `playhead` while it plays: `span` long with the playhead in the
+/// middle, but never past the ends of the flight
+fn following(playhead: f64, span: f64, start: f64, end: f64) -> (f64, f64) {
+    let from = (playhead - span / 2.0).clamp(start, (end - span).max(start));
+    (from, from + span)
 }
 
 /// The value of each channel in its color at a time: the hovered one, shown after them, else the
@@ -837,6 +867,14 @@ fn runs(points: &[[f64; 2]], wraps: bool) -> impl Iterator<Item = Vec<[f64; 2]>>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn following_keeps_the_playhead_in_the_middle_but_the_flight_in_view() {
+        assert_eq!(following(100.0, 60.0, 0.0, 600.0), (70.0, 130.0));
+        assert_eq!(following(10.0, 60.0, 0.0, 600.0), (0.0, 60.0));
+        assert_eq!(following(590.0, 60.0, 0.0, 600.0), (540.0, 600.0));
+        assert_eq!(following(20.0, 60.0, 0.0, 40.0), (0.0, 60.0));
+    }
 
     #[test]
     fn lines_break_at_gaps_and_where_angles_go_round() {
