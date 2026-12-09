@@ -8,7 +8,7 @@ mod geojson;
 mod gpx;
 mod kml;
 
-pub use csv::csv;
+pub use csv::{csv, csv_of};
 pub use format::Format;
 pub use geojson::{geojson, properties};
 pub use gpx::gpx;

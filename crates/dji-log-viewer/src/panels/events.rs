@@ -46,12 +46,7 @@ fn row(ui: &mut Ui, event: &Event, since_start: f64, current: bool) -> bool {
     if response.hovered() {
         painter.rect_filled(rect, radius, theme::wash());
     }
-    let color = match event.severity {
-        Severity::Info => theme::ink_3(),
-        Severity::Caution => theme::ink_2(),
-        Severity::Warning => theme::warning(),
-        Severity::Critical => theme::error(),
-    };
+    let color = severity_color(event.severity);
     let y = rect.center().y;
     painter.circle_filled(egui::pos2(rect.left() + 7.0, y), 2.5, color);
     painter.text(
@@ -78,6 +73,16 @@ fn row(ui: &mut Ui, event: &Event, since_start: f64, current: bool) -> bool {
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(text)
         .clicked()
+}
+
+/// The color of an event's dot
+pub(super) fn severity_color(severity: Severity) -> egui::Color32 {
+    match severity {
+        Severity::Info => theme::ink_3(),
+        Severity::Caution => theme::ink_2(),
+        Severity::Warning => theme::warning(),
+        Severity::Critical => theme::error(),
+    }
 }
 
 /// The name of an event without its own message

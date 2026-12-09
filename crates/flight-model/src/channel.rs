@@ -430,6 +430,110 @@ impl Channel {
             Derived(self::Derived::EnergyUsed) => "Energy used".into(),
         }
     }
+
+    /// What it is, in a sentence for people: what its name leaves out
+    pub fn description(&self) -> &'static str {
+        use Channel::*;
+        match self {
+            Latitude | Longitude => {
+                "Where the aircraft is, from its GNSS; empty without a position."
+            }
+            HeightAboveTakeoff => "How high the aircraft is above the point it took off from.",
+            AltitudeMsl => "How high the aircraft is above sea level.",
+            VisionHeight => {
+                "The height over the ground measured by the downward sensors; empty out of their \
+                 range."
+            }
+            Velocity(Axis::North) => "The speed toward the north, negative toward the south.",
+            Velocity(Axis::East) => "The speed toward the east, negative toward the west.",
+            HorizontalSpeed => "The speed over the ground.",
+            VerticalSpeed => "The speed up, negative down.",
+            DirectionOfTravel => {
+                "Where the aircraft heads over the ground, clockwise from north; empty when it \
+                 doesn't move."
+            }
+            Attitude(self::Angle::Pitch) => "The aircraft's nose up, negative down.",
+            Attitude(self::Angle::Roll) => "The aircraft leaning right, negative left.",
+            Attitude(self::Angle::Yaw) => "Where the aircraft's nose points, clockwise from north.",
+            Gimbal(self::Angle::Pitch) => "The camera tilted up, negative down.",
+            Gimbal(self::Angle::Roll) => "The camera leaning right, negative left.",
+            Gimbal(self::Angle::Yaw) => "Where the camera points, clockwise from north.",
+            HomeLatitude | HomeLongitude => {
+                "The home point the aircraft returns to; it can move during a flight."
+            }
+            DistanceToHome => "How far the aircraft is from the home point, horizontally.",
+            DistanceTraveled => "How far the aircraft flew since the start of the log.",
+            ReturnHomeHeight => {
+                "The height above the home point the aircraft climbs to before it returns, as set."
+            }
+            HeightLimit => "The height above takeoff the aircraft may not fly over, as set.",
+            Battery(_, channel) => match channel {
+                BatteryChannel::ChargeLevel => "The charge left, as the battery reports it.",
+                BatteryChannel::Voltage => "The voltage of the whole battery.",
+                BatteryChannel::Current => "The current drawn, positive when discharging.",
+                BatteryChannel::Temperature => "The battery's temperature.",
+                BatteryChannel::RemainingCapacity => "The charge left, in milliampere-hours.",
+                BatteryChannel::CellVoltage(_) => "The voltage of one cell of the battery.",
+                BatteryChannel::CellDeviation => {
+                    "The voltage between the highest and the lowest cell: a high one means an \
+                     unbalanced battery."
+                }
+                BatteryChannel::FlightTimeLeft => {
+                    "The flight time left, as the aircraft estimates it."
+                }
+                BatteryChannel::ReturnTime => "The time the aircraft needs to return home.",
+                BatteryChannel::ReturnCharge => "The charge the aircraft needs to return home.",
+                BatteryChannel::LandCharge => "The charge the aircraft needs to land where it is.",
+                BatteryChannel::LowWarning => "The charge of the low battery warning, as set.",
+                BatteryChannel::CriticalWarning => {
+                    "The charge of the critical battery warning, as set."
+                }
+            },
+            Stick(self::Stick::Roll) => "The right stick, sideways: right positive.",
+            Stick(self::Stick::Pitch) => "The right stick, up and down: forward positive.",
+            Stick(self::Stick::Throttle) => "The left stick, up and down: up positive.",
+            Stick(self::Stick::Yaw) => "The left stick, sideways: right positive.",
+            Signal(Link::Uplink) => "The strength of the signal from the remote to the aircraft.",
+            Signal(Link::Downlink) => "The strength of the signal from the aircraft to the remote.",
+            Satellites => "The satellites the aircraft's GNSS uses.",
+            PositionQuality => "How good the position is, from 0 (none) to 5.",
+            Rtk(RtkChannel::Satellites) => "The satellites the RTK module uses.",
+            Rtk(_) => "How precise the RTK position is: its standard deviation.",
+            WindSpeed => "The wind's speed, as the aircraft estimates it.",
+            Obstacle(_) => {
+                "How far the nearest obstacle is on this side; empty out of the sensors' range."
+            }
+            FlightMode => "How the aircraft flies: with GNSS, sport, attitude, returning home…",
+            GoHomeStatus => "Where the return home is at, while the aircraft returns.",
+            MotorsOn => "Whether the motors turn.",
+            OnGround => "Whether the aircraft stands on the ground.",
+            GimbalMode => "How the camera follows the aircraft.",
+            RemoteModeSwitch => "The position of the flight mode switch on the remote.",
+            PositionSource => "Where the position comes from: GNSS, RTK, vision…",
+            RtkSolution => "How the RTK position was solved: fixed, float, single…",
+            WindDirection => "Where the wind comes from.",
+            Flag(self::Flag::CompassError) => "The compass is disturbed or fails.",
+            Flag(self::Flag::Vibrating) => "The aircraft vibrates too much.",
+            Flag(self::Flag::OutOfLimit) => "The aircraft is past a limit set for it.",
+            Flag(self::Flag::MotorBlocked) => "A motor is blocked.",
+            Flag(self::Flag::NotEnoughForce) => "The motors can't give the thrust asked for.",
+            Flag(self::Flag::LowBattery) => "The charge is under the low warning.",
+            Flag(self::Flag::CriticalBattery) => "The charge is under the critical warning.",
+            Flag(self::Flag::AvoidingObstacle) => "The aircraft is going around an obstacle.",
+            Flag(self::Flag::Braking) => "The aircraft brakes before an obstacle.",
+            Flag(self::Flag::NearDistanceLimit) => "The aircraft is near its distance limit.",
+            Flag(self::Flag::NearHeightLimit) => "The aircraft is near its height limit.",
+            Derived(self::Derived::Speed3d) => {
+                "The speed horizontally and vertically together, computed from the log."
+            }
+            Derived(self::Derived::BatteryPower) => {
+                "The power drawn from the battery, from its voltage and current."
+            }
+            Derived(self::Derived::EnergyUsed) => {
+                "The energy drawn from the battery since the start of the log."
+            }
+        }
+    }
 }
 
 #[cfg(test)]

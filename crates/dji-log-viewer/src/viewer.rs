@@ -14,6 +14,7 @@ use crate::features::{Feature, Features, Fixed};
 use crate::jobs::Jobs;
 use crate::layouts::{self, LayoutSpec, Layouts, Removed};
 use crate::panels::charts::ChartsView;
+use crate::panels::frames::FramesView;
 use crate::panels::map::{self, Basemap, MapCamera, MapSources, MapView, TileServer};
 use crate::panels::{self, Edit, Pane, Panels, Template};
 use crate::shortcuts::NEW_LAYOUT;
@@ -80,6 +81,10 @@ pub struct ViewerState {
     pub hints: bool,
     /// The lines the user hid in the charts, as `chart/channel`
     pub hidden_lines: Vec<String>,
+    /// The columns of the frames table, by channel id: the default ones when none
+    pub frame_columns: Option<Vec<String>>,
+    /// The widths the user gave the columns of the frames table, by channel id
+    pub frame_widths: std::collections::BTreeMap<String, f32>,
 }
 
 impl Default for ViewerState {
@@ -101,6 +106,8 @@ impl Default for ViewerState {
             map_gimbal: true,
             hints: true,
             hidden_lines: Vec::new(),
+            frame_columns: None,
+            frame_widths: Default::default(),
         }
     }
 }
@@ -168,6 +175,7 @@ pub struct Viewer {
     theme: theme::Choice,
     palettes: theme::Palettes,
     charts: ChartsView,
+    frames: FramesView,
     /// The open layout's tab, and the panels' open tabs, drawn this frame: joined once the
     /// frame is drawn
     layout_tab: Option<Rect>,
@@ -231,6 +239,10 @@ impl Viewer {
             theme,
             palettes: options.palettes,
             charts: ChartsView::with_hidden(given.hidden_lines.iter().cloned().collect()),
+            frames: FramesView::with_columns(
+                given.frame_columns.clone(),
+                given.frame_widths.clone(),
+            ),
             layout_tab: None,
             panel_tabs: Vec::new(),
             toasts: Vec::new(),
@@ -293,6 +305,8 @@ impl Viewer {
             map_gimbal: self.map.gimbal,
             hints: self.hints,
             hidden_lines: self.charts.hidden.iter().cloned().collect(),
+            frame_columns: self.frames.columns.clone(),
+            frame_widths: self.frames.widths.clone(),
         }
     }
 
@@ -778,6 +792,7 @@ impl Viewer {
             session: &self.session,
             map: &mut self.map,
             charts: &mut self.charts,
+            frames: &mut self.frames,
             units: self.units,
             features: &self.features,
             catalog: self.catalog.as_deref(),
@@ -797,7 +812,7 @@ impl Viewer {
         // The frame's edge is around its line (1 point): the tiles touch it, with no margin
         round_corners(ui, area.expand(1.0));
         self.charts.end_frame(ui.ctx());
-        if self.charts.take_hidden_changed() {
+        if self.charts.take_hidden_changed() | self.frames.take_changed() {
             self.state_changed();
         }
         self.panel_tabs = open_tabs;
@@ -1209,6 +1224,20 @@ mod tests {
             viewer.state().hidden_lines,
             ["cells/battery.cell_voltage.1"]
         );
+    }
+
+    #[test]
+    fn the_columns_of_the_frames_come_back() {
+        let columns = Some(vec!["satellites".to_owned(), "flight_mode".to_owned()]);
+        let state = ViewerState {
+            frame_columns: columns.clone(),
+            ..ViewerState::default()
+        };
+        let viewer = viewer(ViewerOptions {
+            state,
+            ..ViewerOptions::default()
+        });
+        assert_eq!(viewer.state().frame_columns, columns);
     }
 
     #[test]

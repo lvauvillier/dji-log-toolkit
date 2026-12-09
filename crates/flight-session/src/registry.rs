@@ -72,7 +72,8 @@ static COMMANDS: &[Command] = &[
                 "type": "object",
                 "properties": {
                     "format": { "type": "string", "enum": Format::ALL.map(Format::id) },
-                    "name": { "type": "string", "description": "Name of the track, in GPX and KML; the aircraft's by default" }
+                    "name": { "type": "string", "description": "Name of the track, in GPX and KML; the aircraft's by default" },
+                    "channels": { "type": "array", "items": { "type": "string" }, "description": "In CSV, only these channels, by id, in this order; all of them by default" }
                 },
                 "required": ["format"]
             })
@@ -437,12 +438,41 @@ fn flight_export(session: &Session, call: Call) -> Result<Work, CommandError> {
         )
     })?;
     let log = Arc::clone(flight(session));
+    let channels = match call.params.get("channels") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(ids)) => Some(
+            ids.iter()
+                .map(|id| {
+                    id.as_str()
+                        .and_then(|id| log.channels().find(|c| c.id() == id))
+                        .ok_or_else(|| {
+                            CommandError::new(
+                                ErrorCode::InvalidParams,
+                                format!("`channels` has {id}, not a channel of this flight"),
+                            )
+                        })
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        Some(_) => {
+            return Err(CommandError::new(
+                ErrorCode::InvalidParams,
+                "`channels` must be a list of channel ids",
+            ))
+        }
+    };
     let name = string(&call.params, "name")?
         .map(str::to_owned)
         .or_else(|| log.meta.aircraft.name.clone())
         .unwrap_or_else(|| "Flight".to_owned());
     Ok(work(async move {
-        let content = format.content(&log, &name).map_err(|error| {
+        let content = match (format, &channels) {
+            (Format::Csv, Some(channels)) => flight_export::csv_of(&log, Some(channels))
+                .map_err(|error| error.to_string())
+                .and_then(|bytes| String::from_utf8(bytes).map_err(|error| error.to_string())),
+            _ => format.content(&log, &name),
+        }
+        .map_err(|error| {
             CommandError::new(ErrorCode::Internal, format!("the export failed: {error}"))
         })?;
         Ok(Box::new(move |_: &mut Session| {
@@ -471,6 +501,7 @@ fn channel_list(session: &mut Session, _call: &Call) -> Result<Value, CommandErr
             json!({
                 "id": channel.id(),
                 "label": channel.label(),
+                "description": channel.description(),
                 "kind": info.kind,
                 "quantity": info.quantity,
                 "unit": info.quantity.unit(),

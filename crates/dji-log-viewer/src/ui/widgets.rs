@@ -484,7 +484,7 @@ pub fn card(ui: &mut Ui, rect: egui::Rect, icon: Icon, label: &str, enabled: boo
 }
 
 /// A small check mark centered on a point, drawn like the chevron
-fn check(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
+pub fn check(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
     painter.line(
         vec![
             center + Vec2::new(-4.5, 0.0),

@@ -28,7 +28,7 @@ export type ThemeChoice = "dark" | "light" | "system";
 export type Units = "metric" | "kmh" | "imperial";
 export type Template = "flight" | "battery" | "controls" | "navigation";
 
-/** A panel by its id: "map", "telemetry", "attitude", "sticks", "events", "details", or a chart,
+/** A panel by its id: "map", "telemetry", "attitude", "sticks", "events", "details", "frames", or a chart,
  * "chart_height", "chart_speed", "chart_battery"… An unknown id is left out. */
 export type PanelId = string;
 

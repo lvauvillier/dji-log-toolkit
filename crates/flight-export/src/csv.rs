@@ -6,12 +6,25 @@ use flight_model::{Channel, FlightLog, Quantity};
 
 /// The CSV of the flight's channels
 pub fn csv(flight: &FlightLog) -> Result<Vec<u8>, csv::Error> {
-    let series: Vec<_> = flight
-        .series
-        .iter()
-        .filter(|(_, series)| series.has_values())
-        .collect();
-    let states: Vec<_> = flight.states.iter().collect();
+    csv_of(flight, None)
+}
+
+/// The CSV of some of the flight's channels, in their order, those it has; all of them with none
+pub fn csv_of(flight: &FlightLog, channels: Option<&[Channel]>) -> Result<Vec<u8>, csv::Error> {
+    let columns: Vec<Channel> = match channels {
+        Some(channels) => channels
+            .iter()
+            .copied()
+            .filter(|&channel| flight.has(channel))
+            .collect(),
+        None => flight
+            .series
+            .iter()
+            .filter(|(_, series)| series.has_values())
+            .map(|(channel, _)| *channel)
+            .chain(flight.states.keys().copied())
+            .collect(),
+    };
     let dated = flight.timeline.start.is_some();
 
     let mut writer = csv::Writer::from_writer(Vec::new());
@@ -19,8 +32,13 @@ pub fn csv(flight: &FlightLog) -> Result<Vec<u8>, csv::Error> {
     if dated {
         header.push("date_time".to_owned());
     }
-    header.extend(series.iter().map(|(channel, _)| column(**channel)));
-    header.extend(states.iter().map(|(channel, _)| channel.id()));
+    header.extend(columns.iter().map(|&channel| {
+        if flight.states(channel).is_some() {
+            channel.id()
+        } else {
+            column(channel)
+        }
+    }));
     writer.write_record(&header)?;
 
     let mut row = Vec::with_capacity(header.len());
@@ -36,19 +54,19 @@ pub fn csv(flight: &FlightLog) -> Result<Vec<u8>, csv::Error> {
                     .unwrap_or_default(),
             );
         }
-        row.extend(series.iter().map(|(_, series)| {
-            let value = series.get(frame);
+        row.extend(columns.iter().map(|&channel| {
+            if let Some(states) = flight.states(channel) {
+                return states
+                    .at_frame(frame)
+                    .map(|value| value.label.clone())
+                    .unwrap_or_default();
+            }
+            let value = flight.series(channel).map_or(f64::NAN, |s| s.get(frame));
             if value.is_finite() {
                 value.to_string()
             } else {
                 String::new()
             }
-        }));
-        row.extend(states.iter().map(|(_, states)| {
-            states
-                .at_frame(frame)
-                .map(|value| value.label.clone())
-                .unwrap_or_default()
         }));
         writer.write_record(&row)?;
     }

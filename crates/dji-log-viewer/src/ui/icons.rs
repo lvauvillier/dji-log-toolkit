@@ -49,6 +49,8 @@ pub enum Icon {
     Key,
     /// Arcs over a dot, for the obstacles around the aircraft
     Proximity,
+    /// A grid of cells, for the frames
+    Table,
 }
 
 /// Paints `icon` in the square `rect`. A translucent color is first made opaque over the panel
@@ -177,6 +179,12 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(12.0, 15.0), (12.0, 4.0)]),
             line(&[(8.0, 8.0), (12.0, 4.0), (16.0, 8.0)]),
             line(&[(4.0, 13.0), (4.0, 20.0), (20.0, 20.0), (20.0, 13.0)]),
+        ],
+        Icon::Table => vec![
+            closed(&[(3.5, 4.5), (20.5, 4.5), (20.5, 19.5), (3.5, 19.5)]),
+            line(&[(3.5, 9.5), (20.5, 9.5)]),
+            line(&[(3.5, 14.5), (20.5, 14.5)]),
+            line(&[(9.5, 4.5), (9.5, 19.5)]),
         ],
         Icon::Info => vec![
             ring(12.0, 12.0, 9.0),

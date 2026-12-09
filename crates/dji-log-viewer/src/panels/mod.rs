@@ -16,6 +16,7 @@ mod attitude;
 pub mod charts;
 mod details;
 mod events;
+pub mod frames;
 pub use events::kind_label as event_label;
 pub mod map;
 mod proximity;
@@ -38,6 +39,8 @@ pub enum Pane {
     Proximity,
     Events,
     Details,
+    /// The frames of the log as a table
+    Frames,
     /// Saved by a newer version, or no longer there: dropped from the layout
     Unknown,
 }
@@ -76,7 +79,7 @@ pub const CATALOG: [(&str, &[Pane]); 4] = [
             Pane::Telemetry,
         ],
     ),
-    ("Lists", &[Pane::Events, Pane::Details]),
+    ("Lists", &[Pane::Events, Pane::Details, Pane::Frames]),
 ];
 
 impl Pane {
@@ -90,6 +93,7 @@ impl Pane {
             Pane::Proximity => "Proximity",
             Pane::Events => "Events",
             Pane::Details => "Details",
+            Pane::Frames => "Frames",
             Pane::Unknown => "Unknown",
         }
     }
@@ -105,6 +109,7 @@ impl Pane {
             Pane::Proximity => Icon::Proximity,
             Pane::Events => Icon::List,
             Pane::Details => Icon::Info,
+            Pane::Frames => Icon::Table,
             Pane::Unknown => Icon::Warning,
         }
     }
@@ -120,6 +125,7 @@ impl Pane {
             Pane::Proximity => "proximity".into(),
             Pane::Events => "events".into(),
             Pane::Details => "details".into(),
+            Pane::Frames => "frames".into(),
             Pane::Unknown => "unknown".into(),
         }
     }
@@ -530,6 +536,7 @@ pub struct Panels<'a> {
     pub session: &'a Session,
     pub map: &'a mut map::MapView,
     pub charts: &'a mut charts::ChartsView,
+    pub frames: &'a mut frames::FramesView,
     pub units: Units,
     pub features: &'a Features,
     /// The panels the user may add: all of them without
@@ -603,6 +610,17 @@ impl Behavior<Pane> for Panels<'_> {
                     events::ui(ui, flight, self.session.playhead(), self.calls)
                 }
                 (Pane::Details, Some(flight)) => details::ui(ui, flight, self.units),
+                (Pane::Frames, Some(_)) => {
+                    let export = self.features.has(Feature::Export);
+                    frames::ui(
+                        ui,
+                        self.frames,
+                        self.session,
+                        self.units,
+                        self.calls,
+                        export,
+                    )
+                }
                 (Pane::Unknown, _) => {}
                 (pane, Some(_)) => {
                     widgets::placeholder(ui, pane.icon(), pane.title(), "Coming in the viewer v0.1")
