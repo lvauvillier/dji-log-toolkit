@@ -1,0 +1,33 @@
+# Releases with release-plz, a tag per package: `dji-log-parser-v0.9.0`, `dji-log-cli-v0.9.0`…
+#
+# The versions and the changelogs are written by hand, so there is no release PR: bumping the
+# version of a package in its Cargo.toml and naming its `## [Unreleased]` section after it, then
+# pushing to master, releases it. Its GitHub release has the notes of that section.
+
+[workspace]
+git_tag_name = "{{ package }}-v{{ version }}"
+git_release_name = "{{ package }} {{ version }}"
+# Only the packages below
+release = false
+semver_check = false
+
+[[package]]
+name = "dji-log-parser"
+release = true
+# Published on crates.io; the latest GitHub release stays the one of the CLI, with the binaries
+git_release_latest = false
+
+[[package]]
+name = "dji-log-cli"
+release = true
+# Not on crates.io: tagged, with the binaries in its GitHub release
+publish = false
+git_only = true
+
+[[package]]
+name = "dji-log-parser-js"
+release = true
+# Published on npm by hand
+publish = false
+git_only = true
+git_release_latest = false
