@@ -90,6 +90,7 @@ expression: digest(& import(stringify! (v8_mavic2enterprise)))
     "PositionQuality",
     "Obstacle(Front)",
     "Obstacle(Back)",
+    "NearbyAircraft",
     "Derived(BatteryPower)",
     "Derived(EnergyUsed)"
   ],
@@ -161,5 +162,19 @@ expression: digest(& import(stringify! (v8_mavic2enterprise)))
     "takeoffs": 0,
     "videos": 0,
     "warnings": 0
+  },
+  "traffic": {
+    "aircraft": [
+      "27c44d",
+      "27c69b",
+      "27c877",
+      "2ecc81",
+      "a2a0bb",
+      "a3973e",
+      "a4cea?",
+      "aad582",
+      "c075a1"
+    ],
+    "reports": 14
   }
 }

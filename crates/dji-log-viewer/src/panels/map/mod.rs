@@ -283,6 +283,8 @@ pub struct MapView {
     pub obstacles: bool,
     /// The gimbal's pitch, on a scale down the right side
     pub gimbal: bool,
+    /// The manned aircraft around, received by ADS-B
+    pub traffic: bool,
     scene: SceneView,
     track: Option<Track>,
     /// The credits of the map's sources, open beside their button or folded into it, as at
@@ -313,6 +315,7 @@ impl MapView {
             battery: true,
             obstacles: true,
             gimbal: true,
+            traffic: true,
             scene,
             track: None,
             credits_open: false,
@@ -653,6 +656,7 @@ fn draw_scene(
         },
         playing: session.is_playing(),
         obstacles: view.obstacles.then_some(units),
+        traffic: (view.traffic && !flight.traffic.is_empty()).then_some(units),
     };
     let seek = scene::ui(ui, &mut view.scene, rect, &input);
     if let Some(t) = seek {

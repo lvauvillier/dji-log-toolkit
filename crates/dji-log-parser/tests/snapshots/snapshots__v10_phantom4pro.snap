@@ -334,7 +334,8 @@ expression: "summarize(fixture(\"v10_phantom4pro.txt\"), None)"
           "camera2": null,
           "gimbal1": null,
           "gimbal2": null
-        }
+        },
+        "adsb": []
       }
     },
     {
@@ -594,7 +595,8 @@ expression: "summarize(fixture(\"v10_phantom4pro.txt\"), None)"
           "camera2": "0.0.0.0",
           "gimbal1": "1.50.13.1",
           "gimbal2": "0.0.0.0"
-        }
+        },
+        "adsb": []
       }
     },
     {
@@ -854,7 +856,8 @@ expression: "summarize(fixture(\"v10_phantom4pro.txt\"), None)"
           "camera2": "0.0.0.0",
           "gimbal1": "1.50.13.1",
           "gimbal2": "0.0.0.0"
-        }
+        },
+        "adsb": []
       }
     }
   ]

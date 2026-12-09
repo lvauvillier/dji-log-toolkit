@@ -339,7 +339,8 @@ expression: "summarize(fixture(\"v9_inspire1.txt\"), None)"
           "camera2": null,
           "gimbal1": null,
           "gimbal2": null
-        }
+        },
+        "adsb": []
       }
     },
     {
@@ -601,7 +602,8 @@ expression: "summarize(fixture(\"v9_inspire1.txt\"), None)"
           "camera2": null,
           "gimbal1": "0.0.0.0",
           "gimbal2": null
-        }
+        },
+        "adsb": []
       }
     },
     {
@@ -863,7 +865,8 @@ expression: "summarize(fixture(\"v9_inspire1.txt\"), None)"
           "camera2": null,
           "gimbal1": "0.0.0.0",
           "gimbal2": null
-        }
+        },
+        "adsb": []
       }
     }
   ]

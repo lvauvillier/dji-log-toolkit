@@ -4,6 +4,7 @@ use std::borrow::Borrow;
 use tsify_next::Tsify;
 
 use crate::layout::details::Details;
+use crate::record::adsb_flight_data::ADSBAircraft;
 use crate::record::aircraft_info::{AircraftInfo, AircraftInfoMessage};
 use crate::record::flight_controller_common_osd_field::FlightControllerCommonOSDField;
 use crate::record::osd::{AppCommand, GroundOrSky, OSD};
@@ -73,6 +74,9 @@ pub struct Frame {
     pub rtk: FrameRTK,
     pub serial: FrameSerial,
     pub firmware: FrameFirmware,
+    /// Manned aircraft received by ADS-B, from the record read in this frame: empty in the frames
+    /// without one, as most of them (about one record per second)
+    pub adsb: Vec<ADSBAircraft>,
 }
 
 impl Frame {
@@ -85,6 +89,7 @@ impl Frame {
         self.camera.is_photo = bool::default();
         self.app.tip = String::default();
         self.app.warn = String::default();
+        self.adsb.clear();
 
         if self.battery.is_cell_voltage_estimated {
             self.battery.cell_voltages.fill(0.0);
@@ -707,6 +712,10 @@ impl FrameBuilder {
                         append_message(&mut frame.app.tip, warning.text.as_str());
                     }
                 }
+            }
+            // Each record lists all the aircraft received: a second one in the frame replaces it
+            Record::ADSBFlightData(data) => {
+                frame.adsb.clone_from(&data.aircraft);
             }
             Record::AppTip(app_tip) => {
                 append_message(&mut frame.app.tip, app_tip.message.as_str());

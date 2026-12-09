@@ -180,5 +180,9 @@ expression: digest(& import(stringify! (v10_phantom4pro)))
     "takeoffs": 1,
     "videos": 0,
     "warnings": 7
+  },
+  "traffic": {
+    "aircraft": [],
+    "reports": 0
   }
 }

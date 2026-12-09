@@ -44,6 +44,12 @@ fn digest(log: &FlightLog) -> Value {
             "takeoffs": count(EventKind::Takeoff),
             "landings": count(EventKind::Landing),
         },
+        // The ADS-B reports, and the aircraft by their addresses: each of 6 hexadecimal digits
+        "traffic": {
+            "reports": log.traffic.len(),
+            "aircraft": log.traffic.iter().flat_map(|r| r.aircraft.iter().map(|a| a.icao.clone()))
+                .collect::<std::collections::BTreeSet<_>>(),
+        },
     })
 }
 

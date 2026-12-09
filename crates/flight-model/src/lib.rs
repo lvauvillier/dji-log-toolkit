@@ -17,6 +17,7 @@ mod meta;
 mod phases;
 mod summary;
 mod timeline;
+mod traffic;
 pub mod typed;
 
 pub use channel::*;
@@ -25,6 +26,7 @@ pub use meta::*;
 pub use phases::Phase;
 pub use summary::{Area, Summary};
 pub use timeline::Timeline;
+pub use traffic::{Traffic, TrafficReport, TRAFFIC_HOLD};
 
 /// One log file: one flight, which may have no takeoff or several
 #[derive(Debug, Clone, Serialize)]
@@ -37,6 +39,8 @@ pub struct FlightLog {
     pub states: BTreeMap<Channel, States>,
     /// Sorted by time
     pub events: Vec<Event>,
+    /// The manned aircraft around, as reported by ADS-B, sorted by time
+    pub traffic: Vec<TrafficReport>,
     /// Over the whole log, in seconds
     pub phases: Vec<(Range<f64>, Phase)>,
     pub summary: Summary,
@@ -50,6 +54,7 @@ pub struct FlightData {
     pub series: BTreeMap<Channel, Series>,
     pub states: BTreeMap<Channel, States>,
     pub events: Vec<Event>,
+    pub traffic: Vec<TrafficReport>,
 }
 
 /// A position of the flight
@@ -96,7 +101,9 @@ impl FlightLog {
             mut series,
             states,
             mut events,
+            mut traffic,
         } = data;
+        traffic.sort_by(|a, b| a.t.total_cmp(&b.t));
         for (channel, values) in &series {
             assert_eq!(
                 values.len(),
@@ -105,6 +112,9 @@ impl FlightLog {
             );
         }
         derive(&timeline, &mut series);
+        if let Some(counts) = traffic::counts(&traffic, &timeline.t) {
+            series.insert(Channel::NearbyAircraft, Series::F32(counts));
+        }
 
         let airborne = phases::airborne_segments(
             &timeline,
@@ -141,6 +151,7 @@ impl FlightLog {
             series,
             states,
             events,
+            traffic,
             phases,
             summary: Summary::default(),
         };
@@ -159,6 +170,11 @@ impl FlightLog {
 
     pub fn series(&self, channel: Channel) -> Option<&Series> {
         self.series.get(&channel)
+    }
+
+    /// The last ADS-B report at or before `t`, while it holds ([`TRAFFIC_HOLD`])
+    pub fn traffic_at(&self, t: f64) -> Option<&TrafficReport> {
+        traffic::report_at(&self.traffic, t)
     }
 
     pub fn states(&self, channel: Channel) -> Option<&States> {

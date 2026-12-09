@@ -332,7 +332,74 @@ expression: "summarize(fixture(\"v8_mavic2enterprise.txt\"), None)"
           "camera2": null,
           "gimbal1": null,
           "gimbal2": null
-        }
+        },
+        "adsb": [
+          {
+            "icao": "2ecc8�",
+            "warningLevel": 1,
+            "latitude": 39.841193,
+            "longitude": -104.73783,
+            "altitude": null,
+            "altitudeType": null,
+            "relativeAltitude": -110,
+            "heading": 271.4,
+            "verticalTrend": null,
+            "speed": 97,
+            "distance": 45132
+          },
+          {
+            "icao": "a2a0bb",
+            "warningLevel": 1,
+            "latitude": 40.078397,
+            "longitude": -105.148068,
+            "altitude": null,
+            "altitudeType": null,
+            "relativeAltitude": 506,
+            "heading": 307.9,
+            "verticalTrend": null,
+            "speed": 49,
+            "distance": 22934
+          },
+          {
+            "icao": "a3973e",
+            "warningLevel": 1,
+            "latitude": 39.908229,
+            "longitude": -105.110826,
+            "altitude": null,
+            "altitudeType": null,
+            "relativeAltitude": -1870,
+            "heading": 215.1,
+            "verticalTrend": null,
+            "speed": 2,
+            "distance": 13145
+          },
+          {
+            "icao": "c075a1",
+            "warningLevel": 1,
+            "latitude": 39.907656,
+            "longitude": -105.079313,
+            "altitude": null,
+            "altitudeType": null,
+            "relativeAltitude": 460,
+            "heading": 49.2,
+            "verticalTrend": null,
+            "speed": 103,
+            "distance": 15721
+          },
+          {
+            "icao": "aad582",
+            "warningLevel": 1,
+            "latitude": 39.793637,
+            "longitude": -104.532139,
+            "altitude": null,
+            "altitudeType": null,
+            "relativeAltitude": -186,
+            "heading": 291.0,
+            "verticalTrend": null,
+            "speed": 42,
+            "distance": 63289
+          }
+        ]
       }
     },
     {
@@ -592,7 +659,8 @@ expression: "summarize(fixture(\"v8_mavic2enterprise.txt\"), None)"
           "camera2": null,
           "gimbal1": "0.1.10.62",
           "gimbal2": null
-        }
+        },
+        "adsb": []
       }
     },
     {
@@ -852,7 +920,8 @@ expression: "summarize(fixture(\"v8_mavic2enterprise.txt\"), None)"
           "camera2": null,
           "gimbal1": "0.1.10.62",
           "gimbal2": null
-        }
+        },
+        "adsb": []
       }
     }
   ]

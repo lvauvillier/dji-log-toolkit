@@ -510,6 +510,7 @@ impl ViewerApp {
                 state.map_battery,
                 state.map_obstacles,
                 state.map_gimbal,
+                state.map_traffic,
                 state.sticks,
             ],
             units: state.units,

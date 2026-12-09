@@ -77,6 +77,8 @@ pub struct ViewerState {
     pub map_obstacles: bool,
     /// The gimbal's pitch over the map
     pub map_gimbal: bool,
+    /// The manned aircraft around, received by ADS-B, on the map
+    pub map_traffic: bool,
     /// The parts over the map named as the pointer goes over them
     pub hints: bool,
     /// The lines the user hid in the charts, as `chart/channel`
@@ -104,6 +106,7 @@ impl Default for ViewerState {
             map_battery: true,
             map_obstacles: true,
             map_gimbal: true,
+            map_traffic: true,
             hints: true,
             hidden_lines: Vec::new(),
             frame_columns: None,
@@ -230,6 +233,7 @@ impl Viewer {
         map.battery = given.map_battery;
         map.obstacles = given.map_obstacles;
         map.gimbal = given.map_gimbal;
+        map.traffic = given.map_traffic;
         let mut viewer = Viewer {
             session,
             layouts,
@@ -303,6 +307,7 @@ impl Viewer {
             map_battery: self.map.battery,
             map_obstacles: self.map.obstacles,
             map_gimbal: self.map.gimbal,
+            map_traffic: self.map.traffic,
             hints: self.hints,
             hidden_lines: self.charts.hidden.iter().cloned().collect(),
             frame_columns: self.frames.columns.clone(),
@@ -583,6 +588,7 @@ impl Viewer {
                 "battery" => map.battery = on,
                 "obstacles" => map.obstacles = on,
                 "gimbal" => map.gimbal = on,
+                "traffic" => map.traffic = on,
                 _ => map.sticks = on,
             }
         }

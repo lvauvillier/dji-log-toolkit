@@ -335,7 +335,8 @@ expression: "summarize(fixture(\"v8_phantom3.txt\"), None)"
           "camera2": "56.19.14.1",
           "gimbal1": "0.0.51.1",
           "gimbal2": null
-        }
+        },
+        "adsb": []
       }
     },
     {
@@ -595,7 +596,8 @@ expression: "summarize(fixture(\"v8_phantom3.txt\"), None)"
           "camera2": "56.19.14.1",
           "gimbal1": "0.0.51.1",
           "gimbal2": null
-        }
+        },
+        "adsb": []
       }
     },
     {
@@ -855,7 +857,8 @@ expression: "summarize(fixture(\"v8_phantom3.txt\"), None)"
           "camera2": "56.19.14.1",
           "gimbal1": "0.0.51.1",
           "gimbal2": null
-        }
+        },
+        "adsb": []
       }
     }
   ]

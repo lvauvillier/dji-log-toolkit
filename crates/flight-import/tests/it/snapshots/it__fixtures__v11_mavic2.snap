@@ -165,5 +165,9 @@ expression: digest(& import(stringify! (v11_mavic2)))
     "takeoffs": 1,
     "videos": 0,
     "warnings": 6
+  },
+  "traffic": {
+    "aircraft": [],
+    "reports": 0
   }
 }

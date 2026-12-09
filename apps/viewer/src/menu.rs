@@ -14,13 +14,14 @@ use muda::accelerator::{Accelerator, Code, Modifiers};
 use muda::{CheckMenuItem, ContextMenu, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 
 /// What may show over the map: its name in the viewer's commands, its title in the menu
-pub const OVERLAYS: [(&str, &str); 7] = [
+pub const OVERLAYS: [(&str, &str); 8] = [
     ("status", "Status Bar"),
     ("values", "Values"),
     ("attitude", "Attitude"),
     ("battery", "Battery"),
     ("obstacles", "Obstacles"),
     ("gimbal", "Gimbal"),
+    ("traffic", "Air Traffic"),
     ("sticks", "Sticks"),
 ];
 
@@ -142,7 +143,7 @@ pub struct MenuState {
     pub three_d: bool,
     pub camera: MapCamera,
     /// As [`OVERLAYS`]
-    pub overlays: [bool; 7],
+    pub overlays: [bool; 8],
     pub units: Units,
     pub playing: bool,
     pub speed: f64,

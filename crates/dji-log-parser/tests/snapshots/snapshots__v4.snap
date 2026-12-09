@@ -332,7 +332,8 @@ expression: "summarize(fixture(\"v4.txt\"), None)"
           "camera2": null,
           "gimbal1": null,
           "gimbal2": null
-        }
+        },
+        "adsb": []
       }
     },
     {
@@ -592,7 +593,8 @@ expression: "summarize(fixture(\"v4.txt\"), None)"
           "camera2": null,
           "gimbal1": null,
           "gimbal2": null
-        }
+        },
+        "adsb": []
       }
     },
     {
@@ -852,7 +854,8 @@ expression: "summarize(fixture(\"v4.txt\"), None)"
           "camera2": null,
           "gimbal1": null,
           "gimbal2": null
-        }
+        },
+        "adsb": []
       }
     }
   ]

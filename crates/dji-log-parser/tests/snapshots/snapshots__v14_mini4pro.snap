@@ -337,7 +337,8 @@ expression: "summarize(fixture(\"v14_mini4pro.txt\"),\nSome(keychains(\"v14_mini
           "camera2": null,
           "gimbal1": "1.0.12.70",
           "gimbal2": null
-        }
+        },
+        "adsb": []
       }
     },
     {
@@ -595,7 +596,8 @@ expression: "summarize(fixture(\"v14_mini4pro.txt\"),\nSome(keychains(\"v14_mini
           "camera2": null,
           "gimbal1": "1.0.12.70",
           "gimbal2": null
-        }
+        },
+        "adsb": []
       }
     },
     {
@@ -853,7 +855,8 @@ expression: "summarize(fixture(\"v14_mini4pro.txt\"),\nSome(keychains(\"v14_mini
           "camera2": null,
           "gimbal1": "1.0.12.70",
           "gimbal2": null
-        }
+        },
+        "adsb": []
       }
     }
   ]

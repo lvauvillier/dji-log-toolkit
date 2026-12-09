@@ -15,13 +15,14 @@ fn choice(name: &str, values: &[&str]) -> Value {
 }
 
 /// What may show over the map, by its name in `map_view_set`
-pub(crate) const MAP_OVERLAYS: [&str; 7] = [
+pub(crate) const MAP_OVERLAYS: [&str; 8] = [
     "status",
     "values",
     "attitude",
     "battery",
     "obstacles",
     "gimbal",
+    "traffic",
     "sticks",
 ];
 
@@ -122,8 +123,8 @@ pub(crate) static COMMANDS: [CommandSpec; 7] = [
         id: "map_view_set",
         title: "Set the map's view",
         summary: "In 3D or in 2D (`three_d`), its camera (`camera`), and what shows over it: the \
-                  status bar, the values, the attitude, the battery, the obstacles, the gimbal \
-                  and the sticks. What is not given stays as it is.",
+                  status bar, the values, the attitude, the battery, the obstacles, the gimbal, \
+                  the air traffic and the sticks. What is not given stays as it is.",
         effects: VIEW,
         requires: Requires::Nothing,
         params: || {

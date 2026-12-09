@@ -16,7 +16,7 @@ use dji_log_parser::DJILog;
 use flight_model::{
     Aircraft, Angle, App, Axis, BatteryChannel, BatteryId, BatteryInfo, Channel, Direction, Event,
     EventKind, Flag, FlightData, FlightLog, Link, LogMeta, Reported, RtkChannel, Series, Severity,
-    Source, StateCategory, StateValue, States, Stick, Timeline,
+    Source, StateCategory, StateValue, States, Stick, Timeline, Traffic, TrafficReport,
 };
 
 use crate::{Confidence, ImportContext, ImportError, Importer, Needs};
@@ -85,6 +85,7 @@ pub fn flight_log(log: &DJILog, frames: &[Frame]) -> FlightLog {
         series: series(frames),
         states: states(frames),
         events: events(frames),
+        traffic: traffic(frames),
     })
 }
 
@@ -598,6 +599,86 @@ fn events(frames: &[Frame]) -> Vec<Event> {
         previous = Some(frame);
     }
     events
+}
+
+/// The ADS-B reports, at the frames that read one. In logs of versions 8 and 11, the last
+/// character of the first ICAO address of a record is often overwritten by the end of the record,
+/// with any byte: the first aircraft takes the address of the nearest one seen in the last
+/// seconds with the same first five characters.
+fn traffic(frames: &[Frame]) -> Vec<TrafficReport> {
+    /// How long an aircraft seen can lend its address
+    const RECENT: f64 = 10.0;
+    let mut reports: Vec<TrafficReport> = Vec::new();
+    for frame in frames.iter().filter(|f| !f.adsb.is_empty()) {
+        let t = frame.custom.time;
+        let recent: Vec<&Traffic> = reports
+            .iter()
+            .rev()
+            .take_while(|r| t - r.t <= RECENT)
+            .flat_map(|r| r.aircraft.iter())
+            .collect();
+        let aircraft = frame
+            .adsb
+            .iter()
+            .enumerate()
+            // Without a position, it can't be drawn nor followed
+            .filter(|(_, a)| a.latitude != 0.0 || a.longitude != 0.0)
+            .map(|(index, a)| {
+                let raw = a.icao.to_ascii_lowercase();
+                let prefix: String = raw.chars().take(5).collect();
+                let nearest = || {
+                    recent
+                        .iter()
+                        .filter(|seen| seen.icao.starts_with(&prefix))
+                        .min_by(|x, y| {
+                            let d = |s: &Traffic| {
+                                (s.latitude - a.latitude).hypot(s.longitude - a.longitude)
+                            };
+                            d(x).total_cmp(&d(y))
+                        })
+                        .map(|seen| seen.icao.clone())
+                };
+                let icao = if index == 0 {
+                    nearest().unwrap_or(raw)
+                } else {
+                    raw
+                };
+                Traffic {
+                    icao,
+                    latitude: a.latitude,
+                    longitude: a.longitude,
+                    relative_altitude: f64::from(a.relative_altitude),
+                    altitude: a.altitude.map(f64::from),
+                    heading: f64::from(a.heading),
+                    speed: a.speed.map(f64::from),
+                    distance: f64::from(a.distance),
+                    warning_level: a.warning_level,
+                }
+            })
+            .collect();
+        reports.push(TrafficReport { t, aircraft });
+    }
+    // An address still broken: the one of the log with the same first five characters, when a
+    // single one has them; else its broken character shown as `?`
+    let is_address = |icao: &str| icao.len() == 6 && icao.chars().all(|c| c.is_ascii_hexdigit());
+    let addresses: std::collections::BTreeSet<String> = reports
+        .iter()
+        .flat_map(|r| r.aircraft.iter())
+        .map(|a| a.icao.clone())
+        .filter(|icao| is_address(icao))
+        .collect();
+    for aircraft in reports.iter_mut().flat_map(|r| r.aircraft.iter_mut()) {
+        if is_address(&aircraft.icao) {
+            continue;
+        }
+        let prefix: String = aircraft.icao.chars().take(5).collect();
+        let mut same = addresses.iter().filter(|icao| icao.starts_with(&prefix));
+        aircraft.icao = match (same.next(), same.next()) {
+            (Some(icao), None) => icao.clone(),
+            _ => format!("{prefix}?"),
+        };
+    }
+    reports
 }
 
 /// The messages the parser joined in one text

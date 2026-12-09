@@ -335,7 +335,8 @@ expression: "summarize(fixture(\"v11_spark.txt\"), None)"
           "camera2": null,
           "gimbal1": null,
           "gimbal2": null
-        }
+        },
+        "adsb": []
       }
     },
     {
@@ -594,7 +595,8 @@ expression: "summarize(fixture(\"v11_spark.txt\"), None)"
           "camera2": null,
           "gimbal1": "1.0.1.30",
           "gimbal2": null
-        }
+        },
+        "adsb": []
       }
     },
     {
@@ -853,7 +855,8 @@ expression: "summarize(fixture(\"v11_spark.txt\"), None)"
           "camera2": null,
           "gimbal1": "1.0.1.30",
           "gimbal2": null
-        }
+        },
+        "adsb": []
       }
     }
   ]

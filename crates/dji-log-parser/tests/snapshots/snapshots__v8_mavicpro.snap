@@ -334,7 +334,8 @@ expression: "summarize(fixture(\"v8_mavicpro.txt\"), None)"
           "camera2": null,
           "gimbal1": "10.12.50.1",
           "gimbal2": null
-        }
+        },
+        "adsb": []
       }
     },
     {
@@ -593,7 +594,8 @@ expression: "summarize(fixture(\"v8_mavicpro.txt\"), None)"
           "camera2": null,
           "gimbal1": "10.12.50.1",
           "gimbal2": null
-        }
+        },
+        "adsb": []
       }
     },
     {
@@ -852,7 +854,8 @@ expression: "summarize(fixture(\"v8_mavicpro.txt\"), None)"
           "camera2": null,
           "gimbal1": "10.12.50.1",
           "gimbal2": null
-        }
+        },
+        "adsb": []
       }
     }
   ]

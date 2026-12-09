@@ -176,5 +176,9 @@ expression: digest(& import(stringify! (v8)))
     "takeoffs": 1,
     "videos": 4,
     "warnings": 2
+  },
+  "traffic": {
+    "aircraft": [],
+    "reports": 0
   }
 }

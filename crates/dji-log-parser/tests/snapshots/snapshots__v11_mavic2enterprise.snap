@@ -333,7 +333,87 @@ expression: "summarize(fixture(\"v11_mavic2enterprise.txt\"), None)"
           "camera2": null,
           "gimbal1": null,
           "gimbal2": null
-        }
+        },
+        "adsb": [
+          {
+            "icao": "ad0851",
+            "warningLevel": 1,
+            "latitude": 39.967243,
+            "longitude": -105.154371,
+            "altitude": null,
+            "altitudeType": null,
+            "relativeAltitude": 9403,
+            "heading": 54.8,
+            "verticalTrend": null,
+            "speed": 232,
+            "distance": 15610
+          },
+          {
+            "icao": "a7c867",
+            "warningLevel": 1,
+            "latitude": 39.961514,
+            "longitude": -105.032904,
+            "altitude": null,
+            "altitudeType": null,
+            "relativeAltitude": 1014,
+            "heading": 45.0,
+            "verticalTrend": null,
+            "speed": 81,
+            "distance": 21062
+          },
+          {
+            "icao": "a4563b",
+            "warningLevel": 1,
+            "latitude": 40.0635,
+            "longitude": -105.137755,
+            "altitude": null,
+            "altitudeType": null,
+            "relativeAltitude": 6660,
+            "heading": 253.1,
+            "verticalTrend": null,
+            "speed": 227,
+            "distance": 22877
+          },
+          {
+            "icao": "aa1ecd",
+            "warningLevel": 1,
+            "latitude": 40.076105,
+            "longitude": -104.997953,
+            "altitude": null,
+            "altitudeType": null,
+            "relativeAltitude": 541,
+            "heading": 47.8,
+            "verticalTrend": null,
+            "speed": 58,
+            "distance": 30509
+          },
+          {
+            "icao": "a7c465",
+            "warningLevel": 1,
+            "latitude": 39.895051,
+            "longitude": -105.075875,
+            "altitude": null,
+            "altitudeType": null,
+            "relativeAltitude": -144,
+            "heading": 111.0,
+            "verticalTrend": null,
+            "speed": 56,
+            "distance": 15885
+          },
+          {
+            "icao": "ab369b",
+            "warningLevel": 1,
+            "latitude": 39.846922,
+            "longitude": -104.928052,
+            "altitude": null,
+            "altitudeType": null,
+            "relativeAltitude": 137,
+            "heading": 0.0,
+            "verticalTrend": null,
+            "speed": 0,
+            "distance": 28952
+          }
+        ]
       }
     },
     {
@@ -593,7 +673,8 @@ expression: "summarize(fixture(\"v11_mavic2enterprise.txt\"), None)"
           "camera2": null,
           "gimbal1": "0.1.10.62",
           "gimbal2": null
-        }
+        },
+        "adsb": []
       }
     },
     {
@@ -853,7 +934,8 @@ expression: "summarize(fixture(\"v11_mavic2enterprise.txt\"), None)"
           "camera2": null,
           "gimbal1": "0.1.10.62",
           "gimbal2": null
-        }
+        },
+        "adsb": []
       }
     }
   ]

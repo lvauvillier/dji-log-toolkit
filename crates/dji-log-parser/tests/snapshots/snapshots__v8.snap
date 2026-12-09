@@ -335,7 +335,8 @@ expression: "summarize(fixture(\"v8.txt\"), None)"
           "camera2": null,
           "gimbal1": "40.12.50.1",
           "gimbal2": "0.0.2.1"
-        }
+        },
+        "adsb": []
       }
     },
     {
@@ -595,7 +596,8 @@ expression: "summarize(fixture(\"v8.txt\"), None)"
           "camera2": null,
           "gimbal1": "40.12.50.1",
           "gimbal2": "0.0.2.1"
-        }
+        },
+        "adsb": []
       }
     },
     {
@@ -855,7 +857,8 @@ expression: "summarize(fixture(\"v8.txt\"), None)"
           "camera2": null,
           "gimbal1": "40.12.50.1",
           "gimbal2": "0.0.2.1"
-        }
+        },
+        "adsb": []
       }
     }
   ]

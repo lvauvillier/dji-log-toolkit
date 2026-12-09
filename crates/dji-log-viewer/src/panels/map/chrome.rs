@@ -433,6 +433,9 @@ fn layers(ui: &mut Ui, view: &mut MapView, switches: Switches, stacked: &[Contro
     if switch(ui, "Gimbal", view.gimbal) {
         view.gimbal = !view.gimbal;
     }
+    if switch(ui, "Air traffic", view.traffic) {
+        view.traffic = !view.traffic;
+    }
     if switches.sticks && switch(ui, "Sticks", view.sticks) {
         view.sticks = !view.sticks;
     }

@@ -640,7 +640,7 @@ fn group(channel: Channel) -> &'static str {
         Battery(..) => "Battery",
         Stick(_) | Signal(_) => "Remote",
         Satellites | PositionQuality | Rtk(_) => "Navigation",
-        WindSpeed | Obstacle(_) => "Surroundings",
+        WindSpeed | Obstacle(_) | NearbyAircraft => "Surroundings",
         FlightMode | GoHomeStatus | MotorsOn | OnGround | GimbalMode | RemoteModeSwitch
         | PositionSource | RtkSolution | WindDirection => "States",
         Flag(_) => "Flags",

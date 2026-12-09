@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Frames: `adsb`, the manned aircraft received by ADS-B, from the `ADSBFlightData` record read in the frame: their ICAO address, position, heading, altitude relative to the drone, distance and warning level, and their speed or altitude when the drone reports them. Empty in the frames without such a record, as most of them: the drones write about one per second.
+
 ## [0.8.0] - 2026-12-03
 
 ### Changed

@@ -96,6 +96,7 @@ expression: digest(& import(stringify! (v11_mavic2enterprise)))
     "Stick(Yaw)",
     "Satellites",
     "PositionQuality",
+    "NearbyAircraft",
     "Derived(Speed3d)",
     "Derived(BatteryPower)",
     "Derived(EnergyUsed)"
@@ -173,5 +174,28 @@ expression: digest(& import(stringify! (v11_mavic2enterprise)))
     "takeoffs": 1,
     "videos": 1,
     "warnings": 3
+  },
+  "traffic": {
+    "aircraft": [
+      "a06f4d",
+      "a076f1",
+      "a18e22",
+      "a3764b",
+      "a4563b",
+      "a46e21",
+      "a6e131",
+      "a7021a",
+      "a7c465",
+      "a7c867",
+      "a9e976",
+      "aa1ecd",
+      "ab2737",
+      "ab369b",
+      "ab828f",
+      "ad0851",
+      "ad0c2d",
+      "ad518d"
+    ],
+    "reports": 202
   }
 }

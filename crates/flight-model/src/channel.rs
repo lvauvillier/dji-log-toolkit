@@ -71,6 +71,8 @@ pub enum Channel {
     // Obstacles
     /// Meters to the nearest obstacle, NaN out of range
     Obstacle(Direction),
+    /// Manned aircraft received by ADS-B, from the last report while it holds
+    NearbyAircraft,
 
     // States
     FlightMode,
@@ -308,7 +310,7 @@ impl Channel {
             },
             Stick(_) => (Quantity::Percent, 2),
             Signal(_) => (Quantity::Percent, 0),
-            Satellites | PositionQuality => (Quantity::Count, 0),
+            Satellites | PositionQuality | NearbyAircraft => (Quantity::Count, 0),
             Rtk(RtkChannel::Satellites) => (Quantity::Count, 0),
             Rtk(_) => (Quantity::Length, 3),
             Obstacle(_) => (Quantity::Length, 1),
@@ -414,6 +416,7 @@ impl Channel {
             Rtk(RtkChannel::AltitudeDeviation) => "RTK altitude deviation".into(),
             Rtk(RtkChannel::Satellites) => "RTK satellites".into(),
             WindSpeed => "Wind speed".into(),
+            NearbyAircraft => "Nearby aircraft".into(),
             Obstacle(direction) => format!("Obstacle {}", format!("{direction:?}").to_lowercase()),
             FlightMode => "Flight mode".into(),
             GoHomeStatus => "Go home status".into(),
@@ -500,6 +503,7 @@ impl Channel {
             Rtk(RtkChannel::Satellites) => "The satellites the RTK module uses.",
             Rtk(_) => "How precise the RTK position is: its standard deviation.",
             WindSpeed => "The wind's speed, as the aircraft estimates it.",
+            NearbyAircraft => "The manned aircraft the drone receives by ADS-B, kilometers around.",
             Obstacle(_) => {
                 "How far the nearest obstacle is on this side; empty out of the sensors' range."
             }

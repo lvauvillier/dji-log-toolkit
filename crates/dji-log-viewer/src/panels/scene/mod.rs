@@ -35,6 +35,7 @@ mod land;
 mod look;
 mod overlay;
 mod store;
+mod traffic;
 
 /// How far the land goes from the camera's target before it is gone into the background, in
 /// times the camera's distance, and in meters at the least and at the most; and where it
@@ -401,6 +402,8 @@ pub struct Input<'a> {
     pub playing: bool,
     /// The nearby obstacles around the aircraft, their distances in these units; none hidden
     pub obstacles: Option<crate::units::Units>,
+    /// The manned aircraft around, their values in these units; none hidden
+    pub traffic: Option<crate::units::Units>,
 }
 
 /// Draws the scene in `rect`; gives the time of the track's point the user clicked
@@ -831,6 +834,12 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
     // The distances of the nearby obstacles, by their arcs
     if let (Some((units, sides)), Some(pose), false) = (obstacles, aircraft, inside) {
         overlay::obstacles(ui, &painter, rect, &camera, &pose, &sides, units);
+    }
+
+    // The manned aircraft around
+    if let Some(units) = input.traffic {
+        let planes = traffic::planes(flight, input.playhead);
+        traffic::draw(ui, &painter, rect, &camera, &ground, &planes, units);
     }
 
     let pointer = response
