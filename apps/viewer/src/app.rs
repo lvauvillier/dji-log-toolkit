@@ -72,6 +72,9 @@ pub struct ViewerApp {
     opening: Option<Source>,
     /// The imagery chosen in the settings, saved between launches; none for the viewer's own
     pub imagery: Option<TileServer>,
+    /// A setting was chosen: saved at the end of this frame rather than at the next autosave,
+    /// which a quit without the app's own (a kill, Ctrl-C) would never reach
+    save_now: bool,
     #[cfg(not(target_arch = "wasm32"))]
     screenshot: Option<Screenshot>,
     /// The app's menu in the menu bar, which has the shortcuts
@@ -232,6 +235,7 @@ impl ViewerApp {
             window_title: String::new(),
             opening: None,
             imagery,
+            save_now: false,
             #[cfg(not(target_arch = "wasm32"))]
             screenshot: None,
             #[cfg(target_os = "macos")]
@@ -265,11 +269,15 @@ impl ViewerApp {
             Action::Remove => self
                 .jobs
                 .spawn(async { Done::KeyRemoved(key::remove().await) }),
-            Action::ResetLayouts => self.viewer.reset_layouts(),
+            Action::ResetLayouts => {
+                self.viewer.reset_layouts();
+                self.save_now = true;
+            }
             Action::Imagery(chosen) => {
                 let imagery = chosen.clone().or_else(|| MapSources::default().imagery);
                 self.viewer.set_map_imagery(imagery);
                 self.imagery = chosen;
+                self.save_now = true;
             }
         }
     }
@@ -647,6 +655,7 @@ impl eframe::App for ViewerApp {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.save_now = false;
         #[cfg(not(target_arch = "wasm32"))]
         if self.screenshot.is_some() {
             return;
@@ -654,6 +663,15 @@ impl eframe::App for ViewerApp {
         eframe::set_value(storage, STATE_KEY, &self.viewer.state());
         eframe::set_value(storage, IMAGERY_KEY, &self.imagery);
         eframe::set_value(storage, MAPBOX_TOKEN_KEY, &self.settings.mapbox_token);
+    }
+
+    /// At once when a setting was chosen, else as eframe does
+    fn auto_save_interval(&self) -> std::time::Duration {
+        if self.save_now {
+            std::time::Duration::ZERO
+        } else {
+            std::time::Duration::from_secs(30)
+        }
     }
 
     /// Only what the app saves itself: egui's memory holds the zoom of charts of past flights
