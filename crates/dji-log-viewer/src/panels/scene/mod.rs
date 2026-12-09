@@ -7,7 +7,8 @@
 //! pans with a drag, zooms with the wheel or a pinch toward the pointer, and turns and tilts
 //! the camera with a drag and Shift, Ctrl or Cmd, or with the right button, never under the
 //! land. The follow camera stays on the aircraft and turns with it: there a drag turns and
-//! tilts; the FPV camera is the aircraft's. The map in 2D is the same scene with the camera
+//! tilts; the FPV camera is the aircraft's, a drag looking around from its place until it is let
+//! go, when the view turns back to where the camera looked. The map in 2D is the same scene with the camera
 //! tilted all the way up, looking straight down: as it nears the top the buildings sink into
 //! the ground and the curtain under the track fades, and from the top the free camera follows
 //! the aircraft when it leaves the view while playing. The user tilts to it and away from it as
@@ -53,10 +54,14 @@ const FOLLOW_DISTANCE: f32 = 200.0;
 /// Meters ahead of the aircraft the FPV camera looks at, and its tilt down where the log has no
 /// gimbal; its steepest tilt down, short of the top, where the scene would flatten as a 2D map
 const FPV_AHEAD: f32 = 100.0;
+/// The field of view on the height of the view: a drag of the view's height turns it by as much
+const FOV_PER_POINT: f32 = flight_scene::FOV_Y;
 const FPV_PITCH: f32 = 0.1;
 const FPV_STEEPEST: f32 = TOP - 2.0 * FLAT;
 /// Meters the FPV camera keeps above the land under it, where the aircraft would be under it
 const FPV_CLEARANCE: f32 = 1.5;
+/// Seconds the FPV view takes to turn most of the way back to the aircraft's camera once let go
+const FPV_BACK: f32 = 0.12;
 /// Meters the camera keeps above the ground under it
 const CLEARANCE: f32 = 4.0;
 /// The tilt the camera takes from a 2D map
@@ -181,6 +186,9 @@ pub struct SceneView {
     /// How much the track, its curtain and the aircraft show, from 0 to 1: they fade out on
     /// the way into the aircraft's camera, and in on the way out
     outside: f32,
+    /// In the FPV, how far a drag turned the view from the aircraft's camera, right and down,
+    /// in radians: back to none once let go
+    look: [f32; 2],
 }
 
 impl SceneView {
@@ -218,6 +226,7 @@ impl SceneView {
             shown: None,
             switch: None,
             outside: 1.0,
+            look: [0.0; 2],
         }
     }
 
@@ -486,9 +495,29 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
     if touched && !still {
         view.fly = None;
     }
-    if still || fpv {
-        // The map goes from 2D to 3D or back, or the camera is the aircraft's: no move of the
-        // user's
+    if !fpv {
+        view.look = [0.0; 2];
+    }
+    if fpv {
+        if response.dragged() && !still {
+            // Looking around from the aircraft's place: the land follows the pointer
+            let delta = response.drag_delta();
+            let per_point = FOV_PER_POINT / size.y.max(1.0);
+            view.look[0] = (view.look[0] - delta.x * per_point)
+                .clamp(-std::f32::consts::PI, std::f32::consts::PI);
+            view.look[1] = (view.look[1] - delta.y * per_point).clamp(-TOP, TOP);
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        } else if view.look != [0.0; 2] {
+            // Let go: back to where its camera looks
+            let dt = ui.input(|i| i.stable_dt).min(0.1);
+            let keep = (-dt / FPV_BACK).exp();
+            view.look = view
+                .look
+                .map(|a| if a.abs() < 1e-3 { 0.0 } else { a * keep });
+            ui.ctx().request_repaint();
+        }
+    } else if still {
+        // The map goes from 2D to 3D or back: no move of the user's
     } else if response.dragged_by(PointerButton::Secondary)
         || response.dragged_by(PointerButton::Middle)
         || (response.dragged_by(PointerButton::Primary) && (modifier || !free))
@@ -679,8 +708,8 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
         let eye = [at[0], at[1], at[2].max(land_at(at) + FPV_CLEARANCE)];
         *camera = OrbitCamera::looking_from(
             math::wide(eye),
-            yaw.rem_euclid(std::f32::consts::TAU),
-            pitch.clamp(-FPV_STEEPEST, FPV_STEEPEST),
+            (yaw + view.look[0]).rem_euclid(std::f32::consts::TAU),
+            (pitch + view.look[1]).clamp(-FPV_STEEPEST, FPV_STEEPEST),
             FPV_AHEAD,
         );
     }
