@@ -115,15 +115,15 @@ fn bearing(from: (f64, f64), to: (f64, f64)) -> f64 {
     east.atan2(north).to_degrees().rem_euclid(360.0)
 }
 
-/// The size of the drawing over the map: a disc
-pub const OVERLAY_SIZE: egui::Vec2 = vec2(120.0, 120.0);
-/// Over the map, points per unit of the aircraft's drawing
+/// The size the drawing over the map is drawn for: its rim, ticks and fonts follow its size
+const OVERLAY_SIZE: f32 = 120.0;
+/// Over the map at that size, points per unit of the aircraft's drawing
 const OVERLAY_SCALE: f32 = 27.0;
 /// Meters within which an obstacle shows on the rim of the overlay, and turns red
 const OBSTACLE_NEAR: f64 = 10.0;
 const OBSTACLE_CLOSE: f64 = 4.0;
 
-/// The drawing small over the map at `rect` of [`OVERLAY_SIZE`], kept to what reads at that size:
+/// The drawing small over the map, a disc in `rect`, kept to what reads at that size:
 /// a flat compass, seen from above and turned so that the heading points up, its cardinal points
 /// and ticks inside its rim and the home on it; the aircraft in the middle, seen from behind as
 /// in the panel, without the gimbal's camera, which the map shows. Nothing when the log has no
@@ -135,6 +135,9 @@ pub fn overlay(ui: &Ui, rect: Rect, flight: &FlightLog, t: f64, obstacles: bool)
     let painter = ui.painter();
     let center = rect.center();
     let radius = rect.width().min(rect.height()) / 2.0;
+    // Its parts by its size; small, the cardinal points but north leave
+    let k = 2.0 * radius / OVERLAY_SIZE;
+    let small = k < 0.7;
     painter.circle(
         center,
         radius - 0.5,
@@ -146,38 +149,46 @@ pub fn overlay(ui: &Ui, rect: Rect, flight: &FlightLog, t: f64, obstacles: bool)
         let a = (bearing - attitude.yaw).to_radians() as f32;
         center + vec2(a.sin(), -a.cos()) * r
     };
-    let rim = radius - 9.0;
+    let rim = radius - 9.0 * k;
     painter.circle_stroke(center, rim, Stroke::new(1.0, theme::line()));
     for tick in (0..360).step_by(15) {
         let bearing = f64::from(tick);
-        let inner = if tick % 90 == 0 { rim - 6.0 } else { rim - 3.5 };
+        let inner = if tick % 90 == 0 {
+            rim - 6.0 * k
+        } else {
+            rim - 3.5 * k
+        };
         painter.line_segment(
             [toward(bearing, inner), toward(bearing, rim)],
             Stroke::new(1.0, theme::ink_4()),
         );
     }
-    for (bearing, name) in [(0.0, "N"), (90.0, "E"), (180.0, "S"), (270.0, "W")] {
+    let cardinals = [(0.0, "N"), (90.0, "E"), (180.0, "S"), (270.0, "W")];
+    for (bearing, name) in cardinals.into_iter().take(if small { 1 } else { 4 }) {
         let color = if name == "N" {
             theme::ink()
         } else {
             theme::ink_2()
         };
         painter.text(
-            toward(bearing, rim - 15.0),
+            toward(bearing, rim - 15.0 * k),
             Align2::CENTER_CENTER,
             name,
-            theme::semibold(11.0),
+            theme::semibold((11.0 * k).clamp(8.0, 14.0)),
             color,
         );
     }
     // The heading, up
     painter.line_segment(
-        [center - vec2(0.0, rim + 1.0), center - vec2(0.0, rim - 7.0)],
+        [
+            center - vec2(0.0, rim + 1.0),
+            center - vec2(0.0, rim - 7.0 * k),
+        ],
         Stroke::new(2.0, theme::ink_2()),
     );
     let view = View {
-        center: center + vec2(0.0, 2.0),
-        scale: OVERLAY_SCALE,
+        center: center + vec2(0.0, 2.0 * k),
+        scale: OVERLAY_SCALE * k,
     };
     aircraft(
         painter,
@@ -207,18 +218,21 @@ pub fn overlay(ui: &Ui, rect: Rect, flight: &FlightLog, t: f64, obstacles: bool)
         } else {
             theme::warning()
         };
-        let band = rim + 4.5;
+        let band = rim + 4.5 * k;
         let points: Vec<Pos2> = (0..=12)
             .map(|i| {
                 let a = (angle - 28.0 + 56.0 * f64::from(i) / 12.0).to_radians() as f32;
                 center + vec2(a.sin(), -a.cos()) * band
             })
             .collect();
-        painter.add(Shape::line(points, Stroke::new(4.0, color)));
+        painter.add(Shape::line(points, Stroke::new((4.0 * k).max(2.5), color)));
         let a = (angle as f32).to_radians();
         let at = center + vec2(a.sin(), -a.cos()) * band;
-        let galley =
-            painter.layout_no_wrap(format!("{distance:.1}"), theme::mono(9.5), theme::panel());
+        let galley = painter.layout_no_wrap(
+            format!("{distance:.1}"),
+            theme::mono((9.5 * k).clamp(8.0, 12.0)),
+            theme::panel(),
+        );
         let pill = Rect::from_center_size(at, galley.size() + vec2(6.0, 2.0));
         painter.rect_filled(pill, CornerRadius::same(5), color);
         painter.galley(pill.min + vec2(3.0, 1.0), galley, theme::panel());
@@ -265,13 +279,14 @@ pub fn overlay(ui: &Ui, rect: Rect, flight: &FlightLog, t: f64, obstacles: bool)
     }
     // The home on the rim, over all
     if let Some(home) = attitude.home {
-        let at = toward(home, radius - 4.5);
-        painter.circle(at, 8.0, theme::warning(), Stroke::new(1.5, theme::panel()));
+        let size = (8.0 * k).clamp(5.5, 10.0);
+        let at = toward(home, radius - 4.5 * k);
+        painter.circle(at, size, theme::warning(), Stroke::new(1.5, theme::panel()));
         painter.text(
             at,
             Align2::CENTER_CENTER,
             "H",
-            theme::semibold(10.0),
+            theme::semibold(size * 1.25),
             theme::panel(),
         );
     }

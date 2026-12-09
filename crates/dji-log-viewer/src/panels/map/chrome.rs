@@ -1,7 +1,7 @@
 //! What the map shows over its scene, as web maps do: a stack of controls down its right side,
 //! the layers' panel one of them opens, with the track's colors and their range, and the
 //! credits; and the flight at the playhead: a status bar at the top, the attitude, the values and
-//! the sticks in a row at the bottom. On a small map the controls that matter least leave
+//! the sticks over the telemetry at the bottom, the compass in its corner. On a small map the controls that matter least leave
 //! the stack for the panel, and the overlays that don't fit leave the map.
 
 use egui::{
@@ -16,12 +16,98 @@ use crate::ui::icons::{self, Icon};
 use crate::ui::widgets;
 use crate::units::Units;
 
-/// The side of a control of the stack, the gap between two and their margin from the map's edge
+/// The side of a control of the stack and the gap between two
 const SIDE: f32 = 30.0;
 const GAP: f32 = 6.0;
-const MARGIN: f32 = 10.0;
 /// Room left at the bottom of the map for the legend and the credits
 const BOTTOM: f32 = 44.0;
+
+/// The sizes of the overlays by the map's size, in points: each part bounded, none scaled to
+/// fill the map, so that the scene keeps the room. The smaller of the tiers of the map's width
+/// and of its height: a low map takes less room at the bottom.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Tier {
+    /// Between the overlays and the map's edges
+    margin: f32,
+    /// The attitude's disc
+    compass: f32,
+    /// A stick, and the room between the two
+    stick: f32,
+    stick_gap: f32,
+    /// The telemetry's width, between these and as wide as its columns need within them
+    telemetry: (f32, f32),
+    text: hud::TelemetryText,
+}
+
+impl Tier {
+    const ALL: [Tier; 4] = [
+        Tier {
+            margin: 24.0,
+            compass: 168.0,
+            stick: 104.0,
+            stick_gap: 24.0,
+            telemetry: (480.0, 560.0),
+            text: hud::TelemetryText {
+                value: 18.0,
+                label: 11.0,
+                pad: 12.0,
+            },
+        },
+        Tier {
+            margin: 16.0,
+            compass: 144.0,
+            stick: 96.0,
+            stick_gap: 16.0,
+            telemetry: (440.0, 480.0),
+            text: hud::TelemetryText {
+                value: 16.0,
+                label: 11.0,
+                pad: 10.0,
+            },
+        },
+        Tier {
+            margin: 12.0,
+            compass: 112.0,
+            stick: 80.0,
+            stick_gap: 12.0,
+            telemetry: (0.0, 440.0),
+            text: hud::TelemetryText {
+                value: 14.0,
+                label: 10.0,
+                pad: 8.0,
+            },
+        },
+        Tier {
+            margin: 8.0,
+            compass: 72.0,
+            stick: 56.0,
+            stick_gap: 10.0,
+            telemetry: (0.0, 360.0),
+            text: hud::TelemetryText {
+                value: 13.0,
+                label: 9.0,
+                pad: 6.0,
+            },
+        },
+    ];
+
+    fn of(map: Rect) -> Tier {
+        let by = |size: f32, steps: [f32; 3]| steps.iter().take_while(|&&s| size < s).count();
+        let wide = by(map.width(), [1440.0, 1024.0, 768.0]);
+        let high = by(map.height(), [900.0, 700.0, 520.0]);
+        Tier::ALL[wide.max(high)]
+    }
+
+    /// Between the sticks and the telemetry under them
+    fn group_gap(self) -> f32 {
+        (self.stick_gap / 2.0).max(8.0)
+    }
+}
+
+/// The margin of the overlays from the edges of `map`
+fn margin(map: Rect) -> f32 {
+    Tier::of(map).margin
+}
 
 /// A control of the stack, from the top
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,32 +166,26 @@ pub(super) fn chrome(
         return;
     };
     let t = session.playhead();
+    let m = margin(rect);
     // Left of the controls, and of the credits' button at the bottom
-    let room = rect.width() - 3.0 * MARGIN - SIDE;
+    let room = rect.width() - 3.0 * m - SIDE;
     let status = view
         .status
-        .then(|| hud::status(ui, flight, t, rect.min + Vec2::splat(MARGIN), room))
+        .then(|| hud::status(ui, flight, t, rect.min + Vec2::splat(m), room))
         .flatten();
     if view.battery {
         // Centered at the top, between the status bar and the controls
-        let left = status.map_or(rect.left() + MARGIN, |s| s.right() + GAP);
-        let right = rect.right() - 2.0 * MARGIN - SIDE;
-        hud::battery(
-            ui,
-            flight,
-            t,
-            rect.center().x,
-            rect.top() + MARGIN,
-            left..=right,
-        );
+        let left = status.map_or(rect.left() + m, |s| s.right() + GAP);
+        let right = rect.right() - 2.0 * m - SIDE;
+        hud::battery(ui, flight, t, rect.center().x, rect.top() + m, left..=right);
     }
-    let row = bottom_row(ui, view, flight, t, units, rect);
+    let row = bottom_zone(ui, view, flight, t, units, rect);
     // The obstacle ahead, under the bars at the top, as the aircraft's camera sees it; the one
     // behind turned over above the row at the bottom, as in a mirror under the view
     if view.obstacles && view.camera() == MapCamera::Fpv && view.three_d() {
-        let top = rect.top() + MARGIN + widgets::COMPACT_HEIGHT + 8.0 * GAP;
+        let top = rect.top() + m + widgets::COMPACT_HEIGHT + 8.0 * GAP;
         // A quarter of the map or so, clear of the controls
-        let room = rect.width() - 2.0 * (2.0 * MARGIN + SIDE);
+        let room = rect.width() - 2.0 * (2.0 * m + SIDE);
         let width = (rect.width() * 0.32).clamp(280.0, 720.0).min(room);
         let center = rect.center().x;
         hud::obstacle(ui, flight, t, units, false, center, top, width);
@@ -115,7 +195,7 @@ pub(super) fn chrome(
             .iter()
             .filter(|drawn| drawn.x_range().intersects(span))
             .map(|drawn| drawn.top())
-            .fold(rect.bottom() - MARGIN, f32::min);
+            .fold(rect.bottom() - m, f32::min);
         let bottom = under - 4.0 * GAP;
         hud::obstacle(ui, flight, t, units, true, center, bottom, width);
     }
@@ -127,10 +207,14 @@ pub(super) fn chrome(
     controls(ui, view, rect, switches);
 }
 
-/// The attitude and the values' bar side by side from the bottom left, as many as the width
-/// holds, the attitude leaving first; and the sticks in the middle of the bottom, moved right of the
-/// others when they would cover them, gone when there is no room left. Gives where it drew them.
-fn bottom_row(
+/// The bottom of the map in two zones: the attitude's compass anchored in the bottom-left
+/// corner, and a group of the sticks over the telemetry, centered on the map, moved right of the
+/// compass when they would cover it, kept left of the credits' button; each part bounded, the
+/// room around them the scene's. When they don't hold side by side, the telemetry across the
+/// bottom with the compass and the sticks over it. The compass leaves first
+/// when the map is too low, the sticks when the group has no room for them, the telemetry's
+/// columns from the last. Gives where it drew them.
+fn bottom_zone(
     ui: &mut Ui,
     view: &MapView,
     flight: &flight_model::FlightLog,
@@ -139,44 +223,71 @@ fn bottom_row(
     map: Rect,
 ) -> Vec<Rect> {
     use crate::panels::{attitude, sticks};
+    let tier = Tier::of(map);
+    let m = tier.margin;
+    let bottom = map.bottom() - m;
     // Left of the credits' button
-    let room = map.width() - 2.0 * MARGIN - widgets::COMPACT_HEIGHT;
-    let values = view.values.then(|| hud::values_width(ui, flight, t, units));
-    let attitude = (view.attitude && map.height() >= 280.0 && attitude::has_attitude(flight, t))
-        .then_some(attitude::OVERLAY_SIZE)
-        // The values first: the attitude leaves when both don't fit
-        .filter(|size| size.x + GAP + values.unwrap_or(0.0) <= room);
-    let mut x = map.left() + MARGIN;
-    let bottom = map.bottom() - MARGIN;
+    let right = map.right() - m - credits_side() - GAP;
+    let left = map.left() + m;
     let mut drawn = Vec::new();
-    if let Some(size) = attitude {
-        let rect = Rect::from_min_size(Pos2::new(x, bottom - size.y), size);
+
+    let compass = (view.attitude
+        && map.height() >= 2.0 * tier.compass + 80.0
+        && attitude::has_attitude(flight, t))
+    .then_some(tier.compass);
+    let sticks = sticks::overlay_size(flight, tier.stick, tier.stick_gap).filter(|_| view.sticks);
+    let telemetry = view
+        .values
+        .then(|| hud::telemetry_size(ui, flight, t, units, tier.text));
+
+    // The group beside the compass, centered on the map and as compact as its parts; when
+    // they don't hold side by side, the telemetry across the bottom with the compass over it
+    let from = compass.map_or(left, |size| left + size + 2.0 * GAP);
+    let (least, most) = tier.telemetry;
+    let width = telemetry.map_or(0.0, |size| size.x.clamp(least, most));
+    let group = width.max(sticks.map_or(0.0, |size| size.x));
+    let beside = group <= right - from;
+    let (span, compass_bottom) = if beside {
+        let center = map
+            .center()
+            .x
+            .clamp(from + group / 2.0, right - group / 2.0);
+        (center - width / 2.0..=center + width / 2.0, bottom)
+    } else {
+        (left..=right, bottom)
+    };
+    let telemetry_rect = telemetry.and_then(|size| {
+        let rect = Rect::from_x_y_ranges(span, bottom - size.y..=bottom);
+        hud::telemetry(ui, flight, t, units, tier.text, rect)
+    });
+    let compass_bottom = match telemetry_rect {
+        Some(rect) if !beside => rect.top() - tier.group_gap(),
+        _ => compass_bottom,
+    };
+    if let Some(rect) = telemetry_rect {
+        drawn.push(rect);
+    }
+
+    let compass_rect = compass.map(|size| {
+        let rect = Rect::from_min_size(Pos2::new(left, compass_bottom - size), Vec2::splat(size));
         attitude::overlay(ui, rect, flight, t, view.obstacles);
         drawn.push(rect);
-        x += size.x + GAP;
-    }
-    let mut values_rect = None;
-    if values.is_some() {
-        let max = map.right() - MARGIN - widgets::COMPACT_HEIGHT - GAP - x;
-        values_rect = hud::values(ui, flight, t, units, Pos2::new(x, bottom), max);
-        if let Some(rect) = values_rect {
-            x = rect.right() + GAP;
+        rect
+    });
+
+    if let Some(size) = sticks {
+        // Over the telemetry, centered on it, or on the map without it
+        let center = telemetry_rect.map_or(map.center().x, |rect| rect.center().x);
+        let base = telemetry_rect.map_or(bottom, |rect| rect.top() - tier.group_gap());
+        let mut rect = Rect::from_min_size(Pos2::new(center - size.x / 2.0, base - size.y), size);
+        // Moved right of the compass beside them, kept left of the credits
+        if let Some(compass) = compass_rect.filter(|c| c.intersects(rect.expand(GAP))) {
+            rect = rect.translate(vec2(compass.right() + 2.0 * GAP - rect.left(), 0.0));
+        }
+        if rect.left() >= left && rect.right() <= right {
+            sticks::overlay(ui, rect, flight, t, tier.stick, tier.stick_gap);
             drawn.push(rect);
         }
-    }
-    let row_right = x - GAP;
-    if let Some(size) = sticks::overlay_size(flight).filter(|_| view.sticks) {
-        // Centered, beside the row while it leaves them room, else over the values
-        let left = (map.center().x - size.x / 2.0).max(map.left() + MARGIN);
-        let beside = left >= row_right + 2.0 * GAP
-            && left + size.x <= map.right() - MARGIN - widgets::COMPACT_HEIGHT;
-        let bottom = match values_rect {
-            Some(rect) if !beside => rect.top() - GAP,
-            _ => bottom,
-        };
-        let rect = Rect::from_min_size(Pos2::new(left, bottom - size.y), size);
-        sticks::overlay(ui, rect, flight, t);
-        drawn.push(rect);
     }
     drawn
 }
@@ -184,11 +295,12 @@ fn bottom_row(
 /// The gimbal's pitch down the right side, in the middle of the map's height: in the column of
 /// the controls when they leave it room, left of them otherwise
 fn gimbal(ui: &Ui, flight: &flight_model::FlightLog, t: f64, map: Rect) {
+    let m = margin(map);
     let height = (map.height() * 0.4).clamp(90.0, 170.0);
     let top = map.center().y - height / 2.0;
-    let controls = stack(map.height() - 2.0 * MARGIN - BOTTOM);
-    let stack_bottom = map.top() + MARGIN + controls.iter().map(|c| c.height() + GAP).sum::<f32>();
-    let column = map.right() - MARGIN - SIDE / 2.0;
+    let controls = stack(map.height() - 2.0 * m - BOTTOM);
+    let stack_bottom = map.top() + m + controls.iter().map(|c| c.height() + GAP).sum::<f32>();
+    let column = map.right() - m - SIDE / 2.0;
     let x = if top >= stack_bottom + GAP {
         column
     } else {
@@ -199,9 +311,10 @@ fn gimbal(ui: &Ui, flight: &flight_model::FlightLog, t: f64, map: Rect) {
 
 /// The stack of controls down the map's right side
 fn controls(ui: &mut Ui, view: &mut MapView, map: Rect, switches: Switches) {
-    let shown = stack(map.height() - 2.0 * MARGIN - BOTTOM);
-    let left = map.right() - MARGIN - SIDE;
-    let mut top = map.top() + MARGIN;
+    let m = margin(map);
+    let shown = stack(map.height() - 2.0 * m - BOTTOM);
+    let left = map.right() - m - SIDE;
+    let mut top = map.top() + m;
     for control in &shown {
         let rect = Rect::from_min_size(Pos2::new(left, top), Vec2::new(SIDE, control.height()));
         top += control.height() + GAP;
@@ -593,9 +706,9 @@ fn attribution(ui: &mut Ui, map: Rect, servers: &[TileServer], open: &mut bool) 
     if servers.is_empty() {
         return;
     }
-    let side = widgets::COMPACT_HEIGHT - 4.0;
+    let side = credits_side();
     let button = Rect::from_min_size(
-        map.right_bottom() - Vec2::splat(6.0 + side),
+        map.right_bottom() - Vec2::splat(margin(map) + side),
         Vec2::splat(side),
     );
     let response = ui
@@ -658,6 +771,11 @@ fn attribution(ui: &mut Ui, map: Rect, servers: &[TileServer], open: &mut bool) 
         theme::ink_2()
     };
     crate::ui::icons::paint(painter, button.shrink(3.0), Icon::Info, ink);
+}
+
+/// The side of the credits' button
+fn credits_side() -> f32 {
+    widgets::COMPACT_HEIGHT - 4.0
 }
 
 /// A credit that opens its page, if it has one: lighter under the pointer, without the
@@ -725,11 +843,12 @@ mod tests {
         let mut view = MapView::new(&ctx, &MapSources::none());
         let map = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
         // Where the layers' button is in the stack
-        let mut top = map.top() + MARGIN;
+        let m = margin(map);
+        let mut top = map.top() + m;
         let mut button = Rect::NOTHING;
-        for control in stack(map.height() - 2.0 * MARGIN - BOTTOM) {
+        for control in stack(map.height() - 2.0 * m - BOTTOM) {
             let rect = Rect::from_min_size(
-                Pos2::new(map.right() - MARGIN - SIDE, top),
+                Pos2::new(map.right() - m - SIDE, top),
                 vec2(SIDE, control.height()),
             );
             if control == Control::Layers {

@@ -30,7 +30,12 @@ fn main() -> eframe::Result {
     let viewport = egui::ViewportBuilder::default()
         .with_title(TITLE)
         .with_inner_size([1280.0, 800.0])
-        .with_min_inner_size([720.0, 480.0])
+        // Narrower for a screenshot at the map's smallest breakpoint
+        .with_min_inner_size(if std::env::var_os("VIEWER_WINDOW").is_some() {
+            [320.0, 400.0]
+        } else {
+            [720.0, 480.0]
+        })
         .with_drag_and_drop(true)
         .with_icon(icon());
     // On macOS the top bar is the title bar: the content goes under it, the window's buttons over

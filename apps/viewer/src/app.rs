@@ -310,8 +310,15 @@ impl ViewerApp {
             self.jobs.spawn(async move { Done::Read(read.await) });
         }
         self.open_at = var_os("VIEWER_AT").and_then(|t| t.to_str()?.parse().ok());
+        // `VIEWER_WINDOW=900x640`: the window's size in points, for a screenshot at one of the
+        // map's breakpoints
+        let window = std::env::var("VIEWER_WINDOW").ok().and_then(|size| {
+            let (width, height) = size.split_once('x')?;
+            Some(egui::vec2(width.parse().ok()?, height.parse().ok()?))
+        });
         self.screenshot = var_os("VIEWER_SCREENSHOT").map(|path| Screenshot {
             path: path.into(),
+            window,
             settled_since: None,
             taken: false,
         });
@@ -590,6 +597,14 @@ impl ViewerApp {
         // Waits until the jobs end and the map's tiles are drawn, then for the layout and the
         // animations to settle
         let now = ctx.input(|i| i.time);
+        if let Some(size) = screenshot.window {
+            if (ctx.content_rect().size() - size).length() > 1.0 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+                screenshot.settled_since = None;
+                ctx.request_repaint();
+                return;
+            }
+        }
         if self.jobs.is_busy() || self.viewer.is_busy() {
             screenshot.settled_since = None;
             return;
@@ -616,6 +631,9 @@ impl ViewerApp {
 #[cfg(not(target_arch = "wasm32"))]
 struct Screenshot {
     path: std::path::PathBuf,
+    /// The window's size asked for, asked again until it has it: a window manager may set its
+    /// own once the window shows
+    window: Option<egui::Vec2>,
     /// When the jobs ended: animations (a modal fading in) take a moment after
     settled_since: Option<f64>,
     taken: bool,

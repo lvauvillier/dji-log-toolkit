@@ -757,16 +757,17 @@ fn explain(
     hint::show(ui, &response, part.outline, Side::Below, gap, hint);
 }
 
-/// The values of the flight, each a part of a bar: height, distance, vertical and horizontal
-/// speeds, the vision height. Each number has the room of its widest over the flight.
-fn values_parts(ui: &Ui, flight: &FlightLog, t: f64, units: Units) -> Vec<Line> {
-    let painter = ui.painter();
-    let part = |name: &str, shown: Option<(String, &str)>, widest: Option<String>| {
-        let mut line = Line::default();
-        line.label(painter, name)
-            .value(painter, shown, widest.as_deref(), 12.0);
-        line
-    };
+/// A value of the telemetry: its name, its number and unit at the playhead, and the widest its
+/// number is written over the flight, which it is given the room of
+struct Reading {
+    name: &'static str,
+    now: Option<(String, &'static str)>,
+    widest: Option<String>,
+}
+
+/// The values of the flight: height, distance, vertical and horizontal speeds, the vision
+/// height
+fn readings(flight: &FlightLog, t: f64, units: Units) -> Vec<Reading> {
     let read = |channel: Channel, precision: usize| reading(flight, channel, t, units, precision);
     let room = |channel: Channel, precision: usize, unsigned: bool| {
         widest(flight, channel, units, precision, unsigned)
@@ -780,33 +781,37 @@ fn values_parts(ui: &Ui, flight: &FlightLog, t: f64, units: Units) -> Vec<Line> 
         };
         (format!("{arrow}{}", n.trim_start_matches('-')), unit)
     });
-    let mut parts = vec![
-        part(
-            "Height",
-            read(Channel::HeightAboveTakeoff, 1),
-            room(Channel::HeightAboveTakeoff, 1, false),
-        ),
-        part(
-            "Dist",
-            read(Channel::DistanceToHome, 0),
-            room(Channel::DistanceToHome, 0, false),
-        ),
-        part(
-            "V speed",
-            vertical,
-            room(Channel::VerticalSpeed, 1, true).map(|n| format!("↑{n}")),
-        ),
-        part(
-            "H speed",
-            read(Channel::HorizontalSpeed, 1),
-            room(Channel::HorizontalSpeed, 1, false),
-        ),
+    let mut readings = vec![
+        Reading {
+            name: "Height",
+            now: read(Channel::HeightAboveTakeoff, 1),
+            widest: room(Channel::HeightAboveTakeoff, 1, false),
+        },
+        Reading {
+            name: "Dist",
+            now: read(Channel::DistanceToHome, 0),
+            widest: room(Channel::DistanceToHome, 0, false),
+        },
+        Reading {
+            name: "V speed",
+            now: vertical,
+            widest: room(Channel::VerticalSpeed, 1, true).map(|n| format!("↑{n}")),
+        },
+        Reading {
+            name: "H speed",
+            now: read(Channel::HorizontalSpeed, 1),
+            widest: room(Channel::HorizontalSpeed, 1, false),
+        },
     ];
     // The vision height whenever the flight has it, a dash while it is out of its reach
     if let Some(most) = room(Channel::VisionHeight, 1, false) {
-        parts.push(part("VPS", read(Channel::VisionHeight, 1), Some(most)));
+        readings.push(Reading {
+            name: "VPS",
+            now: read(Channel::VisionHeight, 1),
+            widest: Some(most),
+        });
     }
-    parts
+    readings
 }
 
 /// What each part of the values' bar is, in its order, with the most of the flight
@@ -862,33 +867,201 @@ fn values_hints(flight: &FlightLog, t: f64, units: Units) -> Vec<Hint> {
     hints
 }
 
-/// The width of the values' bar with all its parts
-pub(super) fn values_width(ui: &Ui, flight: &FlightLog, t: f64, units: Units) -> f32 {
-    let parts = values_parts(ui, flight, t, units);
-    bar_width(&parts, parts.len())
+/// The sizes of the telemetry's text, in points: the values and their names
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct TelemetryText {
+    pub value: f32,
+    pub label: f32,
+    /// Room on each side of a column's text
+    pub pad: f32,
 }
 
-/// The values' bar, its bottom left at `at`, at most `max_width` wide. Returns its rectangle.
-pub(super) fn values(
+/// Room over and under the text of the telemetry, and between a name and its value
+const CELL_TOP: f32 = 7.0;
+const NAME_GAP: f32 = 2.0;
+
+/// A column of the telemetry, laid out: its name, its number and unit, and how wide its number
+/// may get
+struct Cell {
+    name: Arc<Galley>,
+    number: Vec<Piece>,
+    unit: Option<Arc<Galley>>,
+    /// The number's room, its widest over the flight
+    room: f32,
+    pad: f32,
+}
+
+impl Cell {
+    fn new(painter: &Painter, reading: &Reading, text: TelemetryText) -> Cell {
+        let font = theme::mono(text.value);
+        let name = painter.layout_job(widgets::caps(
+            reading.name,
+            theme::mono(text.label),
+            theme::ink_3(),
+        ));
+        let (number, color) = match &reading.now {
+            Some((number, _)) => (number.as_str(), theme::ink()),
+            None => ("—", theme::ink_3()),
+        };
+        let number = written(painter, number, &font, color);
+        let width = |pieces: &[Piece]| pieces.iter().map(|p| p.size().x).sum::<f32>();
+        let room = reading
+            .widest
+            .as_deref()
+            .map_or(0.0, |widest| width(&written(painter, widest, &font, color)));
+        let room = room.max(width(&number));
+        let unit = reading
+            .now
+            .as_ref()
+            .map(|(_, unit)| *unit)
+            .filter(|unit| !unit.is_empty())
+            .map(|unit| {
+                painter.layout_no_wrap(
+                    unit.to_owned(),
+                    theme::mono((text.value * 0.65).max(9.0)),
+                    theme::ink_3(),
+                )
+            });
+        Cell {
+            name,
+            number,
+            unit,
+            room,
+            pad: text.pad,
+        }
+    }
+
+    /// The width of the number in its room, and of its unit
+    fn value_width(&self) -> f32 {
+        self.room + self.unit.as_ref().map_or(0.0, |unit| 2.0 + unit.size().x)
+    }
+
+    /// The least width of its column
+    fn width(&self) -> f32 {
+        self.name.size().x.max(self.value_width()) + 2.0 * self.pad
+    }
+
+    fn value_height(&self) -> f32 {
+        self.number.iter().map(|p| p.size().y).fold(0.0, f32::max)
+    }
+
+    /// Its name centered at the top of `rect`, its value centered under it, the number
+    /// right-aligned in its room so that it keeps its place as it changes, the unit on the
+    /// number's baseline
+    fn paint(&self, painter: &Painter, rect: Rect, value_top: f32) {
+        let name = self.name.size();
+        painter.galley(
+            Pos2::new(rect.center().x - name.x / 2.0, rect.top() + CELL_TOP),
+            self.name.clone(),
+            theme::ink_3(),
+        );
+        let height = self.value_height();
+        let middle = value_top + height / 2.0;
+        let mut x = rect.center().x - self.value_width() / 2.0;
+        let width: f32 = self.number.iter().map(|p| p.size().x).sum();
+        x += self.room - width;
+        for piece in &self.number {
+            piece.paint(painter, x, middle);
+            x += piece.size().x;
+        }
+        if let Some(unit) = &self.unit {
+            // On the number's baseline, about: the bottoms of their digits together
+            let bottom = value_top + height - (height - unit.size().y) * 0.22;
+            painter.galley(
+                Pos2::new(x + 2.0, bottom - unit.size().y),
+                unit.clone(),
+                theme::ink_3(),
+            );
+        }
+    }
+}
+
+/// The telemetry's columns at `text`, and the height of its plate
+fn cells(
     ui: &Ui,
     flight: &FlightLog,
     t: f64,
     units: Units,
-    at: Pos2,
-    max_width: f32,
+    text: TelemetryText,
+) -> (Vec<Cell>, f32) {
+    let painter = ui.painter();
+    let cells: Vec<Cell> = readings(flight, t, units)
+        .iter()
+        .map(|reading| Cell::new(painter, reading, text))
+        .collect();
+    let name = cells.iter().map(|c| c.name.size().y).fold(0.0, f32::max);
+    let value = cells.iter().map(Cell::value_height).fold(0.0, f32::max);
+    (cells, CELL_TOP + name + NAME_GAP + value + CELL_TOP)
+}
+
+/// The least width of the telemetry with all its columns, all as wide as the widest, and its
+/// height
+pub(super) fn telemetry_size(
+    ui: &Ui,
+    flight: &FlightLog,
+    t: f64,
+    units: Units,
+    text: TelemetryText,
+) -> Vec2 {
+    let (cells, height) = cells(ui, flight, t, units, text);
+    let column = cells.iter().map(Cell::width).fold(0.0, f32::max);
+    vec2(column * cells.len() as f32, height)
+}
+
+/// The telemetry as an instrument: a plate at `rect` of columns of equal width, each a value
+/// under its name, split by hairlines. As many columns as hold in it, from the first. Returns the
+/// plate's rectangle, as wide as the columns shown.
+pub(super) fn telemetry(
+    ui: &Ui,
+    flight: &FlightLog,
+    t: f64,
+    units: Units,
+    text: TelemetryText,
+    rect: Rect,
 ) -> Option<Rect> {
-    let parts = values_parts(ui, flight, t, units);
-    let top_left = at - vec2(0.0, widgets::COMPACT_HEIGHT);
-    let shown = bar(ui.painter(), &parts, top_left, max_width)?;
-    let rect = shown.0;
+    let (cells, height) = cells(ui, flight, t, units, text);
+    let column = cells.iter().map(Cell::width).fold(0.0, f32::max);
+    let shown = ((rect.width() / column).floor() as usize).min(cells.len());
+    if shown == 0 {
+        return None;
+    }
+    // Fewer columns than room for all: as wide as they need, centered where they were to be
+    let width = if shown < cells.len() {
+        column * shown as f32
+    } else {
+        rect.width()
+    };
+    let plate_rect = Rect::from_center_size(
+        Pos2::new(rect.center().x, rect.bottom() - height / 2.0),
+        vec2(width, height),
+    );
+    let painter = ui.painter();
+    plate(painter, plate_rect);
+    let each = width / shown as f32;
+    let name = cells.iter().map(|c| c.name.size().y).fold(0.0, f32::max);
+    let value_top = plate_rect.top() + CELL_TOP + name + NAME_GAP;
+    let mut parts = Vec::with_capacity(shown);
+    for (i, cell) in cells.iter().take(shown).enumerate() {
+        let left = plate_rect.left() + each * i as f32;
+        let part = Rect::from_x_y_ranges(left..=left + each, plate_rect.y_range());
+        if i > 0 {
+            painter.vline(
+                left,
+                plate_rect.y_range().shrink(10.0),
+                Stroke::new(1.0, theme::line()),
+            );
+        }
+        cell.paint(painter, part, value_top);
+        parts.push(part.shrink2(vec2(PART_GAP / 2.0, 0.0)));
+    }
     explain_parts(
         ui,
         "values",
-        shown,
+        (plate_rect, parts),
         values_hints(flight, t, units),
         Side::Above,
     );
-    Some(rect)
+    Some(plate_rect)
 }
 
 /// The gimbal's pitch the scale shows, in degrees: from level down to straight down, and above

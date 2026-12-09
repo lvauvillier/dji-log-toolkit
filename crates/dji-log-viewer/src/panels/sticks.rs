@@ -15,9 +15,7 @@ const SIZE: f32 = 56.0;
 /// The radius of the head of a stick
 const HEAD: f32 = 5.0;
 
-/// The side of a stick over the map
-const OVERLAY: f32 = 66.0;
-/// Room between the sticks
+/// Room between the sticks of the panel
 const GAP: f32 = 10.0;
 
 /// The four axes at `t`, from -1 to 1: yaw, throttle, roll, pitch. A stick the log leaves out
@@ -46,28 +44,28 @@ pub fn has_sticks(flight: &FlightLog) -> bool {
 }
 
 /// Draws both sticks at `rect`, of [`overlay_size`], when the flight has them: their gates alone
-/// over the map, on the plates' color
-pub fn overlay(ui: &mut Ui, rect: Rect, flight: &FlightLog, t: f64) {
+/// over the map, on the plates' color, each `side` wide and `gap` apart
+pub fn overlay(ui: &mut Ui, rect: Rect, flight: &FlightLog, t: f64, side: f32, gap: f32) {
     let Some([yaw, throttle, roll, pitch]) = axes(flight, t) else {
         return;
     };
     ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = GAP;
+            ui.spacing_mut().item_spacing.x = gap;
             let well = theme::overlay();
             let percent = |v: f32| format!("{:.0}%", v * 100.0);
             for (x, y, title, names) in [
                 (yaw, throttle, "Left stick", ["Yaw", "Throttle"]),
                 (roll, pitch, "Right stick", ["Roll", "Pitch"]),
             ] {
-                let response = stick(ui, OVERLAY, x, y, well);
+                let response = stick(ui, side, x, y, well);
                 if response.hovered() {
                     let hint = Hint {
                         title,
                         values: vec![(names[0], percent(x)), (names[1], percent(y))],
                         detail: None,
                     };
-                    let outline = Outline::Circle(response.rect.center(), OVERLAY / 2.0 + 2.0);
+                    let outline = Outline::Circle(response.rect.center(), side / 2.0 + 2.0);
                     hint::show(ui, &response, outline, Side::Above, 6.0, hint);
                 }
             }
@@ -76,8 +74,8 @@ pub fn overlay(ui: &mut Ui, rect: Rect, flight: &FlightLog, t: f64) {
 }
 
 /// The size of the sticks over the map, when the flight has them
-pub fn overlay_size(flight: &FlightLog) -> Option<egui::Vec2> {
-    has_sticks(flight).then(|| vec2(2.0 * OVERLAY + GAP, OVERLAY))
+pub fn overlay_size(flight: &FlightLog, side: f32, gap: f32) -> Option<egui::Vec2> {
+    has_sticks(flight).then(|| vec2(2.0 * side + gap, side))
 }
 
 const LEFT: &str = "Left stick: yaw and throttle";
