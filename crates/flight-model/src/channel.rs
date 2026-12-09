@@ -44,6 +44,10 @@ pub enum Channel {
     DistanceToHome,
     /// Meters, horizontal, since the start of the log
     DistanceTraveled,
+    /// Meters above the home point the aircraft climbs to before it returns, as set
+    ReturnHomeHeight,
+    /// Meters above takeoff the aircraft may not fly over, as set
+    HeightLimit,
 
     // Batteries
     Battery(BatteryId, BatteryChannel),
@@ -282,6 +286,7 @@ impl Channel {
             HeightAboveTakeoff | AltitudeMsl | VisionHeight | DistanceToHome | DistanceTraveled => {
                 (Quantity::Length, 1)
             }
+            ReturnHomeHeight | HeightLimit => (Quantity::Length, 0),
             Velocity(_) | HorizontalSpeed | VerticalSpeed | WindSpeed => (Quantity::Speed, 1),
             DirectionOfTravel | Attitude(_) | Gimbal(_) => (Quantity::Angle, 1),
             Battery(_, channel) => match channel {
@@ -376,6 +381,8 @@ impl Channel {
             HomeLongitude => "Home longitude".into(),
             DistanceToHome => "Distance to home".into(),
             DistanceTraveled => "Distance traveled".into(),
+            ReturnHomeHeight => "Return home height".into(),
+            HeightLimit => "Height limit".into(),
             Battery(id, channel) => {
                 let channel = match channel {
                     BatteryChannel::ChargeLevel => "charge level".into(),

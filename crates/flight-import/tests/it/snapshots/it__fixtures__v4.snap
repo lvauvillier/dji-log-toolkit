@@ -74,6 +74,7 @@ expression: digest(& import(stringify! (v4)))
     "HomeLongitude",
     "DistanceToHome",
     "DistanceTraveled",
+    "ReturnHomeHeight",
     "Battery(Total, ChargeLevel)",
     "Battery(Total, Voltage)",
     "Battery(Total, Current)",
@@ -130,6 +131,12 @@ expression: digest(& import(stringify! (v4)))
     "distance_traveled": 30.77342414855957,
     "duration": 92.8,
     "end": "2015-12-29T19:07:21.286Z",
+    "height_limit": null,
+    "home_position": [
+      53.73587939269032,
+      -1.7665183474198511
+    ],
+    "last_home_position": null,
     "lowest_cell_voltage": 3.803999900817871,
     "max_ascent_speed": 2.5999999046325684,
     "max_descent_speed": 1.899999976158142,
@@ -137,6 +144,14 @@ expression: digest(& import(stringify! (v4)))
     "max_height": 39.5,
     "max_horizontal_speed": 2.745906114578247,
     "photos": 1,
+    "return_home_height": [
+      30.0,
+      30.0
+    ],
+    "satellites": [
+      14.0,
+      18.0
+    ],
     "start": "2015-12-29T19:05:48.486Z",
     "takeoff_position": [
       53.73587999706312,

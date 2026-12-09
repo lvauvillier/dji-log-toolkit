@@ -76,6 +76,8 @@ expression: digest(& import(stringify! (v8_mavicpro_2017)))
     "HomeLongitude",
     "DistanceToHome",
     "DistanceTraveled",
+    "ReturnHomeHeight",
+    "HeightLimit",
     "Battery(Total, ChargeLevel)",
     "Battery(Total, Voltage)",
     "Battery(Total, Current)",
@@ -149,6 +151,15 @@ expression: digest(& import(stringify! (v8_mavicpro_2017)))
     "distance_traveled": 2074.450439453125,
     "duration": 451.7,
     "end": "2017-08-29T18:29:20.023Z",
+    "height_limit": [
+      120.0,
+      120.0
+    ],
+    "home_position": [
+      39.961227811576215,
+      -106.21628752247686
+    ],
+    "last_home_position": null,
     "lowest_cell_voltage": 3.8959999084472656,
     "max_ascent_speed": 4.199999809265137,
     "max_descent_speed": 3.200000047683716,
@@ -156,6 +167,14 @@ expression: digest(& import(stringify! (v8_mavicpro_2017)))
     "max_height": 56.79999923706055,
     "max_horizontal_speed": 10.720541000366211,
     "photos": 2,
+    "return_home_height": [
+      30.0,
+      30.0
+    ],
+    "satellites": [
+      12.0,
+      17.0
+    ],
     "start": "2017-08-29T18:21:48.323Z",
     "takeoff_position": [
       39.96120408875337,

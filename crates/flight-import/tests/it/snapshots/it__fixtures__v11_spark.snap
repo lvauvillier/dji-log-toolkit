@@ -75,6 +75,8 @@ expression: digest(& import(stringify! (v11_spark)))
     "HomeLongitude",
     "DistanceToHome",
     "DistanceTraveled",
+    "ReturnHomeHeight",
+    "HeightLimit",
     "Battery(Total, ChargeLevel)",
     "Battery(Total, Voltage)",
     "Battery(Total, Current)",
@@ -139,6 +141,15 @@ expression: digest(& import(stringify! (v11_spark)))
     "distance_traveled": 456.68182373046875,
     "duration": 304.1,
     "end": "2019-02-11T22:14:53.260Z",
+    "height_limit": [
+      5.0,
+      80.0
+    ],
+    "home_position": [
+      18.071883786333082,
+      -65.79872299429898
+    ],
+    "last_home_position": null,
     "lowest_cell_voltage": 3.5450000762939453,
     "max_ascent_speed": 3.0999999046325684,
     "max_descent_speed": 2.0999999046325684,
@@ -146,6 +157,14 @@ expression: digest(& import(stringify! (v11_spark)))
     "max_height": 30.700000762939453,
     "max_horizontal_speed": 13.743725776672363,
     "photos": 0,
+    "return_home_height": [
+      30.0,
+      30.0
+    ],
+    "satellites": [
+      5.0,
+      21.0
+    ],
     "start": "2019-02-11T22:09:49.160Z",
     "takeoff_position": [
       18.07190941892828,

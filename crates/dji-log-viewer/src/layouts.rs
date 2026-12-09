@@ -791,17 +791,17 @@ mod tests {
         });
         let map = tree.tiles.find_pane(&Pane::Map).unwrap();
         let group = tree.tiles.parent_of(map).unwrap();
-        let attitude = tree.tiles.find_pane(&Pane::Attitude).unwrap();
+        let details = tree.tiles.find_pane(&Pane::Details).unwrap();
         panels::maximize(tree, group);
         assert!(tree.tiles.is_visible(group) && tree.tiles.is_visible(map));
         let hidden = |tree: &Tree<Pane>, tile| {
             std::iter::successors(Some(tile), |&t| tree.tiles.parent_of(t))
                 .any(|t| !tree.tiles.is_visible(t))
         };
-        assert!(hidden(tree, attitude));
+        assert!(hidden(tree, details));
         assert!(!hidden(tree, map));
         panels::restore(tree);
-        assert!(!hidden(tree, attitude));
+        assert!(!hidden(tree, details));
     }
 
     #[test]

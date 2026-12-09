@@ -75,6 +75,8 @@ expression: digest(& import(stringify! (v10_phantom4pro)))
     "HomeLongitude",
     "DistanceToHome",
     "DistanceTraveled",
+    "ReturnHomeHeight",
+    "HeightLimit",
     "Battery(Total, ChargeLevel)",
     "Battery(Total, Voltage)",
     "Battery(Total, Current)",
@@ -146,6 +148,15 @@ expression: digest(& import(stringify! (v10_phantom4pro)))
     "distance_traveled": 5.642205715179443,
     "duration": 75.8,
     "end": "2017-06-29T17:16:33.837Z",
+    "height_limit": [
+      30.0,
+      30.0
+    ],
+    "home_position": [
+      39.96117754366448,
+      -106.21651292388093
+    ],
+    "last_home_position": null,
     "lowest_cell_voltage": 4.15500020980835,
     "max_ascent_speed": 1.0,
     "max_descent_speed": 0.5,
@@ -153,6 +164,14 @@ expression: digest(& import(stringify! (v10_phantom4pro)))
     "max_height": 2.9000000953674316,
     "max_horizontal_speed": 0.41231057047843933,
     "photos": 0,
+    "return_home_height": [
+      30.0,
+      30.0
+    ],
+    "satellites": [
+      13.0,
+      16.0
+    ],
     "start": "2017-06-29T17:15:18.037Z",
     "takeoff_position": [
       39.961172957514044,

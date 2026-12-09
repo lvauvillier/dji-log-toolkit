@@ -198,6 +198,14 @@ fn series(frames: &[Frame]) -> BTreeMap<Channel, Series> {
         nan_if(!has_position(f), f.home.distance)
     });
     f32s(Channel::DistanceTraveled, &|f| f.osd.mileage);
+    // Settings the log gives as 0 before its first home record
+    f32s(Channel::ReturnHomeHeight, &|f| {
+        let height = f32::from(f.home.go_home_height);
+        nan_if(height <= 0.0, height)
+    });
+    f32s(Channel::HeightLimit, &|f| {
+        nan_if(f.home.height_limit <= 0.0, f.home.height_limit)
+    });
 
     // Battery, whole
     let total = |channel| Channel::Battery(BatteryId::Total, channel);
@@ -661,6 +669,8 @@ fn meta(log: &DJILog, frames: &[Frame]) -> LogMeta {
     .filter_map(|part| text(part))
     // Without address, the app writes its loading message
     .filter(|part| part != "Map Loading")
+    // Nor a part with only separators in it
+    .filter(|part| part.chars().any(char::is_alphanumeric))
     .fold(Vec::<String>::new(), |mut parts, part| {
         if !parts.contains(&part) {
             parts.push(part);

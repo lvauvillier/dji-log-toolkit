@@ -18,6 +18,16 @@ pub struct Summary {
     pub takeoffs: Option<u32>,
     /// Latitude and longitude of the first position in the air, or else the first position
     pub takeoff_position: Option<[f64; 2]>,
+    /// Latitude and longitude of the first home point
+    pub home_position: Option<[f64; 2]>,
+    /// Latitude and longitude of the last home point, when it moved during the flight
+    pub last_home_position: Option<[f64; 2]>,
+    /// Meters, the lowest and highest return home heights set during the flight
+    pub return_home_height: Option<[f64; 2]>,
+    /// Meters, the lowest and highest height limits set during the flight
+    pub height_limit: Option<[f64; 2]>,
+    /// The fewest and most satellites seen, once some were
+    pub satellites: Option<[f64; 2]>,
     pub area: Option<Area>,
     /// Meters
     pub max_distance_to_home: Option<f64>,
@@ -90,6 +100,28 @@ pub(crate) fn summary(log: &FlightLog, airborne: Option<&[Range<usize>]>) -> Sum
             })
         });
 
+    let homes: Vec<[f64; 2]> = match (
+        series(Channel::HomeLatitude),
+        series(Channel::HomeLongitude),
+    ) {
+        (Some(lat), Some(lon)) => (0..timeline.len())
+            .map(|i| [lat.get(i), lon.get(i)])
+            .filter(|[lat, lon]| !lat.is_nan() && !lon.is_nan())
+            .collect(),
+        _ => Vec::new(),
+    };
+    let home_position = homes.first().copied();
+    let last_home_position = homes
+        .last()
+        .copied()
+        .filter(|last| home_position.is_some_and(|first| meters_apart(first, *last) > HOME_MOVED));
+    let range = |channel, keep: fn(f64) -> bool| {
+        let values = series(channel)?;
+        let mut kept = values.iter().filter(|v| !v.is_nan() && keep(*v));
+        let first = kept.next()?;
+        Some(kept.fold([first, first], |[low, high], v| [low.min(v), high.max(v)]))
+    };
+
     let air_time = airborne.map(|_| {
         log.phases
             .iter()
@@ -126,6 +158,11 @@ pub(crate) fn summary(log: &FlightLog, airborne: Option<&[Range<usize>]>) -> Sum
         air_time,
         takeoffs: airborne.map(|segments| segments.len() as u32),
         takeoff_position,
+        home_position,
+        last_home_position,
+        return_home_height: range(Channel::ReturnHomeHeight, |_| true),
+        height_limit: range(Channel::HeightLimit, |_| true),
+        satellites: range(Channel::Satellites, |v| v > 0.0),
         area,
         max_distance_to_home: max(Channel::DistanceToHome),
         distance_traveled: series(Channel::DistanceTraveled).and_then(last_value),
@@ -143,6 +180,17 @@ pub(crate) fn summary(log: &FlightLog, airborne: Option<&[Range<usize>]>) -> Sum
             .filter(|e| e.severity >= Severity::Warning)
             .count() as u32,
     }
+}
+
+/// Meters a home point moves before the summary tells it moved: more than its noise
+const HOME_MOVED: f64 = 10.0;
+
+/// Meters between two latitudes and longitudes close to each other
+fn meters_apart([lat1, lon1]: [f64; 2], [lat2, lon2]: [f64; 2]) -> f64 {
+    const EARTH_RADIUS: f64 = 6_371_000.0;
+    let x = (lon2 - lon1).to_radians() * ((lat1 + lat2) / 2.0).to_radians().cos();
+    let y = (lat2 - lat1).to_radians();
+    x.hypot(y) * EARTH_RADIUS
 }
 
 /// Folds the values that aren't missing
