@@ -15,11 +15,21 @@ use crate::ui::hint::{self, Hint, Outline, Side};
 use crate::ui::widgets;
 use crate::units::Units;
 
-/// The room inside a plate, and between two parts of a line
-const PAD: f32 = 8.0;
+/// Between two parts of a line
 const PART_GAP: f32 = 14.0;
-/// The width of the charge's track, from where the map is narrow to where it has room
-const CHARGE_WIDTH: RangeInclusive<f32> = 110.0..=340.0;
+/// The narrowest the charge's track gets where the room is short
+const CHARGE_LEAST: f32 = 110.0;
+
+/// The sizes of the bars at the top of the map, by the map's size: their text and names, their
+/// height, the room inside them, and the widest the charge's track gets
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct BarStyle {
+    pub text: f32,
+    pub label: f32,
+    pub height: f32,
+    pub pad: f32,
+    pub charge: f32,
+}
 /// Between a label and its value
 const LABEL_GAP: f32 = 5.0;
 
@@ -203,9 +213,9 @@ impl Line {
         self
     }
 
-    /// A name in small capitals, then room before its value
-    fn label(&mut self, painter: &Painter, text: &str) -> &mut Self {
-        let job = widgets::caps(text, theme::mono(10.0), theme::ink_3());
+    /// A name in small capitals of `size`, then room before its value
+    fn label(&mut self, painter: &Painter, text: &str, size: f32) -> &mut Self {
+        let job = widgets::caps(text, theme::mono(size), theme::ink_3());
         self.push(Piece::Text(painter.layout_job(job)))
             .push(Piece::Gap(LABEL_GAP))
     }
@@ -339,9 +349,34 @@ pub(super) fn status(
     ui: &Ui,
     flight: &FlightLog,
     t: f64,
+    style: BarStyle,
     at: Pos2,
     max_width: f32,
 ) -> Option<Rect> {
+    let (parts, hints) = status_parts(ui, flight, t, style);
+    let shown = bar(ui.painter(), &parts, style, at, max_width)?;
+    let rect = shown.0;
+    explain_parts(ui, "status", shown, hints, Side::Below);
+    Some(rect)
+}
+
+/// The width the status bar takes within `max_width`, without drawing it
+pub(super) fn status_width(
+    ui: &Ui,
+    flight: &FlightLog,
+    t: f64,
+    style: BarStyle,
+    max_width: f32,
+) -> Option<f32> {
+    let (parts, _) = status_parts(ui, flight, t, style);
+    (1..=parts.len())
+        .rev()
+        .map(|count| bar_width(&parts, count, style))
+        .find(|&width| width <= max_width)
+}
+
+/// The parts of the status bar and what each is
+fn status_parts(ui: &Ui, flight: &FlightLog, t: f64, style: BarStyle) -> (Vec<Line>, Vec<Hint>) {
     let painter = ui.painter();
     let mut parts: Vec<Line> = Vec::new();
     let mut hints: Vec<Hint> = Vec::new();
@@ -356,7 +391,7 @@ pub(super) fn status(
         line.push(Piece::Dot(color)).push(Piece::Gap(5.0)).text(
             painter,
             &mode.label,
-            theme::mono(12.0),
+            theme::mono(style.text),
             theme::ink(),
         );
         parts.push(line);
@@ -373,10 +408,10 @@ pub(super) fn status(
         let mut line = Line::default();
         let few = satellites < 6.0;
         let ink = if few { theme::warning() } else { theme::ink() };
-        line.label(painter, "Gps").text(
+        line.label(painter, "Gps", style.label).text(
             painter,
             &format!("{satellites:.0}"),
-            theme::mono(12.0),
+            theme::mono(style.text),
             ink,
         );
         if let Some(quality) = value(flight, Channel::PositionQuality, t) {
@@ -411,7 +446,7 @@ pub(super) fn status(
                 theme::ink_2()
             };
             let mut line = Line::default();
-            line.label(painter, name).push(Piece::Bars {
+            line.label(painter, name, style.label).push(Piece::Bars {
                 lit,
                 count: 5,
                 color,
@@ -441,34 +476,37 @@ pub(super) fn status(
         .text(
             painter,
             &format!("{:.0}%", charge.level),
-            theme::mono(12.0),
+            theme::mono(style.text),
             theme::ink(),
         );
         parts.push(line);
     }
-    let shown = bar(painter, &parts, at, max_width)?;
-    let rect = shown.0;
-    explain_parts(ui, "status", shown, hints, Side::Below);
-    Some(rect)
+    (parts, hints)
 }
 
 /// The width of a bar of these parts, the first `count` of them
-fn bar_width(parts: &[Line], count: usize) -> f32 {
-    2.0 * PAD
+fn bar_width(parts: &[Line], count: usize, style: BarStyle) -> f32 {
+    2.0 * style.pad
         + parts.iter().take(count).map(Line::width).sum::<f32>()
         + PART_GAP * count.saturating_sub(1) as f32
 }
 
 /// The parts on a plate from `at`, its top left, split by hairlines: as many as fit in
 /// `max_width`, from the first. Returns its rectangle, and that of each part shown.
-fn bar(painter: &Painter, parts: &[Line], at: Pos2, max_width: f32) -> Option<(Rect, Vec<Rect>)> {
+fn bar(
+    painter: &Painter,
+    parts: &[Line],
+    style: BarStyle,
+    at: Pos2,
+    max_width: f32,
+) -> Option<(Rect, Vec<Rect>)> {
     let shown = (0..=parts.len())
         .rev()
-        .find(|&count| bar_width(parts, count) <= max_width)
+        .find(|&count| bar_width(parts, count, style) <= max_width)
         .filter(|&count| count > 0)?;
-    let rect = Rect::from_min_size(at, vec2(bar_width(parts, shown), widgets::COMPACT_HEIGHT));
+    let rect = Rect::from_min_size(at, vec2(bar_width(parts, shown, style), style.height));
     plate(painter, rect);
-    let mut x = rect.left() + PAD;
+    let mut x = rect.left() + style.pad;
     let mut rects = Vec::with_capacity(shown);
     for (i, part) in parts.iter().take(shown).enumerate() {
         if i > 0 {
@@ -546,17 +584,14 @@ impl Charge {
     }
 }
 
-/// The charge on its track, with the flight time left, centered on `center` at `top` within
-/// `room` and as wide as it allows: nothing without the charges the aircraft needs nor the
-/// time left. Returns its rectangle.
-pub(super) fn battery(
-    ui: &Ui,
+/// The charge's line at its widest, the charge and the flight time left: nothing without the
+/// charges the aircraft needs nor the time left
+fn battery_line(
+    painter: &Painter,
     flight: &FlightLog,
     t: f64,
-    center: f32,
-    top: f32,
-    room: RangeInclusive<f32>,
-) -> Option<Rect> {
+    style: BarStyle,
+) -> Option<(Line, Charge, Option<f64>)> {
     let charge = Charge::at(flight, t)?;
     let left = value(
         flight,
@@ -566,10 +601,9 @@ pub(super) fn battery(
     if charge.land.is_none() && charge.home.is_none() && left.is_none() {
         return None;
     }
-    let painter = ui.painter();
     let mut line = Line::default();
     line.push(Piece::Charge {
-        width: *CHARGE_WIDTH.end(),
+        width: style.charge,
         level: charge.level as f32,
         land: charge.land.map(|v| v as f32),
         home: charge.home.map(|v| v as f32),
@@ -585,20 +619,46 @@ pub(super) fn battery(
         line.push(Piece::Gap(10.0)).text(
             painter,
             &format!("{}:{:02}", seconds / 60, seconds % 60),
-            theme::mono(12.0),
+            theme::mono(style.text),
             ink,
         );
     }
+    Some((line, charge, left))
+}
+
+/// The least width the charge's bar takes, its track at its narrowest, without drawing it
+pub(super) fn battery_width(ui: &Ui, flight: &FlightLog, t: f64, style: BarStyle) -> Option<f32> {
+    let (mut line, ..) = battery_line(ui.painter(), flight, t, style)?;
+    if let Some(Piece::Charge { width, .. }) = line.0.first_mut() {
+        *width = CHARGE_LEAST;
+    }
+    Some(bar_width(&[line], 1, style))
+}
+
+/// The charge on its track, with the flight time left, centered on `center` at `top` within
+/// `room` and as wide as it allows: nothing without the charges the aircraft needs nor the
+/// time left. Returns its rectangle.
+pub(super) fn battery(
+    ui: &Ui,
+    flight: &FlightLog,
+    t: f64,
+    style: BarStyle,
+    center: f32,
+    top: f32,
+    room: RangeInclusive<f32>,
+) -> Option<Rect> {
+    let painter = ui.painter();
+    let (line, charge, left) = battery_line(painter, flight, t, style)?;
     let mut parts = vec![line];
     // Narrower where the room is short, down to the narrowest track
     let available = room.end() - room.start();
-    let excess = bar_width(&parts, 1) - available;
+    let excess = bar_width(&parts, 1, style) - available;
     if excess > 0.0 {
         if let Some(Piece::Charge { width, .. }) = parts[0].0.first_mut() {
-            *width = (*width - excess).max(*CHARGE_WIDTH.start());
+            *width = (*width - excess).max(CHARGE_LEAST);
         }
     }
-    let width = bar_width(&parts, 1);
+    let width = bar_width(&parts, 1, style);
     if width > available {
         return None;
     }
@@ -607,13 +667,13 @@ pub(super) fn battery(
         Some(Piece::Charge { width, .. }) => *width,
         _ => 0.0,
     };
-    let (rect, _) = bar(painter, &parts, Pos2::new(x, top), width)?;
+    let (rect, _) = bar(painter, &parts, style, Pos2::new(x, top), width)?;
     let back = value(
         flight,
         Channel::Battery(BatteryId::Total, BatteryChannel::ReturnTime),
         t,
     );
-    explain(ui, rect, track_width, &charge, left, back);
+    explain(ui, rect, style.pad, track_width, &charge, left, back);
     Some(rect)
 }
 
@@ -630,6 +690,7 @@ struct Part {
 fn explain(
     ui: &Ui,
     rect: Rect,
+    pad: f32,
     track_width: f32,
     charge: &Charge,
     left: Option<f64>,
@@ -640,7 +701,7 @@ fn explain(
     };
     // The track as the charge piece paints it: the piece first in the bar, 4 points in
     let piece = Rect::from_min_size(
-        Pos2::new(rect.left() + PAD, rect.top()),
+        Pos2::new(rect.left() + pad, rect.top()),
         vec2(track_width, rect.height()),
     );
     let track = Rect::from_center_size(piece.center(), vec2(piece.width() - 8.0, 5.0));
@@ -731,7 +792,7 @@ fn explain(
         }
     }
     if let Some(left) = left {
-        let text = Rect::from_x_y_ranges(piece.right() + 10.0..=rect.right() - PAD, rect.y_range());
+        let text = Rect::from_x_y_ranges(piece.right() + 10.0..=rect.right() - pad, rect.y_range());
         parts.push(Part {
             hit: text,
             outline: Outline::Rect(text.shrink2(vec2(-4.0, 5.0))),

@@ -37,6 +37,8 @@ struct Tier {
     /// The telemetry's width, between these and as wide as its columns need within them
     telemetry: (f32, f32),
     text: hud::TelemetryText,
+    /// The bars at the top
+    bars: hud::BarStyle,
 }
 
 impl Tier {
@@ -52,6 +54,13 @@ impl Tier {
                 label: 11.0,
                 pad: 12.0,
             },
+            bars: hud::BarStyle {
+                text: 14.0,
+                label: 11.0,
+                height: 34.0,
+                pad: 10.0,
+                charge: 420.0,
+            },
         },
         Tier {
             margin: 16.0,
@@ -63,6 +72,13 @@ impl Tier {
                 value: 16.0,
                 label: 11.0,
                 pad: 10.0,
+            },
+            bars: hud::BarStyle {
+                text: 13.0,
+                label: 10.0,
+                height: 30.0,
+                pad: 9.0,
+                charge: 340.0,
             },
         },
         Tier {
@@ -76,6 +92,13 @@ impl Tier {
                 label: 10.0,
                 pad: 8.0,
             },
+            bars: hud::BarStyle {
+                text: 12.0,
+                label: 10.0,
+                height: 28.0,
+                pad: 8.0,
+                charge: 280.0,
+            },
         },
         Tier {
             margin: 8.0,
@@ -87,6 +110,13 @@ impl Tier {
                 value: 13.0,
                 label: 9.0,
                 pad: 6.0,
+            },
+            bars: hud::BarStyle {
+                text: 11.0,
+                label: 9.0,
+                height: 26.0,
+                pad: 7.0,
+                charge: 200.0,
             },
         },
     ];
@@ -166,24 +196,51 @@ pub(super) fn chrome(
         return;
     };
     let t = session.playhead();
-    let m = margin(rect);
+    let tier = Tier::of(rect);
+    let m = tier.margin;
     // Left of the controls, and of the credits' button at the bottom
     let room = rect.width() - 3.0 * m - SIDE;
-    let status = view
+    // The status bar in the corner and the charge centered beside it; on two lines centered
+    // between the map's edge and the controls when they don't hold side by side
+    let right = rect.right() - 2.0 * m - SIDE;
+    let left = rect.left() + m;
+    let top = rect.top() + m;
+    let status_width = view
         .status
-        .then(|| hud::status(ui, flight, t, rect.min + Vec2::splat(m), room))
+        .then(|| hud::status_width(ui, flight, t, tier.bars, room))
         .flatten();
-    if view.battery {
-        // Centered at the top, between the status bar and the controls
-        let left = status.map_or(rect.left() + m, |s| s.right() + GAP);
-        let right = rect.right() - 2.0 * m - SIDE;
-        hud::battery(ui, flight, t, rect.center().x, rect.top() + m, left..=right);
-    }
+    let battery_width = view
+        .battery
+        .then(|| hud::battery_width(ui, flight, t, tier.bars))
+        .flatten();
+    let stacked = match (status_width, battery_width) {
+        (Some(status), Some(battery)) => left + status + GAP + battery > right,
+        _ => false,
+    };
+    let middle = (left + right) / 2.0;
+    let status = status_width.and_then(|width| {
+        let x = if stacked { middle - width / 2.0 } else { left };
+        hud::status(ui, flight, t, tier.bars, Pos2::new(x, top), room)
+    });
+    let battery = battery_width.and_then(|_| match status {
+        Some(status) if stacked => {
+            let top = status.bottom() + GAP;
+            hud::battery(ui, flight, t, tier.bars, middle, top, left..=right)
+        }
+        _ => {
+            let from = status.map_or(left, |s| s.right() + GAP);
+            hud::battery(ui, flight, t, tier.bars, rect.center().x, top, from..=right)
+        }
+    });
     let row = bottom_zone(ui, view, flight, t, units, rect);
     // The obstacle ahead, under the bars at the top, as the aircraft's camera sees it; the one
     // behind turned over above the row at the bottom, as in a mirror under the view
     if view.obstacles && view.camera() == MapCamera::Fpv && view.three_d() {
-        let top = rect.top() + m + widgets::COMPACT_HEIGHT + 8.0 * GAP;
+        let bars = [status, battery]
+            .into_iter()
+            .flatten()
+            .map(|bar| bar.bottom());
+        let top = bars.fold(rect.top() + m, f32::max) + 8.0 * GAP;
         // A quarter of the map or so, clear of the controls
         let room = rect.width() - 2.0 * (2.0 * m + SIDE);
         let width = (rect.width() * 0.32).clamp(280.0, 720.0).min(room);
