@@ -12,6 +12,16 @@ publish = false
 name = "dji-log-viewer"
 path = "src/main.rs"
 
+# The desktop app's packages, `cargo packager --release` from here: on macOS the app named DJI Log
+# Viewer, with its icon, and a disk image to install it from
+[package.metadata.packager]
+product-name = "DJI Log Viewer"
+identifier = "io.github.lvauvillier.dji-log-viewer"
+category = "Utility"
+icons = ["assets/brand/icon@2x.png"]
+formats = ["app", "dmg"]
+before-packaging-command = "cargo build -p dji-log-viewer-app --release"
+
 [dependencies]
 eframe = { workspace = true, features = ["persistence"] }
 egui.workspace = true

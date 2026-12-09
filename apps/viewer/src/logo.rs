@@ -181,6 +181,32 @@ fn inside(polygon: &[Pos2], point: Pos2) -> bool {
 mod tests {
     use super::*;
 
+    /// The icon of the app's bundle, `assets/brand/icon@2x.png`, from which the packager makes the
+    /// Finder's: 512 points at twice the pixels, written from the mark with `VIEWER_WRITE_ICON=1`
+    /// after a change to it
+    #[test]
+    #[expect(
+        clippy::disallowed_types,
+        reason = "the test writes and reads the bundle's icon"
+    )]
+    fn the_bundles_icon_is_drawn_from_the_mark() {
+        const SIZE: u32 = 1024;
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/brand/icon@2x.png");
+        if std::env::var_os("VIEWER_WRITE_ICON").is_some() {
+            let file = std::fs::File::create(&path).unwrap();
+            let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), SIZE, SIZE);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&icon_rgba(SIZE)).unwrap();
+        }
+        let decoder =
+            png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&path).unwrap()));
+        let reader = decoder.read_info().unwrap();
+        assert_eq!((reader.info().width, reader.info().height), (SIZE, SIZE));
+    }
+
     #[test]
     fn the_icon_is_the_mark_on_a_tile_with_transparent_corners() {
         let size = 64;

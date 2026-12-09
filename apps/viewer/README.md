@@ -14,6 +14,18 @@ cargo run -p dji-log-viewer-app --release
 
 The DJI API key set in the settings goes to the system keychain. A debug build (`cargo run` without `--release`) keeps it instead in `dji-api-key.debug`, readable by the user only, in the app's settings folder (`~/Library/Application Support/dji-log-viewer` on macOS): each build is a new binary, which the macOS keychain would ask to allow on every run.
 
+As a macOS app, named DJI Log Viewer in the menu bar and the Dock, with
+[cargo-packager](https://github.com/crabnebula-dev/cargo-packager) (`cargo install cargo-packager --locked`):
+
+```sh
+cd apps/viewer
+cargo packager --release   # target/release/DJI Log Viewer.app, and a .dmg
+```
+
+Run from `cargo run`, the app is named after its binary in the menu bar. Its icon,
+`assets/brand/icon@2x.png`, is drawn from the mark: `VIEWER_WRITE_ICON=1 cargo test -p
+dji-log-viewer-app the_bundles_icon` writes it again after a change to it.
+
 In the browser, with [trunk](https://trunkrs.dev) and the `wasm32-unknown-unknown` target:
 
 ```sh
