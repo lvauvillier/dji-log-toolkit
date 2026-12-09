@@ -148,13 +148,21 @@ pub fn ui(
         .map(|&channel| {
             let header = header(channel, units);
             let id = channel.id();
+            // As wide as its name, or as its values at the start, middle, end and playhead
             let width = view.widths.get(&id).copied().unwrap_or_else(|| {
-                let text = ui
-                    .painter()
-                    .layout_no_wrap(header.clone(), header_font.clone(), theme::ink())
-                    .size()
-                    .x;
-                (text + 2.0 * CELL_PAD).max(MIN_COLUMN)
+                let measure = |text: String, font: &egui::FontId| {
+                    ui.painter()
+                        .layout_no_wrap(text, font.clone(), theme::ink())
+                        .size()
+                        .x
+                };
+                let values = [Some(0), Some(count / 2), count.checked_sub(1), current]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|frame| value(flight, channel, frame, units))
+                    .map(|text| measure(text, &font))
+                    .fold(0.0, f32::max);
+                (measure(header.clone(), &header_font).max(values) + 2.0 * CELL_PAD).max(MIN_COLUMN)
             });
             Column {
                 channel,
@@ -330,13 +338,19 @@ pub fn ui(
         }
     }
 
-    // The rows follow the playhead when it moves from elsewhere, and at first
-    let moved = view.playhead.is_none_or(|p| p != playhead)
-        && !view.seeked.is_some_and(|t| (t - playhead).abs() < 1e-9);
+    // The rows follow the playhead when it moves from elsewhere, and at first: also when the
+    // panel is new where it is (moved, or its layout opened), its scrolling not kept yet
+    let fresh =
+        egui::scroll_area::State::load(ui.ctx(), ui.make_persistent_id("frames_rows")).is_none();
+    let moved = fresh
+        || view.playhead.is_none_or(|p| p != playhead)
+            && !view.seeked.is_some_and(|t| (t - playhead).abs() < 1e-9);
     view.playhead = Some(playhead);
     let spacing = ui.spacing().item_spacing.y;
     ui.spacing_mut().item_spacing.y = 0.0;
-    let mut area = egui::ScrollArea::both().auto_shrink(false);
+    let mut area = egui::ScrollArea::both()
+        .id_salt("frames_rows")
+        .auto_shrink(false);
     if let Some(frame) = current.filter(|_| moved) {
         let height = ui.available_height();
         let offset = (frame as f32 * ROW_HEIGHT - (height - ROW_HEIGHT) / 2.0).max(0.0);

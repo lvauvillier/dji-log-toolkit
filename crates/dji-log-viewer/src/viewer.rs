@@ -1181,7 +1181,7 @@ mod tests {
             ))
             .unwrap()
             .unwrap();
-        assert_eq!(added["index"], 4);
+        assert_eq!(added["index"], 5);
         let error = viewer
             .execute(Call::new("layout_open", json!({ "index": 9 })))
             .unwrap()
@@ -1190,7 +1190,7 @@ mod tests {
         let events = viewer.events();
         assert!(matches!(
             events.as_slice(),
-            [Event::LayoutChanged { index: 4, name }] if name == "Mine"
+            [Event::LayoutChanged { index: 5, name }] if name == "Mine"
         ));
     }
 

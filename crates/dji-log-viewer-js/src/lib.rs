@@ -26,7 +26,7 @@ export type Feature =
 
 export type ThemeChoice = "dark" | "light" | "system";
 export type Units = "metric" | "kmh" | "imperial";
-export type Template = "flight" | "battery" | "controls" | "navigation";
+export type Template = "flight" | "battery" | "controls" | "navigation" | "data";
 
 /** A panel by its id: "map", "telemetry", "attitude", "sticks", "events", "details", "frames", or a chart,
  * "chart_height", "chart_speed", "chart_battery"… An unknown id is left out. */

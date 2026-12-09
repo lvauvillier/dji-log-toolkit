@@ -168,15 +168,17 @@ pub enum Template {
     Battery,
     Controls,
     Navigation,
+    Data,
 }
 
 impl Template {
     /// In the order of the default layouts: the whole flight first, then by subject
-    pub const ALL: [Template; 4] = [
+    pub const ALL: [Template; 5] = [
         Template::Flight,
         Template::Battery,
         Template::Controls,
         Template::Navigation,
+        Template::Data,
     ];
 
     pub fn title(self) -> &'static str {
@@ -185,6 +187,7 @@ impl Template {
             Template::Battery => "Battery",
             Template::Controls => "Controls",
             Template::Navigation => "Navigation",
+            Template::Data => "Data",
         }
     }
 
@@ -194,6 +197,7 @@ impl Template {
             Template::Battery => "Charge, voltage, current and cells",
             Template::Controls => "Sticks, gimbal and attitude",
             Template::Navigation => "Height, speed, GPS and obstacles",
+            Template::Data => "Every frame in a table, with the map and the events",
         }
     }
 
@@ -203,6 +207,7 @@ impl Template {
             Template::Battery => Icon::Battery,
             Template::Controls => Icon::Sticks,
             Template::Navigation => Icon::Navigation,
+            Template::Data => Icon::Table,
         }
     }
 
@@ -262,6 +267,18 @@ impl Template {
                     ),
                 ],
                 &[2.0, 1.0],
+            ),
+            // The frames as rows across the whole width, for their columns; where the aircraft
+            // is and what happened above them
+            Template::Data => Node::column(
+                vec![
+                    Node::row(
+                        vec![Node::Panel(Pane::Map), Node::Panel(Pane::Events)],
+                        &[2.4, 1.0],
+                    ),
+                    Node::Panel(Pane::Frames),
+                ],
+                &[1.0, 1.0],
             ),
         }
     }
