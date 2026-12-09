@@ -92,14 +92,27 @@ impl Renderer {
             &slots.curtain,
             uniforms(scene, [0.0, 0.0, 0.0, style.curtain_shown], 0.0),
         );
+        // Lines take their opacity from the light's last value, below one
+        let faded = |mut u: Uniforms, opacity: f32| {
+            if opacity < 1.0 {
+                u.light[3] = opacity.max(1e-3);
+            }
+            u
+        };
+        let shown = style.track_shown.clamp(0.0, 1.0);
         write(
             &slots.casing,
-            uniforms(scene, linear(style.casing), style.line_width + 3.0),
+            faded(
+                uniforms(scene, linear(style.casing), style.line_width + 3.0),
+                shown,
+            ),
         );
-        write(&slots.line, uniforms(scene, none, style.line_width));
-        // Lines take their opacity from the light's last value, below one
+        write(
+            &slots.line,
+            faded(uniforms(scene, none, style.line_width), shown),
+        );
         let mut hidden = uniforms(scene, none, style.line_width * 0.7);
-        hidden.light = [0.0, 0.0, 0.0, HIDDEN_OPACITY];
+        hidden.light = [0.0, 0.0, 0.0, HIDDEN_OPACITY * shown.max(1e-3)];
         write(&slots.hidden, hidden);
         // The buildings' light turns with the view: from behind the viewer, on the left
         let (sy, cy) = frame.camera.yaw.sin_cos();

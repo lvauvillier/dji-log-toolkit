@@ -57,6 +57,8 @@ pub struct Style {
     /// How much of that the curtain keeps, from 0 to 1: none seen from the top, as a 2D map,
     /// where it would only smear the track
     pub curtain_shown: f32,
+    /// How much of the track shows, from 0 to 1: to fade it in and out
+    pub track_shown: f32,
     /// Pixels on the screen for a unit of the models, whatever their distance: the aircraft is
     /// about two units wide
     pub model_pixels: f32,

@@ -44,6 +44,7 @@ pub(super) fn style(pixels_per_point: f32) -> Style {
         line_width: 3.5 * pixels_per_point,
         curtain: 0.32,
         curtain_shown: 1.0,
+        track_shown: 1.0,
         model_pixels: 24.0 * pixels_per_point,
     }
 }

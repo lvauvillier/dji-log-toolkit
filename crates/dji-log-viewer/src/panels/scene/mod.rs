@@ -70,6 +70,8 @@ const SNAP: f32 = 0.06;
 const GLIDE: f64 = 1.2;
 /// Seconds the camera takes to fly to the whole track
 const FLY: f64 = 1.2;
+/// Seconds the view takes from one camera to another
+const SWITCH: f64 = 0.9;
 /// Seconds a step of the zoom buttons takes
 const STEP: f64 = 0.3;
 
@@ -171,6 +173,13 @@ pub struct SceneView {
     /// The tilt shown in the last frame: the camera's, or more where the land would have it
     /// under it. The camera keeps the user's, so that it comes back once away from the land.
     shown_pitch: Option<f32>,
+    /// The camera shown in the last frame, and while the camera changes, the one shown when it
+    /// changed and when the change started: the view eases from it to the new camera
+    shown: Option<OrbitCamera>,
+    switch: Option<(OrbitCamera, Option<f64>)>,
+    /// How much the track, its curtain and the aircraft show, from 0 to 1: they fade out on
+    /// the way into the aircraft's camera, and in on the way out
+    outside: f32,
 }
 
 impl SceneView {
@@ -205,6 +214,9 @@ impl SceneView {
             fit: false,
             flat: false,
             shown_pitch: None,
+            shown: None,
+            switch: None,
+            outside: 1.0,
         }
     }
 
@@ -588,10 +600,31 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
         pose.obstacles = sides.map(|side| side.map(|(_, color)| color.to_srgba_unmultiplied()));
     }
     if view.applied != view.mode {
-        // The camera of the new mode, from where the old one left it
+        // The camera of the new mode, from where the old one left it, the view easing there.
+        // The free camera stays where the view is: nothing to ease, and easing between two
+        // targets of the same view would move the eye in and out on the way
         view.fly = None;
+        view.switch = view
+            .shown
+            .filter(|_| view.mode != MapCamera::Free)
+            .map(|shown| (shown, None));
         match view.mode {
-            MapCamera::Free | MapCamera::Fpv => {}
+            MapCamera::Free => {
+                // The target from the aircraft, or ahead of it, to the land in the middle of the
+                // view, the eye where it is: the view doesn't move, and the first pan, which
+                // keeps the target on the land, doesn't drop it there
+                let view_size = [size.x, size.y];
+                let middle = camera.ray([size.x / 2.0, size.y / 2.0], view_size);
+                if let Some(on_land) = camera.hit(middle, land_at) {
+                    let eye = camera.eye();
+                    let distance = math::length(math::between(eye, on_land));
+                    if (ZOOM.0..=ZOOM.1).contains(&distance) {
+                        camera.target = on_land;
+                        camera.distance = distance;
+                    }
+                }
+            }
+            MapCamera::Fpv => {}
             MapCamera::Follow => {
                 // Turning from where it looks: at the angle it is from the aircraft's heading
                 camera.distance = camera.distance.min(FOLLOW_DISTANCE);
@@ -656,11 +689,35 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
         if !fpv {
             shown.keep_above(land_at, CLEARANCE);
         }
+        // From the last camera to the new one, never under the land on the way
+        if let Some((from, started)) = &mut view.switch {
+            let now = ui.input(|i| i.time);
+            let progress = ((now - *started.get_or_insert(now)) / SWITCH).clamp(0.0, 1.0);
+            if progress < 1.0 {
+                shown = from.between(&shown, ease_in_out(progress) as f32);
+                shown.keep_above(land_at, CLEARANCE);
+                ui.ctx().request_repaint();
+            } else {
+                view.switch = None;
+            }
+        }
         shown
     };
+    view.shown = Some(camera);
+    // The track and the aircraft fade out on the way into the aircraft's place, in on the way
+    // out, as long as the view takes
+    let goal = if fpv { 0.0 } else { 1.0 };
+    if view.outside != goal {
+        let step = ui.input(|i| i.stable_dt).min(0.1) / SWITCH as f32;
+        view.outside += (goal - view.outside).clamp(-step, step);
+        ui.ctx().request_repaint();
+    }
+    let outside = ease_in_out(f64::from(view.outside)) as f32;
+    // In the aircraft's place, once the view has come there
+    let inside = fpv && view.outside <= 0.0;
     view.shown_pitch = Some(camera.pitch);
     // Near the top the scene flattens into a 2D map
-    let stands = if fpv {
+    let stands = if inside {
         1.0
     } else {
         1.0 - flatness(camera.pitch)
@@ -716,10 +773,14 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
         Vec::new()
     };
     // From the aircraft, the view as from its camera: no track
-    let shown = if fpv { TrackShown::Hidden } else { input.shown };
+    let shown = if inside {
+        TrackShown::Hidden
+    } else {
+        input.shown
+    };
     let frame = Frame {
         // Not in its own camera's view
-        aircraft: aircraft.filter(|_| !fpv),
+        aircraft: aircraft.filter(|_| !inside),
         home: look::home_at(&ground, flight, input.playhead),
         fog: Some(fog),
         ground: ground.clone(),
@@ -742,7 +803,8 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
         size: pixels,
         style: {
             let mut style = look::style(pixels_per_point);
-            style.curtain_shown = if fpv { 0.0 } else { stands };
+            style.curtain_shown = if inside { 0.0 } else { stands * outside };
+            style.track_shown = outside;
             style
         },
     };
@@ -767,7 +829,7 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
     }
 
     // The distances of the nearby obstacles, by their arcs
-    if let (Some((units, sides)), Some(pose), false) = (obstacles, aircraft, fpv) {
+    if let (Some((units, sides)), Some(pose), false) = (obstacles, aircraft, inside) {
         overlay::obstacles(ui, &painter, rect, &camera, &pose, &sides, units);
     }
 
