@@ -14,7 +14,18 @@ fn choice(name: &str, values: &[&str]) -> Value {
     })
 }
 
-pub(crate) static COMMANDS: [CommandSpec; 6] = [
+/// What may show over the map, by its name in `map_view_set`
+pub(crate) const MAP_OVERLAYS: [&str; 7] = [
+    "status",
+    "values",
+    "attitude",
+    "battery",
+    "obstacles",
+    "gimbal",
+    "sticks",
+];
+
+pub(crate) static COMMANDS: [CommandSpec; 7] = [
     CommandSpec {
         id: "layout_list",
         title: "List the layouts",
@@ -105,6 +116,27 @@ pub(crate) static COMMANDS: [CommandSpec; 6] = [
                 },
                 "required": ["imagery"],
             })
+        },
+    },
+    CommandSpec {
+        id: "map_view_set",
+        title: "Set the map's view",
+        summary: "In 3D or in 2D (`three_d`), its camera (`camera`), and what shows over it: the \
+                  status bar, the values, the attitude, the battery, the obstacles, the gimbal \
+                  and the sticks. What is not given stays as it is.",
+        effects: VIEW,
+        requires: Requires::Nothing,
+        params: || {
+            let mut properties = serde_json::Map::new();
+            properties.insert("three_d".into(), json!({ "type": "boolean" }));
+            properties.insert(
+                "camera".into(),
+                json!({ "type": "string", "enum": ["free", "follow", "fpv"] }),
+            );
+            for overlay in MAP_OVERLAYS {
+                properties.insert(overlay.into(), json!({ "type": "boolean" }));
+            }
+            json!({ "type": "object", "properties": properties })
         },
     },
 ];

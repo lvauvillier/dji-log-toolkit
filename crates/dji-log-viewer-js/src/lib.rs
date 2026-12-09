@@ -139,7 +139,8 @@ export type CommandId =
   | "layout_add"
   | "theme_set"
   | "units_set"
-  | "map_imagery_set";
+  | "map_imagery_set"
+  | "map_view_set";
 
 /** A command's description, with the JSON schema of its parameters */
 export interface CommandSpec {

@@ -189,13 +189,15 @@ impl Session {
         }
     }
 
-    fn end(&self) -> f64 {
+    /// The time of the flight's last record, 0 without a flight
+    pub fn end(&self) -> f64 {
         self.flight()
             .and_then(|log| log.timeline.t.last().copied())
             .unwrap_or(0.0)
     }
 
-    fn start(&self) -> f64 {
+    /// The time of the flight's first record, 0 without a flight
+    pub fn start(&self) -> f64 {
         self.flight()
             .and_then(|log| log.timeline.t.first().copied())
             .unwrap_or(0.0)

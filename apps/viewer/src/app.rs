@@ -454,20 +454,12 @@ impl ViewerApp {
     /// The shortcuts, and on macOS the menu bar, which has them
     fn shortcuts(&mut self, ctx: &egui::Context) {
         #[cfg(target_os = "macos")]
-        if let Some(menu) = &mut self.menu {
-            use crate::menu::Command;
-            let exporting = self.viewer.session.flight().is_some()
-                && self.viewer.has(dji_log_viewer::Feature::Export);
-            menu.set_exporting(exporting);
+        if let Some(mut menu) = self.menu.take() {
             for command in menu.commands() {
-                match command {
-                    Command::About => self.about = true,
-                    Command::Settings => self.open_settings(),
-                    Command::Open => self.pick(),
-                    Command::Export(format) => self.export(format),
-                    Command::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                }
+                self.menu_command(ctx, command);
             }
+            menu.show(self.menu_state());
+            self.menu = Some(menu);
             return;
         }
         if ctx.input_mut(|i| i.consume_shortcut(&OPEN)) {
@@ -475,6 +467,99 @@ impl ViewerApp {
         }
         if ctx.input_mut(|i| i.consume_shortcut(&SETTINGS)) {
             self.open_settings();
+        }
+    }
+
+    /// What the menu bar shows: the flight's layouts, its map and its playback
+    #[cfg(target_os = "macos")]
+    fn menu_state(&mut self) -> crate::menu::MenuState {
+        let flight = self.viewer.session.flight().is_some();
+        let layouts = self
+            .viewer
+            .execute(Call::new("layout_list", json!({})))
+            .and_then(Result::ok)
+            .unwrap_or_default();
+        let names = layouts["layouts"]
+            .as_array()
+            .map(|layouts| {
+                layouts
+                    .iter()
+                    .map(|layout| layout["name"].as_str().unwrap_or_default().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let state = self.viewer.state();
+        crate::menu::MenuState {
+            flight,
+            exporting: flight && self.viewer.has(dji_log_viewer::Feature::Export),
+            layouts: names,
+            active: layouts["active"].as_u64().unwrap_or_default() as usize,
+            three_d: state.map_3d,
+            camera: state.map_camera,
+            overlays: [
+                state.map_status,
+                state.map_values,
+                state.map_attitude,
+                state.map_battery,
+                state.map_obstacles,
+                state.map_gimbal,
+                state.sticks,
+            ],
+            units: state.units,
+            playing: self.viewer.session.is_playing(),
+            speed: self.viewer.session.speed(),
+        }
+    }
+
+    /// Does what an item of the menu bar asks for
+    #[cfg(target_os = "macos")]
+    fn menu_command(&mut self, ctx: &egui::Context, command: crate::menu::Command) {
+        use crate::menu::{Command, OVERLAYS};
+        /// Seconds the menu skips, as the arrows do
+        const SKIP: f64 = 10.0;
+        let direction =
+            |sign: i8| json!({ "direction": if sign < 0 { "previous" } else { "next" } });
+        let session = &self.viewer.session;
+        let call = match command {
+            Command::About => {
+                self.about = true;
+                return;
+            }
+            Command::Settings => return self.open_settings(),
+            Command::Open => return self.pick(),
+            Command::Export(format) => return self.export(format),
+            Command::Quit => return ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Command::Units(units) => return self.viewer.set_units(units),
+            Command::Layout(index) => Call::new("layout_open", json!({ "index": index })),
+            Command::ThreeD => {
+                let three_d = !self.viewer.state().map_3d;
+                Call::new("map_view_set", json!({ "three_d": three_d }))
+            }
+            Command::Camera(camera) => {
+                Call::new("map_view_set", json!({ "camera": camera.name() }))
+            }
+            Command::Overlay(index) => {
+                let state = self.menu_state();
+                let (name, _) = OVERLAYS[index];
+                Call::new("map_view_set", json!({ name: !state.overlays[index] }))
+            }
+            Command::PlayPause if session.is_playing() => Call::new("playback_pause", json!({})),
+            Command::PlayPause => Call::new("playback_play", json!({})),
+            Command::Skip(sign) => {
+                let t = session.playhead() + f64::from(sign) * SKIP;
+                Call::new("playback_seek", json!({ "t": t }))
+            }
+            Command::Event(sign) => Call::new("playback_step_event", direction(sign)),
+            Command::FlightMode(sign) => Call::new("playback_step_flight_mode", direction(sign)),
+            Command::Speed(index) => {
+                let (speed, _) = dji_log_viewer::SPEEDS[index];
+                Call::new("playback_set_speed", json!({ "speed": speed }))
+            }
+            Command::Start => Call::new("playback_seek", json!({ "t": session.start() })),
+            Command::End => Call::new("playback_seek", json!({ "t": session.end() })),
+        };
+        if let Some(Err(error)) = self.viewer.execute(call) {
+            self.viewer.toast(error.for_people(), Tone::Error);
         }
     }
 

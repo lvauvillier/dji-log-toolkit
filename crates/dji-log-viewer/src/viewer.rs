@@ -503,8 +503,52 @@ impl Viewer {
                 },
                 None => Err(invalid("`imagery` must be a tile server or null")),
             },
+            "map_view_set" => self.set_map_view(&call.params),
             _ => return None,
         })
+    }
+
+    /// The map's view as `map_view_set` asks, all of it or nothing when a value is wrong
+    fn set_map_view(&mut self, params: &Value) -> Result<Value, CommandError> {
+        let invalid = |message: String| CommandError::new(ErrorCode::InvalidParams, message);
+        let camera = match params.get("camera") {
+            None => None,
+            Some(name) => Some(
+                name.as_str()
+                    .and_then(MapCamera::from_name)
+                    .ok_or_else(|| invalid("`camera` must be free, follow or fpv".into()))?,
+            ),
+        };
+        let mut switches = Vec::new();
+        for key in std::iter::once("three_d").chain(crate::commands::MAP_OVERLAYS) {
+            if let Some(value) = params.get(key) {
+                let on = value
+                    .as_bool()
+                    .ok_or_else(|| invalid(format!("`{key}` must be true or false")))?;
+                switches.push((key, on));
+            }
+        }
+        if self.fixed.sticks.is_some() && params.get("sticks").is_some() {
+            let message = "The host shows or hides the sticks in this viewer.";
+            return Err(CommandError::new(ErrorCode::Unavailable, message));
+        }
+        if let Some(camera) = camera {
+            self.map.set_camera(camera);
+        }
+        for (key, on) in switches {
+            let map = &mut self.map;
+            match key {
+                "three_d" => map.switch_dimension(on),
+                "status" => map.status = on,
+                "values" => map.values = on,
+                "attitude" => map.attitude = on,
+                "battery" => map.battery = on,
+                "obstacles" => map.obstacles = on,
+                "gimbal" => map.gimbal = on,
+                _ => map.sticks = on,
+            }
+        }
+        Ok(json!({}))
     }
 
     /// What happened since the last time: the host reads it once per frame
@@ -1122,6 +1166,31 @@ mod tests {
             .unwrap()
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidParams);
+    }
+
+    #[test]
+    fn a_host_sets_the_maps_view_all_of_it_or_nothing() {
+        let mut viewer = viewer(ViewerOptions::default());
+        viewer
+            .execute(Call::new(
+                "map_view_set",
+                json!({ "camera": "fpv", "battery": false }),
+            ))
+            .unwrap()
+            .unwrap();
+        let state = viewer.state();
+        assert_eq!(state.map_camera, MapCamera::Fpv);
+        assert!(!state.map_battery);
+        assert!(state.map_values);
+        let error = viewer
+            .execute(Call::new(
+                "map_view_set",
+                json!({ "camera": "free", "gimbal": "no" }),
+            ))
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidParams);
+        assert_eq!(viewer.state().map_camera, MapCamera::Fpv);
     }
 
     #[test]

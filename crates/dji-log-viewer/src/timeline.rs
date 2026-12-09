@@ -13,8 +13,8 @@ use crate::ui::widgets;
 /// The radius of the playhead on the time bar
 const KNOB_RADIUS: f32 = 6.0;
 
-/// Playback speeds offered in the timeline
-const SPEEDS: [(f64, &str); 6] = [
+/// Playback speeds offered in the timeline, and in a host's menus
+pub const SPEEDS: [(f64, &str); 6] = [
     (0.25, "0.25×"),
     (0.5, "0.5×"),
     (1.0, "1×"),

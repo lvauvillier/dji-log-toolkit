@@ -19,7 +19,7 @@ mod viewer;
 
 pub use features::{Feature, Features, Fixed};
 pub use shortcuts::{shortcut_keys, shortcut_tip, NEW_LAYOUT};
-pub use timeline::clock;
+pub use timeline::{clock, SPEEDS};
 pub use viewer::{flight_title, title, Event, Viewer, ViewerOptions, ViewerState};
 /// Gives the map its renderer: once, before the first viewer, with the render state of egui's
 /// wgpu backend

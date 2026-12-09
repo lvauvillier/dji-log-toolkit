@@ -62,14 +62,29 @@ pub enum MapCamera {
 }
 
 impl MapCamera {
-    const ALL: [MapCamera; 3] = [MapCamera::Free, MapCamera::Follow, MapCamera::Fpv];
+    pub const ALL: [MapCamera; 3] = [MapCamera::Free, MapCamera::Follow, MapCamera::Fpv];
 
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             MapCamera::Free => "Free camera",
             MapCamera::Follow => "Follow",
             MapCamera::Fpv => "FPV",
         }
+    }
+
+    /// Its name in the commands
+    pub fn name(self) -> &'static str {
+        match self {
+            MapCamera::Free => "free",
+            MapCamera::Follow => "follow",
+            MapCamera::Fpv => "fpv",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<MapCamera> {
+        MapCamera::ALL
+            .into_iter()
+            .find(|camera| camera.name() == name)
     }
 }
 
@@ -341,7 +356,7 @@ impl MapView {
     }
 
     /// To 3D or back to 2D, the camera going from one to the other
-    fn switch_dimension(&mut self, three_d: bool) {
+    pub(crate) fn switch_dimension(&mut self, three_d: bool) {
         if three_d != self.three_d() {
             self.scene.glide_flat(!three_d);
         }
