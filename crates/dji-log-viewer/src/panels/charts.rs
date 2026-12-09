@@ -3,8 +3,10 @@
 //! A click moves the playhead, a drag of the playhead line scrubs; the wheel and a drag elsewhere
 //! zoom and pan the time, a double click shows it all. The charts open on a minute around the
 //! playhead and, when it moves by playing or from outside them, follow it: it stays in the middle
-//! and the lines move under it. The wheel widens or narrows the time they show.
+//! and the lines move under it. The wheel widens or narrows the time they show. A click on a
+//! line's name above a chart hides or shows that line.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use egui::{Id, Stroke, Ui};
@@ -411,9 +413,18 @@ fn shown(channel: Channel, units: Units, value: f64) -> f64 {
     }
 }
 
+/// The key of a line of a chart among the hidden ones: the chart's id and the channel's
+fn line_key(chart: Chart, channel: Channel) -> String {
+    format!("{}/{}", chart.id(), channel.id())
+}
+
 /// What the charts share between frames
 #[derive(Default)]
 pub struct ChartsView {
+    /// The lines the user hid, by [`line_key`]: kept in the viewer's state
+    pub hidden: BTreeSet<String>,
+    /// The hidden lines changed this frame
+    hidden_changed: bool,
     flight: Option<Arc<FlightLog>>,
     /// The levels of each drawn channel
     pyramids: Vec<(Channel, Pyramid)>,
@@ -472,6 +483,19 @@ impl ChartsView {
         self.flight = Some(flight.clone());
     }
 
+    /// The charts with these lines hidden, by [`line_key`]
+    pub fn with_hidden(hidden: BTreeSet<String>) -> Self {
+        ChartsView {
+            hidden,
+            ..ChartsView::default()
+        }
+    }
+
+    /// Whether the user hid or showed a line since last asked
+    pub fn take_hidden_changed(&mut self) -> bool {
+        std::mem::take(&mut self.hidden_changed)
+    }
+
     /// Once every panel is drawn: what the charts saw becomes what they show. A chart drawn
     /// before the hovered one learns the time a frame late, so a change asks for one more.
     pub fn end_frame(&mut self, ctx: &egui::Context) {
@@ -507,7 +531,12 @@ pub fn ui(
     let chart = *pane;
     view.prepare(flight);
     let two_packs = two_packs(flight);
-    let series = chart.series(two_packs);
+    let mut series = chart.series(two_packs);
+    // The lines the user hid are only named above the chart, struck through
+    let hidden: Vec<bool> = series
+        .iter()
+        .map(|s| s.drawn && view.hidden.contains(&line_key(chart, s.channel)))
+        .collect();
     let has_data = match chart {
         Chart::States => !view.lanes.is_empty(),
         _ => series.iter().any(|s| view.pyramid(s.channel).is_some()),
@@ -544,20 +573,29 @@ pub fn ui(
             Chart::Cells(pack) if two_packs => Some(pack),
             _ => None,
         };
-        let chosen = values(
+        let (chosen, toggled) = values(
             ui,
             chart,
             &series,
+            &hidden,
             flight,
             units,
             hover.unwrap_or(playhead),
-            hover,
-            start,
             pack,
         );
         if let Some(pack) = chosen {
             *pane = Chart::Cells(pack);
         }
+        if let Some(channel) = toggled {
+            let key = line_key(chart, channel);
+            if !view.hidden.remove(&key) {
+                view.hidden.insert(key);
+            }
+            view.hidden_changed = true;
+        }
+    }
+    for (line, hidden) in series.iter_mut().zip(&hidden) {
+        line.drawn &= !hidden;
     }
     // One group per flight, so that a new flight starts unzoomed
     let group = Id::unique(("charts", Arc::as_ptr(flight)));
@@ -856,22 +894,34 @@ fn following(playhead: f64, span: f64, start: f64, end: f64) -> (f64, f64) {
     (from, from + span)
 }
 
-/// The value of each channel in its color at a time: the hovered one, shown after them, else the
-/// playhead. The chart's name is on its tab. With the `pack` shown, the choice of the other,
-/// returned once made.
+/// The value of each channel in its color at a time: the hovered one, else the playhead. The chart's name is on its tab. With the `pack` shown, the choice of the other,
+/// returned once made. With several lines drawn, a click on one's name hides or shows it: the
+/// channel clicked, returned. A hidden line keeps its value, struck through; the last line drawn
+/// can't be hidden.
 #[expect(clippy::too_many_arguments, reason = "the parts of one row")]
 fn values(
     ui: &mut Ui,
     chart: Chart,
     series: &[Series],
+    hidden: &[bool],
     flight: &FlightLog,
     units: Units,
     t: f64,
-    hover: Option<f64>,
-    start: f64,
     pack: Option<u8>,
-) -> Option<u8> {
+) -> (Option<u8>, Option<Channel>) {
     let mut chosen = None;
+    let mut toggled = None;
+    let has_values = |channel| flight.series(channel).is_some_and(|s| s.has_values());
+    // The lines that can be hidden: drawn, with values, more than one
+    let drawn = series
+        .iter()
+        .filter(|s| s.drawn && has_values(s.channel))
+        .count();
+    let visible = series
+        .iter()
+        .zip(hidden)
+        .filter(|(s, hidden)| s.drawn && !**hidden && has_values(s.channel))
+        .count();
     // A row of text, not of controls: as high as the text, right under the tab
     let previous = ui.spacing().interact_size.y;
     // Higher with the choice of the pack, a control
@@ -890,11 +940,12 @@ fn values(
             ui.add_space(8.0);
         }
         let several = series.len() > 1;
-        for line in series {
+        for (line, &hidden) in series.iter().zip(hidden) {
             let channel = line.channel;
-            if !flight.series(channel).is_some_and(|s| s.has_values()) {
+            if !has_values(channel) {
                 continue;
             }
+            let toggles = line.drawn && drawn > 1;
             let duration = channel.info().quantity == Quantity::Duration;
             let value = flight
                 .value_at(channel, t)
@@ -922,22 +973,29 @@ fn values(
             } else {
                 format!("{value}{unit}")
             };
-            ui.label(
-                egui::RichText::new(text)
-                    .font(theme::mono(11.0))
-                    .color(theme::hue(line.hue)),
-            );
-        }
-        if let Some(t) = hover {
-            ui.label(
-                egui::RichText::new(format!("at {}", signed_clock(t - start)))
-                    .font(theme::mono(11.0))
-                    .color(theme::ink_4()),
-            );
+            let mut label = egui::RichText::new(text)
+                .font(theme::mono(11.0))
+                .color(theme::hue(line.hue));
+            if hidden {
+                label = label.strikethrough();
+            }
+            // A hidden line can always come back; the last one shown stays
+            if hidden || (toggles && visible > 1) {
+                let verb = if hidden { "Show" } else { "Hide" };
+                let response = ui
+                    .add(egui::Label::new(label).sense(egui::Sense::click()))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(format!("{verb} {}", line.name));
+                if response.clicked() {
+                    toggled = Some(channel);
+                }
+            } else {
+                ui.label(label);
+            }
         }
     });
     ui.spacing_mut().interact_size.y = previous;
-    chosen
+    (chosen, toggled)
 }
 
 /// The choice of the pack whose cells are drawn. Returns the other once chosen.

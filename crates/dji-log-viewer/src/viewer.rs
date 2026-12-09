@@ -78,6 +78,8 @@ pub struct ViewerState {
     pub map_gimbal: bool,
     /// The parts over the map named as the pointer goes over them
     pub hints: bool,
+    /// The lines the user hid in the charts, as `chart/channel`
+    pub hidden_lines: Vec<String>,
 }
 
 impl Default for ViewerState {
@@ -98,6 +100,7 @@ impl Default for ViewerState {
             map_obstacles: true,
             map_gimbal: true,
             hints: true,
+            hidden_lines: Vec::new(),
         }
     }
 }
@@ -227,7 +230,7 @@ impl Viewer {
             hints: given.hints,
             theme,
             palettes: options.palettes,
-            charts: ChartsView::default(),
+            charts: ChartsView::with_hidden(given.hidden_lines.iter().cloned().collect()),
             layout_tab: None,
             panel_tabs: Vec::new(),
             toasts: Vec::new(),
@@ -289,6 +292,7 @@ impl Viewer {
             map_obstacles: self.map.obstacles,
             map_gimbal: self.map.gimbal,
             hints: self.hints,
+            hidden_lines: self.charts.hidden.iter().cloned().collect(),
         }
     }
 
@@ -793,6 +797,9 @@ impl Viewer {
         // The frame's edge is around its line (1 point): the tiles touch it, with no margin
         round_corners(ui, area.expand(1.0));
         self.charts.end_frame(ui.ctx());
+        if self.charts.take_hidden_changed() {
+            self.state_changed();
+        }
         self.panel_tabs = open_tabs;
         for edit in edits {
             match edit {
@@ -1186,6 +1193,22 @@ mod tests {
             .unwrap()
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidParams);
+    }
+
+    #[test]
+    fn the_hidden_lines_of_the_charts_come_back() {
+        let state = ViewerState {
+            hidden_lines: vec!["cells/battery.cell_voltage.1".to_owned()],
+            ..ViewerState::default()
+        };
+        let viewer = viewer(ViewerOptions {
+            state,
+            ..ViewerOptions::default()
+        });
+        assert_eq!(
+            viewer.state().hidden_lines,
+            ["cells/battery.cell_voltage.1"]
+        );
     }
 
     #[test]

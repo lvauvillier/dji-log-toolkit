@@ -131,7 +131,7 @@ fn tile_grid(ui: &mut Ui, tiles: &[(&'static str, String)]) {
     painter.rect(
         rect.shrink(0.5),
         CornerRadius::same(6),
-        theme::sunken(),
+        crate::panels::bar_color(),
         stroke,
         StrokeKind::Inside,
     );
