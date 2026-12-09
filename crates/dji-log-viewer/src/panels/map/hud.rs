@@ -978,23 +978,44 @@ pub(super) fn gimbal(ui: &Ui, flight: &FlightLog, t: f64, x: f32, span: RangeInc
 /// in meters, amber then red
 const OBSTACLE_ROWS: [(f64, bool); 4] = [(10.0, false), (7.0, false), (4.0, true), (2.0, true)];
 
-/// The obstacle ahead as the FPV view shows it: flat arcs over the view as if lying ahead of
-/// the aircraft, the nearer ones lower and wider, centered on `center` from `top`, the nearest
-/// `width` wide; lit amber then red as it comes closer, the others faint, its distance on the
-/// nearest. Nothing without one within 10 m.
-pub(super) fn obstacle_ahead(
+/// The obstacle ahead or behind as the FPV view shows it: flat arcs over the view as if lying
+/// ahead of the aircraft, the nearer ones lower and wider, centered on `center` from `edge`
+/// down, the nearest `width` wide; behind, the same turned upside down, from `edge` up, as in
+/// a mirror under the view. Lit amber then red as it comes closer, the others faint, its
+/// distance on the nearest. Nothing without one within 10 m.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn obstacle(
     ui: &Ui,
     flight: &FlightLog,
     t: f64,
     units: Units,
+    behind: bool,
     center: f32,
-    top: f32,
+    edge: f32,
     width: f32,
 ) {
+    let direction = if behind {
+        Direction::Back
+    } else {
+        Direction::Front
+    };
     let Some(distance) =
-        value(flight, Channel::Obstacle(Direction::Front), t).filter(|d| *d <= OBSTACLE_ROWS[0].0)
+        value(flight, Channel::Obstacle(direction), t).filter(|d| *d <= OBSTACLE_ROWS[0].0)
     else {
         return;
+    };
+    // Laid out as ahead, from `edge` down; behind, turned over about `edge`
+    let top = edge;
+    let flip = |y: f32| if behind { 2.0 * edge - y } else { y };
+    let flipped = |shape: egui::Shape| match shape {
+        egui::Shape::Mesh(mut mesh) if behind => {
+            let mesh_mut = std::sync::Arc::make_mut(&mut mesh);
+            for vertex in &mut mesh_mut.vertices {
+                vertex.pos.y = flip(vertex.pos.y);
+            }
+            egui::Shape::Mesh(mesh)
+        }
+        shape => shape,
     };
     let painter = ui.painter();
     // Edges soft over a pixel, as egui's own shapes
@@ -1027,7 +1048,7 @@ pub(super) fn obstacle_ahead(
             feather,
         };
         if distance > within {
-            painter.add(curve.band(y, 1.2, (-1.0, -1.0), (1.0, 1.0), faint));
+            painter.add(flipped(curve.band(y, 1.2, (-1.0, -1.0), (1.0, 1.0), faint)));
             continue;
         }
         let color = if red {
@@ -1054,11 +1075,12 @@ pub(super) fn obstacle_ahead(
                 (across(&cuts[0], gap), across(&cuts[1], -gap)),
                 (across(&cuts[1], gap), (1.0, 1.0)),
             ] {
-                painter.add(curve.band(top, thick, from, to, color));
+                painter.add(flipped(curve.band(top, thick, from, to, color)));
             }
         }
     }
     for cut in cuts {
+        let cut = cut.map(|p| Pos2::new(p.x, flip(p.y)));
         painter.line_segment(cut, Stroke::new(1.0, faint));
     }
     // The distance on the nearest row, outlined in the color of the nearest row lit
@@ -1070,7 +1092,7 @@ pub(super) fn obstacle_ahead(
     line.value(painter, Some((number, unit)), None, 13.0);
     let height = 20.0;
     let size = vec2(line.width() + 2.0 * 10.0, height);
-    let pill = Rect::from_center_size(Pos2::new(center, last.0 + 6.0), size);
+    let pill = Rect::from_center_size(Pos2::new(center, flip(last.0 + 6.0)), size);
     let outline = OBSTACLE_ROWS
         .iter()
         .rev()
@@ -1090,14 +1112,20 @@ pub(super) fn obstacle_ahead(
         egui::StrokeKind::Inside,
     );
     line.paint(painter, pill.left() + 10.0, pill.center().y);
+    let (near, far) = (flip(first.0 - 6.0), flip(last.0 + 6.0 + height / 2.0 + 2.0));
     let area = Rect::from_x_y_ranges(
         center - widest..=center + widest,
-        first.0 - 6.0..=pill.bottom() + 2.0,
+        near.min(far)..=near.max(far),
     );
-    if let Some((response, _)) = hint::hovered(ui, area, "obstacle ahead") {
+    let (id, title, side) = if behind {
+        ("obstacle behind", "Obstacle behind", Side::Above)
+    } else {
+        ("obstacle ahead", "Obstacle ahead", Side::Below)
+    };
+    if let Some((response, _)) = hint::hovered(ui, area, id) {
         let quantity = flight_model::Quantity::Length;
         let hint = Hint {
-            title: "Obstacle ahead",
+            title,
             values: vec![(
                 "Distance",
                 format!(
@@ -1108,7 +1136,7 @@ pub(super) fn obstacle_ahead(
             )],
             detail: None,
         };
-        hint::show(ui, &response, Outline::Rect(area), Side::Below, 6.0, hint);
+        hint::show(ui, &response, Outline::Rect(area), side, 6.0, hint);
     }
 }
 

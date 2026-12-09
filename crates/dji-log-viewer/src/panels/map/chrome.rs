@@ -99,15 +99,26 @@ pub(super) fn chrome(
             left..=right,
         );
     }
-    // The obstacle ahead, under the bars at the top, as the aircraft's camera sees it
+    let row = bottom_row(ui, view, flight, t, units, rect);
+    // The obstacle ahead, under the bars at the top, as the aircraft's camera sees it; the one
+    // behind turned over above the row at the bottom, as in a mirror under the view
     if view.obstacles && view.camera() == MapCamera::Fpv && view.three_d() {
         let top = rect.top() + MARGIN + widgets::COMPACT_HEIGHT + 8.0 * GAP;
         // A quarter of the map or so, clear of the controls
         let room = rect.width() - 2.0 * (2.0 * MARGIN + SIDE);
         let width = (rect.width() * 0.32).clamp(280.0, 720.0).min(room);
-        hud::obstacle_ahead(ui, flight, t, units, rect.center().x, top, width);
+        let center = rect.center().x;
+        hud::obstacle(ui, flight, t, units, false, center, top, width);
+        // Above what the row drew under it
+        let span = egui::Rangef::new(center - width / 2.0, center + width / 2.0);
+        let under = row
+            .iter()
+            .filter(|drawn| drawn.x_range().intersects(span))
+            .map(|drawn| drawn.top())
+            .fold(rect.bottom() - MARGIN, f32::min);
+        let bottom = under - 4.0 * GAP;
+        hud::obstacle(ui, flight, t, units, true, center, bottom, width);
     }
-    bottom_row(ui, view, flight, t, units, rect);
     if view.gimbal {
         gimbal(ui, flight, t, rect);
     }
@@ -118,7 +129,7 @@ pub(super) fn chrome(
 
 /// The attitude and the values' bar side by side from the bottom left, as many as the width
 /// holds, the attitude leaving first; and the sticks in the middle of the bottom, moved right of the
-/// others when they would cover them, gone when there is no room left
+/// others when they would cover them, gone when there is no room left. Gives where it drew them.
 fn bottom_row(
     ui: &mut Ui,
     view: &MapView,
@@ -126,7 +137,7 @@ fn bottom_row(
     t: f64,
     units: Units,
     map: Rect,
-) {
+) -> Vec<Rect> {
     use crate::panels::{attitude, sticks};
     // Left of the credits' button
     let room = map.width() - 2.0 * MARGIN - widgets::COMPACT_HEIGHT;
@@ -137,9 +148,11 @@ fn bottom_row(
         .filter(|size| size.x + GAP + values.unwrap_or(0.0) <= room);
     let mut x = map.left() + MARGIN;
     let bottom = map.bottom() - MARGIN;
+    let mut drawn = Vec::new();
     if let Some(size) = attitude {
         let rect = Rect::from_min_size(Pos2::new(x, bottom - size.y), size);
         attitude::overlay(ui, rect, flight, t, view.obstacles);
+        drawn.push(rect);
         x += size.x + GAP;
     }
     let mut values_rect = None;
@@ -148,6 +161,7 @@ fn bottom_row(
         values_rect = hud::values(ui, flight, t, units, Pos2::new(x, bottom), max);
         if let Some(rect) = values_rect {
             x = rect.right() + GAP;
+            drawn.push(rect);
         }
     }
     let row_right = x - GAP;
@@ -162,7 +176,9 @@ fn bottom_row(
         };
         let rect = Rect::from_min_size(Pos2::new(left, bottom - size.y), size);
         sticks::overlay(ui, rect, flight, t);
+        drawn.push(rect);
     }
+    drawn
 }
 
 /// The gimbal's pitch down the right side, in the middle of the map's height: in the column of
