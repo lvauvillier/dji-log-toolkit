@@ -40,8 +40,24 @@ pub enum Side {
     Right,
 }
 
-/// Whether the pointer is over `area`: a hover only, the map under it still dragged
+/// Where the context keeps whether hints are shown, as the viewer sets it each frame
+const SHOWN: &str = "dji_log_viewer_hints_shown";
+
+/// Shows the hints, or not, from this frame on
+pub fn set_shown(ctx: &egui::Context, shown: bool) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique(SHOWN), shown));
+}
+
+/// Whether the pointer is over `area`: a hover only, the map under it still dragged. Never while
+/// the hints are off.
 pub fn hovered(ui: &Ui, area: Rect, id: &str) -> Option<(Response, Pos2)> {
+    let shown = ui
+        .ctx()
+        .data(|data| data.get_temp::<bool>(egui::Id::unique(SHOWN)))
+        .unwrap_or(true);
+    if !shown {
+        return None;
+    }
     let response = ui.interact(area, ui.scope_id().with(("hint", id)), egui::Sense::hover());
     let pointer = response.hover_pos()?;
     Some((response, pointer))

@@ -37,6 +37,8 @@ pub enum Done {
 const STATE_KEY: &str = "viewer";
 /// The imagery the user chose in the settings, the viewer's own when absent
 const IMAGERY_KEY: &str = "imagery";
+/// The Mapbox token typed in the settings, kept for when Mapbox is chosen again
+const MAPBOX_TOKEN_KEY: &str = "mapbox_token";
 
 /// The shortcuts, with ⌘ on macOS and Ctrl elsewhere; tooltips name them with
 /// [`shortcut_tip`], in the system's way
@@ -217,7 +219,10 @@ impl ViewerApp {
             viewer: Viewer::new(&cc.egui_ctx, Session::new(), options),
             activity: None,
             key: KeyState::Loading,
-            settings: Settings::default(),
+            settings: Settings {
+                mapbox_token: stored(cc, MAPBOX_TOKEN_KEY).unwrap_or_default(),
+                ..Settings::default()
+            },
             about: false,
             renderer: crate::about::renderer(cc.wgpu_render_state.as_ref()),
             waiting: None,
@@ -247,6 +252,8 @@ impl ViewerApp {
     /// Opens the settings
     pub fn open_settings(&mut self) {
         self.settings.open = true;
+        // The imagery's choices from the one in use
+        self.settings.provider = None;
     }
 
     /// What the settings window asked for
@@ -645,6 +652,7 @@ impl eframe::App for ViewerApp {
         }
         eframe::set_value(storage, STATE_KEY, &self.viewer.state());
         eframe::set_value(storage, IMAGERY_KEY, &self.imagery);
+        eframe::set_value(storage, MAPBOX_TOKEN_KEY, &self.settings.mapbox_token);
     }
 
     /// Only what the app saves itself: egui's memory holds the zoom of charts of past flights

@@ -51,6 +51,7 @@ pub fn ui(app: &mut ViewerApp, ui: &mut Ui) {
     app.viewer.join_layout_tab(ui);
     let busy = app.is_busy();
     let (mut units, mut choice) = (app.viewer.units(), app.viewer.theme());
+    let mut hints = app.viewer.hints();
     let imagery = app.viewer.map_imagery().cloned();
     let values = crate::settings::Values {
         key: &app.key,
@@ -58,11 +59,13 @@ pub fn ui(app: &mut ViewerApp, ui: &mut Ui) {
         custom_imagery: app.imagery.is_some(),
         units: &mut units,
         theme: &mut choice,
+        hints: &mut hints,
         busy,
     };
     let action = crate::settings::ui(&mut app.settings, values, ui.ctx());
     app.viewer.set_units(units);
     app.viewer.set_theme(choice);
+    app.viewer.set_hints(hints);
     if let Some(action) = action {
         app.settings_action(action);
     }

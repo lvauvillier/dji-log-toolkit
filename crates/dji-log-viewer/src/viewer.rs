@@ -76,6 +76,8 @@ pub struct ViewerState {
     pub map_obstacles: bool,
     /// The gimbal's pitch over the map
     pub map_gimbal: bool,
+    /// The parts over the map named as the pointer goes over them
+    pub hints: bool,
 }
 
 impl Default for ViewerState {
@@ -95,6 +97,7 @@ impl Default for ViewerState {
             map_battery: true,
             map_obstacles: true,
             map_gimbal: true,
+            hints: true,
         }
     }
 }
@@ -157,6 +160,8 @@ pub struct Viewer {
     map: MapView,
     /// Chosen in the settings
     units: Units,
+    /// The parts over the map named on hover
+    hints: bool,
     theme: theme::Choice,
     palettes: theme::Palettes,
     charts: ChartsView,
@@ -219,6 +224,7 @@ impl Viewer {
             layouts,
             map,
             units: fixed.units.unwrap_or(given.units),
+            hints: given.hints,
             theme,
             palettes: options.palettes,
             charts: ChartsView::default(),
@@ -249,6 +255,7 @@ impl Viewer {
             ctx.set_theme(self.theme);
         }
         theme::follow(ctx, &self.palettes);
+        crate::ui::hint::set_shown(ctx, self.hints);
     }
 
     /// What to keep for next time: what the user chose, not what the host fixed
@@ -281,6 +288,7 @@ impl Viewer {
             map_battery: self.map.battery,
             map_obstacles: self.map.obstacles,
             map_gimbal: self.map.gimbal,
+            hints: self.hints,
         }
     }
 
@@ -292,6 +300,18 @@ impl Viewer {
     pub fn set_theme(&mut self, theme: theme::Choice) {
         if self.fixed.theme.is_none() && theme != self.theme {
             self.theme = theme;
+            self.state_changed();
+        }
+    }
+
+    /// Whether the parts over the map are named as the pointer goes over them
+    pub fn hints(&self) -> bool {
+        self.hints
+    }
+
+    pub fn set_hints(&mut self, hints: bool) {
+        if hints != self.hints {
+            self.hints = hints;
             self.state_changed();
         }
     }

@@ -180,6 +180,20 @@ impl TileServer {
         }
     }
 
+    /// Mapbox Satellite, with the public token of the user's Mapbox account: 512 pixel tiles up
+    /// to zoom 22, their requests counted on that account
+    pub fn mapbox_satellite(token: &str) -> Self {
+        TileServer {
+            url: format!(
+                "https://api.mapbox.com/v4/mapbox.satellite/{{z}}/{{x}}/{{y}}@2x.jpg90?access_token={token}"
+            ),
+            credit: "© Mapbox © Maxar".into(),
+            credit_url: "https://www.mapbox.com/about/maps/".into(),
+            tile_size: 512,
+            max_zoom: 22,
+        }
+    }
+
     /// The address of a tile
     pub fn tile_url(&self, z: u8, x: u32, y: u32) -> String {
         self.url
@@ -649,6 +663,15 @@ fn draw_scene(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mapbox_satellite_takes_the_users_token() {
+        let server = TileServer::mapbox_satellite("pk.abc");
+        assert_eq!(
+            server.tile_url(7, 3, 5),
+            "https://api.mapbox.com/v4/mapbox.satellite/7/3/5@2x.jpg90?access_token=pk.abc"
+        );
+    }
 
     #[test]
     fn smoothing_takes_the_noise_away_but_not_across_a_break() {

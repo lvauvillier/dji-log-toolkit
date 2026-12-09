@@ -1,5 +1,6 @@
 //! The settings window: a page per subject, chosen in a sidebar. General: the theme, the units
-//! and the layouts. Map: the imagery. DJI API key: what opens the encrypted logs.
+//! and the layouts. Map: the hints over it and the imagery. DJI API key: what opens the encrypted
+//! logs.
 
 use egui::{Align, CornerRadius, Frame, Layout, Margin, Rect, Sense, Stroke, Ui, UiBuilder, Vec2};
 
@@ -60,10 +61,47 @@ pub struct Settings {
     pub draft: String,
     /// Why the window opened: a log waiting for its keys
     pub note: Option<String>,
+    /// The imagery's source chosen in the window, none for the one in use
+    pub provider: Option<Provider>,
+    /// The Mapbox token, kept between launches
+    pub mapbox_token: String,
     /// The imagery server being typed: its URL and its credit
     pub imagery_url: String,
     pub imagery_credit: String,
 }
+
+/// Where the map's imagery comes from: the viewer's own, Mapbox with a token, or any server of
+/// tiles
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Provider {
+    Default,
+    Mapbox,
+    Custom,
+}
+
+impl Provider {
+    const ALL: [Provider; 3] = [Provider::Default, Provider::Mapbox, Provider::Custom];
+
+    fn label(self) -> &'static str {
+        match self {
+            Provider::Default => "Default",
+            Provider::Mapbox => "Mapbox",
+            Provider::Custom => "Custom",
+        }
+    }
+
+    /// The source of the imagery in use, `custom` when the user chose it
+    fn of(imagery: Option<&TileServer>, custom: bool) -> Provider {
+        match imagery {
+            _ if !custom => Provider::Default,
+            Some(server) if server.url.starts_with(MAPBOX) => Provider::Mapbox,
+            _ => Provider::Custom,
+        }
+    }
+}
+
+/// Where Mapbox's tiles come from
+const MAPBOX: &str = "https://api.mapbox.com/";
 
 /// What the user asked for
 pub enum Action {
@@ -90,6 +128,8 @@ pub struct Values<'a> {
     pub custom_imagery: bool,
     pub units: &'a mut Units,
     pub theme: &'a mut theme::Choice,
+    /// The parts over the map named on hover
+    pub hints: &'a mut bool,
     pub busy: bool,
 }
 
@@ -120,9 +160,13 @@ pub fn ui(settings: &mut Settings, values: Values<'_>, ctx: &egui::Context) -> O
                             ui.set_width(ui.available_width());
                             let chosen = match settings.page {
                                 Page::General => general(ui, values.units, values.theme),
-                                Page::Map => {
-                                    map(ui, settings, values.imagery, values.custom_imagery)
-                                }
+                                Page::Map => map(
+                                    ui,
+                                    settings,
+                                    values.imagery,
+                                    values.custom_imagery,
+                                    values.hints,
+                                ),
                                 Page::Key => key_page(ui, settings, values.key, values.busy),
                             };
                             if chosen.is_some() {
@@ -292,51 +336,108 @@ fn map(
     settings: &mut Settings,
     imagery: Option<&TileServer>,
     custom: bool,
+    hints: &mut bool,
 ) -> Option<Action> {
     let mut chosen = None;
-    let current = match imagery {
-        Some(server) => format!("From {}.", server.credit),
-        None => "None: the land is drawn in a plain color.".to_owned(),
+    group(ui, "Overlays", |ui| {
+        row(
+            ui,
+            "Hints on hover",
+            "Name each part over the map, with its values, as the pointer goes over it.",
+            |ui| {
+                if widgets::switch(ui, *hints, "Hints on hover", 18.0) {
+                    *hints = !*hints;
+                }
+            },
+        );
+    });
+    // One group: the source as three choices, the one in use first chosen, and what each needs
+    let in_use = Provider::of(imagery, custom);
+    let shown = settings.provider.unwrap_or(in_use);
+    let field = |ui: &mut Ui, text: &mut String, hint: &str| {
+        ui.add(
+            egui::TextEdit::singleline(text)
+                .hint_text(hint)
+                .font(theme::mono(13.0))
+                .margin(Margin::symmetric(10, 7))
+                .desired_width(f32::INFINITY),
+        );
     };
     group(ui, "Imagery", |ui| {
-        row(ui, "In use", &current, |ui| {
-            if custom && widgets::button(ui, Kind::Quiet, None, "Use the default").clicked() {
+        let labels = Provider::ALL.map(Provider::label);
+        let selected = Provider::ALL.iter().position(|p| *p == shown).unwrap_or(0);
+        if let Some(index) = widgets::segmented(ui, &labels, selected) {
+            let provider = Provider::ALL[index];
+            settings.provider = Some(provider);
+            // The default needs nothing: chosen at once
+            if provider == Provider::Default && in_use != Provider::Default {
                 chosen = Some(None);
             }
-        });
-    });
-    group(ui, "Another server", |ui| {
-        let field = |ui: &mut Ui, text: &mut String, hint: &str| {
-            ui.add(
-                egui::TextEdit::singleline(text)
-                    .hint_text(hint)
-                    .font(theme::mono(13.0))
-                    .margin(Margin::symmetric(10, 7))
-                    .desired_width(f32::INFINITY),
-            );
-        };
-        caption(ui, "URL");
-        field(ui, &mut settings.imagery_url, "https://…/{z}/{x}/{y}.jpg");
-        ui.add_space(10.0);
-        caption(ui, "Credit");
-        field(ui, &mut settings.imagery_credit, "As its terms ask");
+        }
         ui.add_space(12.0);
-        let url = settings.imagery_url.trim();
-        ui.add_enabled_ui(is_tile_url(url), |ui| {
-            if widgets::button(ui, Kind::Secondary, None, "Use this imagery").clicked() {
-                let credit = match settings.imagery_credit.trim() {
-                    "" => host_of(url),
-                    credit => credit.to_owned(),
-                };
-                chosen = Some(Some(TileServer::new(url, credit)));
+        if shown == in_use {
+            let text = match imagery {
+                Some(server) => format!("In use, from {}.", server.credit),
+                None => "In use: the land is drawn in a plain color.".to_owned(),
+            };
+            ui.label(
+                egui::RichText::new(text)
+                    .font(theme::body(12.0))
+                    .color(theme::success()),
+            );
+            ui.add_space(12.0);
+        }
+        match shown {
+            Provider::Default => {}
+            Provider::Mapbox => {
+                caption(ui, "Access token");
+                field(ui, &mut settings.mapbox_token, "pk.…");
+                ui.add_space(12.0);
+                let token = settings.mapbox_token.trim();
+                let valid = !token.is_empty() && !token.contains(char::is_whitespace);
+                ui.add_enabled_ui(valid, |ui| {
+                    if widgets::button(ui, Kind::Secondary, None, "Use Mapbox Satellite").clicked()
+                    {
+                        chosen = Some(Some(TileServer::mapbox_satellite(token)));
+                    }
+                });
             }
-        });
+            Provider::Custom => {
+                caption(ui, "URL");
+                field(ui, &mut settings.imagery_url, "https://…/{z}/{x}/{y}.jpg");
+                ui.add_space(10.0);
+                caption(ui, "Credit");
+                field(ui, &mut settings.imagery_credit, "As its terms ask");
+                ui.add_space(12.0);
+                let url = settings.imagery_url.trim();
+                ui.add_enabled_ui(is_tile_url(url), |ui| {
+                    if widgets::button(ui, Kind::Secondary, None, "Use this imagery").clicked() {
+                        let credit = match settings.imagery_credit.trim() {
+                            "" => host_of(url),
+                            credit => credit.to_owned(),
+                        };
+                        chosen = Some(Some(TileServer::new(url, credit)));
+                    }
+                });
+            }
+        }
     });
     footnote(
         ui,
-        "Raster tiles of 256 pixels in Web Mercator, with {z}, {x} and {y} in the URL.",
+        match shown {
+            Provider::Default => "Esri World Imagery, free to use with its credit.",
+            Provider::Mapbox => {
+                "Mapbox Satellite, sharp down to the street. A public token (pk.…) of your \
+                 Mapbox account: its tiles count on that account."
+            }
+            Provider::Custom => {
+                "Raster tiles of 256 pixels in Web Mercator, with {z}, {x} and {y} in the URL."
+            }
+        },
     );
     if chosen.is_some() {
+        // The choices follow the imagery in use again
+        settings.provider = None;
         settings.imagery_url.clear();
         settings.imagery_credit.clear();
     }
