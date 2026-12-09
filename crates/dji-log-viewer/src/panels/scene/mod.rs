@@ -808,6 +808,10 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
             let mut style = look::style(pixels_per_point);
             style.curtain_shown = if inside { 0.0 } else { stands * outside };
             style.track_shown = outside;
+            // Over the imagery, the land seen from the air under its sky
+            if map.is_none() {
+                style.sky = Some(look::sky());
+            }
             style
         },
     };

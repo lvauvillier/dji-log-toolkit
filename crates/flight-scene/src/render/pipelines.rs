@@ -282,6 +282,41 @@ impl Renderer {
             compare: wgpu::CompareFunction::LessEqual,
             color: true,
         });
+        // One triangle over the view, behind everything: it leaves the depth as it is
+        let sky = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("flight-scene sky"),
+            layout: Some(&solid_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_sky"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_sky"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: COLOR,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: SAMPLES,
+                ..Default::default()
+            },
+            multiview_mask: None,
+            cache: None,
+        });
         let blit = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("flight-scene copy"),
             layout: Some(&blit_layout),
@@ -337,6 +372,7 @@ impl Renderer {
             ghost,
             tinted,
             blit,
+            sky,
             uniform_layout,
             image_layout,
             sampler,

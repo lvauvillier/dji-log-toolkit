@@ -3,7 +3,7 @@
 
 use egui::Color32;
 use flight_model::{Angle, Channel, FlightLog};
-use flight_scene::{Ground, Pose, Style, Track};
+use flight_scene::{Ground, Pose, Sky, Style, Track};
 
 use crate::panels::attitude;
 use crate::theme;
@@ -15,10 +15,26 @@ fn rgba(color: Color32) -> [u8; 4] {
     color.to_srgba_unmultiplied()
 }
 
+/// The sky over the imagery: a hazy horizon, blue above, a little quieter in the dark theme
+pub(super) fn sky() -> Sky {
+    if theme::palette().dark {
+        Sky {
+            horizon: [0xa4, 0xb4, 0xc6, 0xff],
+            zenith: [0x3a, 0x66, 0x9c, 0xff],
+        }
+    } else {
+        Sky {
+            horizon: [0xc9, 0xd7, 0xe6, 0xff],
+            zenith: [0x56, 0x8a, 0xc8, 0xff],
+        }
+    }
+}
+
 /// The scene in the theme's colors
 pub(super) fn style(pixels_per_point: f32) -> Style {
     Style {
         background: rgba(theme::bg()),
+        sky: None,
         ground: rgba(theme::panel()),
         // Quieter in the dark theme, so that the track stands out on the imagery
         imagery_tint: {

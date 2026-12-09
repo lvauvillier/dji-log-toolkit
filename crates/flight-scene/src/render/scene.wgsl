@@ -16,7 +16,8 @@ struct Uniforms {
     light: vec4<f32>,
     // The size of the image in pixels, the width of lines in pixels, and pixels per point
     viewport: vec4<f32>,
-    // The background, linear, that the land fades into toward the horizon
+    // The background, linear, that the land fades into toward the horizon: the sky's horizon
+    // where there is one
     fog_color: vec4<f32>,
     // The camera's target from the eye, and the meters from it where the land starts to fade
     // and where it is gone
@@ -304,6 +305,37 @@ fn vs_blit(@builtin(vertex_index) index: u32) -> BlitOut {
     out.clip = vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
     out.uv = vec2<f32>(x, y);
     return out;
+}
+
+// The sky: from each pixel, the way it looks from the eye, its height above the horizon giving
+// its color. `model` holds the camera's right and up, scaled to the edges of the view, and its
+// forward; `color` the zenith, `fog_color` the horizon
+
+struct SkyOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) ndc: vec2<f32>,
+};
+
+@vertex
+fn vs_sky(@builtin(vertex_index) index: u32) -> SkyOut {
+    let x = f32((index << 1u) & 2u);
+    let y = f32(index & 2u);
+    var out: SkyOut;
+    out.ndc = vec2<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0);
+    out.clip = vec4<f32>(out.ndc, 1.0, 1.0);
+    return out;
+}
+
+@fragment
+fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
+    let way = normalize(
+        u.model[2].xyz + in.ndc.x * u.model[0].xyz + in.ndc.y * u.model[1].xyz
+    );
+    // Quickly bluer above the horizon, the haze a thin band; below it, the horizon's color, as
+    // the land fades into it
+    let up = clamp(way.z, 0.0, 1.0);
+    let t = 1.0 - pow(1.0 - smoothstep(0.0, 0.6, up), 2.2);
+    return vec4<f32>(mix(u.fog_color.rgb, u.color.rgb, t), 1.0);
 }
 
 @fragment

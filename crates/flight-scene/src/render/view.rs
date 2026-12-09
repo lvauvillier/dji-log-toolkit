@@ -99,6 +99,7 @@ pub(super) struct Slots {
     pub(super) home: Slot,
     pub(super) stem: Slot,
     pub(super) hidden: Slot,
+    pub(super) sky: Slot,
     /// The arcs of the obstacles, in front, on the right, behind and on the left
     pub(super) obstacles: [Slot; 4],
 }
@@ -128,6 +129,7 @@ impl Renderer {
             home: slot(),
             stem: slot(),
             hidden: slot(),
+            sky: slot(),
             obstacles: [slot(), slot(), slot(), slot()],
         }
     }

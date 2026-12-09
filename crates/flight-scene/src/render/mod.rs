@@ -11,7 +11,7 @@ mod map;
 mod pipelines;
 mod view;
 
-pub use frame::{Frame, LandPiece, Pose, Style, TrackShown};
+pub use frame::{Frame, LandPiece, Pose, Sky, Style, TrackShown};
 pub use map::MAP_TILE;
 use view::View;
 
@@ -57,6 +57,8 @@ pub struct Renderer {
     /// nearer
     tinted: wgpu::RenderPipeline,
     blit: wgpu::RenderPipeline,
+    /// The sky, behind everything
+    sky: wgpu::RenderPipeline,
     uniform_layout: wgpu::BindGroupLayout,
     image_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,

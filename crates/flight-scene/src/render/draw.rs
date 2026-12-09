@@ -64,7 +64,7 @@ impl Renderer {
                 width,
                 style.line_width / 3.5,
             ],
-            fog_color: linear(style.background),
+            fog_color: linear(style.sky.map_or(style.background, |sky| sky.horizon)),
             fog,
             tint: linear(style.imagery_tint),
             clip: [0.0, 0.0, 1.0, 1.0],
@@ -182,6 +182,32 @@ impl Renderer {
             write(&slots.home, uniforms(model, none, 0.0));
         }
 
+        // The sky: the camera's right and up, to the edges of the view, and its forward
+        if let Some(sky) = style.sky {
+            let forward = math::normalize(math::between(eye, camera.target));
+            let right = math::cross(forward, [0.0, 0.0, 1.0]);
+            // Straight down, the right of its heading
+            let right = if math::length(right) < 1e-4 {
+                [camera.yaw.cos(), -camera.yaw.sin(), 0.0]
+            } else {
+                math::normalize(right)
+            };
+            let up = math::cross(right, forward);
+            let half = (crate::camera::FOV_Y / 2.0).tan();
+            let basis = Mat4([
+                [
+                    right[0] * half * aspect,
+                    right[1] * half * aspect,
+                    right[2] * half * aspect,
+                    0.0,
+                ],
+                [up[0] * half, up[1] * half, up[2] * half, 0.0],
+                [forward[0], forward[1], forward[2], 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ]);
+            write(&slots.sky, uniforms(basis, linear(sky.zenith), 0.0));
+        }
+
         let (Some(target), Some(track), Some(models)) = (&view.target, &view.track, &view.models)
         else {
             return;
@@ -215,6 +241,12 @@ impl Renderer {
             occlusion_query_set: None,
             multiview_mask: None,
         });
+
+        if style.sky.is_some() {
+            pass.set_pipeline(&self.sky);
+            pass.set_bind_group(0, &slots.sky.group, &[]);
+            pass.draw(0..3, 0..1);
+        }
 
         pass.set_pipeline(&self.terrain);
         for (piece, slot) in frame.land.iter().zip(&view.pieces) {

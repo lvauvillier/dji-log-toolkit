@@ -37,6 +37,9 @@ pub struct Pose {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Style {
     pub background: [u8; 4],
+    /// A sky behind the land, the land fading into its horizon: over the imagery, as the land
+    /// seen from the air; none: the background behind it
+    pub sky: Option<Sky>,
     /// The land without imagery
     pub ground: [u8; 4],
     /// A color the imagery is mixed with, by its alpha: to quiet it, so that the track stands
@@ -62,6 +65,13 @@ pub struct Style {
     /// Pixels on the screen for a unit of the models, whatever their distance: the aircraft is
     /// about two units wide
     pub model_pixels: f32,
+}
+
+/// The colors of a sky, in sRGB: pale and hazy at the horizon, bluer up toward the zenith
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sky {
+    pub horizon: [u8; 4],
+    pub zenith: [u8; 4],
 }
 
 /// How much of the track a view draws
