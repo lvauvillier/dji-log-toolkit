@@ -98,7 +98,6 @@ fn stored_apart(cc: &eframe::CreationContext<'_>) -> ViewerState {
         theme: stored(cc, "theme").unwrap_or(default.theme),
         units: stored(cc, "units").unwrap_or(default.units),
         layouts: stored(cc, "layouts"),
-        sticks: stored(cc, "sticks").unwrap_or(default.sticks),
         ..default
     }
 }
@@ -125,10 +124,6 @@ fn launch_state(mut state: ViewerState) -> ViewerState {
         var_os("VIEWER_UNITS").and_then(|u| dji_log_viewer::units::Units::from_name(u.to_str()?))
     {
         state.units = units;
-    }
-    // The map in 3D, or in 2D with 0
-    if let Some(three_d) = var_os("VIEWER_3D") {
-        state.map_3d = three_d != "0";
     }
     // The land as a map, or as aerial imagery
     if let Some(basemap) = var_os("VIEWER_BASEMAP") {
@@ -310,6 +305,11 @@ impl ViewerApp {
             self.jobs.spawn(async move { Done::Read(read.await) });
         }
         self.open_at = var_os("VIEWER_AT").and_then(|t| t.to_str()?.parse().ok());
+        // The open layout's map in 3D, or in 2D with 0
+        if let Some(three_d) = var_os("VIEWER_3D") {
+            let params = json!({ "three_d": three_d != "0" });
+            let _ = self.viewer.execute(Call::new("map_view_set", params));
+        }
         // `VIEWER_WINDOW=900x640`: the window's size in points, for a screenshot at one of the
         // map's breakpoints
         let window = std::env::var("VIEWER_WINDOW").ok().and_then(|size| {
@@ -511,22 +511,23 @@ impl ViewerApp {
             })
             .unwrap_or_default();
         let state = self.viewer.state();
+        let map = self.viewer.map_overlays();
         crate::menu::MenuState {
             flight,
             exporting: flight && self.viewer.has(dji_log_viewer::Feature::Export),
             layouts: names,
             active: layouts["active"].as_u64().unwrap_or_default() as usize,
-            three_d: state.map_3d,
+            three_d: map.three_d,
             camera: state.map_camera,
             overlays: [
-                state.map_status,
-                state.map_values,
-                state.map_attitude,
-                state.map_battery,
-                state.map_obstacles,
-                state.map_gimbal,
-                state.map_traffic,
-                state.sticks,
+                map.status,
+                map.values,
+                map.attitude,
+                map.battery,
+                map.obstacles,
+                map.gimbal,
+                map.traffic,
+                map.sticks,
             ],
             units: state.units,
             playing: self.viewer.session.is_playing(),
@@ -555,7 +556,7 @@ impl ViewerApp {
             Command::Units(units) => return self.viewer.set_units(units),
             Command::Layout(index) => Call::new("layout_open", json!({ "index": index })),
             Command::ThreeD => {
-                let three_d = !self.viewer.state().map_3d;
+                let three_d = !self.viewer.map_overlays().three_d;
                 Call::new("map_view_set", json!({ "three_d": three_d }))
             }
             Command::Camera(camera) => {

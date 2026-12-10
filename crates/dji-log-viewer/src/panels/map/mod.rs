@@ -266,6 +266,39 @@ impl Shown {
 /// Seconds of the trail
 const TRAIL: f64 = 5.0;
 
+/// What a layout shows of its map: in 2D or 3D, and what is over it. Each layout has its own,
+/// the other choices of the map are the viewer's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MapOverlays {
+    pub three_d: bool,
+    pub status: bool,
+    pub values: bool,
+    pub attitude: bool,
+    pub battery: bool,
+    pub obstacles: bool,
+    pub gimbal: bool,
+    pub traffic: bool,
+    pub sticks: bool,
+}
+
+impl Default for MapOverlays {
+    /// Everything over a map in 2D
+    fn default() -> Self {
+        MapOverlays {
+            three_d: false,
+            status: true,
+            values: true,
+            attitude: true,
+            battery: true,
+            obstacles: true,
+            gimbal: true,
+            traffic: true,
+            sticks: true,
+        }
+    }
+}
+
 /// The map's state between frames
 pub struct MapView {
     color_by: ColorBy,
@@ -321,6 +354,34 @@ impl MapView {
             credits_open: false,
             layers_open: false,
         }
+    }
+
+    /// What it shows, in the open layout
+    pub fn overlays(&self) -> MapOverlays {
+        MapOverlays {
+            three_d: self.three_d(),
+            status: self.status,
+            values: self.values,
+            attitude: self.attitude,
+            battery: self.battery,
+            obstacles: self.obstacles,
+            gimbal: self.gimbal,
+            traffic: self.traffic,
+            sticks: self.sticks,
+        }
+    }
+
+    /// What another layout shows, at once
+    pub fn set_overlays(&mut self, overlays: MapOverlays) {
+        self.set_three_d(overlays.three_d);
+        self.status = overlays.status;
+        self.values = overlays.values;
+        self.attitude = overlays.attitude;
+        self.battery = overlays.battery;
+        self.obstacles = overlays.obstacles;
+        self.gimbal = overlays.gimbal;
+        self.traffic = overlays.traffic;
+        self.sticks = overlays.sticks;
     }
 
     /// How the 3D map's camera moves with the aircraft

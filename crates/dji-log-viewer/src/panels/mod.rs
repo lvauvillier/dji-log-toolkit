@@ -283,6 +283,30 @@ impl Template {
         }
     }
 
+    /// What its map shows: everything over the whole flight, no sticks to follow the path, the
+    /// least in 2D beside the frames
+    pub fn map(self) -> map::MapOverlays {
+        let all = map::MapOverlays::default();
+        match self {
+            Template::Flight | Template::Battery | Template::Controls => all,
+            Template::Navigation => map::MapOverlays {
+                sticks: false,
+                ..all
+            },
+            Template::Data => map::MapOverlays {
+                three_d: false,
+                status: true,
+                values: false,
+                attitude: false,
+                battery: false,
+                obstacles: false,
+                gimbal: false,
+                traffic: true,
+                sticks: false,
+            },
+        }
+    }
+
     /// The tree of tiles, under `id`
     pub fn tree(self, id: egui::Id) -> egui_tiles::Tree<Pane> {
         self.panels().tree(id)

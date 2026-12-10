@@ -15,7 +15,7 @@ use crate::jobs::Jobs;
 use crate::layouts::{self, LayoutSpec, Layouts, Removed};
 use crate::panels::charts::ChartsView;
 use crate::panels::frames::FramesView;
-use crate::panels::map::{self, Basemap, MapCamera, MapSources, MapView, TileServer};
+use crate::panels::map::{self, Basemap, MapCamera, MapOverlays, MapSources, MapView, TileServer};
 use crate::panels::{self, Edit, Pane, Panels, Template};
 use crate::shortcuts::NEW_LAYOUT;
 use crate::theme;
@@ -57,28 +57,12 @@ pub struct ViewerState {
     pub units: Units,
     /// The layouts as they were left: the host's when none, or saved by another version
     pub layouts: Option<Layouts>,
-    /// The sticks of the remote controller over the map
-    pub sticks: bool,
-    /// The map in 3D
-    pub map_3d: bool,
     /// How the 3D map's camera moves with the aircraft
     pub map_camera: MapCamera,
     /// The buildings on the 3D map
     pub map_buildings: bool,
     /// What the map's land is painted with: aerial imagery, or a map of roads and land
     pub map_basemap: Basemap,
-    /// The flight at the playhead over the map: the status bar, the values and the attitude
-    pub map_status: bool,
-    pub map_values: bool,
-    pub map_attitude: bool,
-    /// The charge and the flight time left, centered at the top of the map
-    pub map_battery: bool,
-    /// The nearby obstacles over the map
-    pub map_obstacles: bool,
-    /// The gimbal's pitch over the map
-    pub map_gimbal: bool,
-    /// The manned aircraft around, received by ADS-B, on the map
-    pub map_traffic: bool,
     /// The parts over the map named as the pointer goes over them
     pub hints: bool,
     /// The lines the user hid in the charts, as `chart/channel`
@@ -95,18 +79,9 @@ impl Default for ViewerState {
             theme: theme::Choice::default(),
             units: Units::default(),
             layouts: None,
-            sticks: true,
-            map_3d: false,
             map_camera: MapCamera::default(),
             map_buildings: true,
             map_basemap: Basemap::default(),
-            map_status: true,
-            map_values: true,
-            map_attitude: true,
-            map_battery: true,
-            map_obstacles: true,
-            map_gimbal: true,
-            map_traffic: true,
             hints: true,
             hidden_lines: Vec::new(),
             frame_columns: None,
@@ -190,6 +165,8 @@ pub struct Viewer {
     default_layouts: Layouts,
     templates: Vec<Template>,
     catalog: Option<Vec<Pane>>,
+    /// The layout whose map shows, by its id, and what it showed when it was last kept there
+    map_of: Option<(u64, MapOverlays)>,
     /// The state given at creation, whose settings the host fixed are kept for when it no
     /// longer does
     given: ViewerState,
@@ -222,18 +199,9 @@ impl Viewer {
             .unwrap_or_else(|| default_layouts.clone());
         let open_layout = (layouts.active, layouts.tabs[layouts.active].name.clone());
         let mut map = MapView::new(ctx, &options.map);
-        map.sticks = fixed.sticks.unwrap_or(given.sticks);
-        map.set_three_d(given.map_3d);
         map.set_camera(given.map_camera);
         map.set_buildings(given.map_buildings);
         map.set_basemap(given.map_basemap);
-        map.status = given.map_status;
-        map.values = given.map_values;
-        map.attitude = given.map_attitude;
-        map.battery = given.map_battery;
-        map.obstacles = given.map_obstacles;
-        map.gimbal = given.map_gimbal;
-        map.traffic = given.map_traffic;
         let mut viewer = Viewer {
             session,
             layouts,
@@ -255,6 +223,7 @@ impl Viewer {
             default_layouts,
             templates: options.templates.unwrap_or_else(|| Template::ALL.to_vec()),
             catalog: options.panels,
+            map_of: None,
             given,
             open_layout,
             state_dirty: false,
@@ -263,6 +232,7 @@ impl Viewer {
             jobs: Jobs::new(ctx),
             events: Vec::new(),
         };
+        viewer.sync_map();
         viewer.state_hash = viewer.state_hash();
         viewer
     }
@@ -292,26 +262,69 @@ impl Viewer {
             units: mine(fixed.units.is_some(), given.units, self.units),
             // Not those of the host while the user may not change them
             layouts: if self.has(Feature::LayoutEdit) {
-                Some(self.layouts.clone())
+                let mut layouts = self.layouts.clone();
+                // What the map shows, kept in its layout from the next frame on
+                if let Some((id, loaded)) = self.map_of {
+                    if let Some(layout) = layouts.by_id_mut(id) {
+                        layout.map = self.live_overlays(loaded);
+                    }
+                }
+                Some(layouts)
             } else {
                 given.layouts.clone()
             },
-            sticks: mine(fixed.sticks.is_some(), given.sticks, self.map.sticks),
-            map_3d: self.map.three_d(),
             map_camera: self.map.camera(),
             map_buildings: self.map.buildings(),
             map_basemap: self.map.basemap(),
-            map_status: self.map.status,
-            map_values: self.map.values,
-            map_attitude: self.map.attitude,
-            map_battery: self.map.battery,
-            map_obstacles: self.map.obstacles,
-            map_gimbal: self.map.gimbal,
-            map_traffic: self.map.traffic,
             hints: self.hints,
             hidden_lines: self.charts.hidden.iter().cloned().collect(),
             frame_columns: self.frames.columns.clone(),
             frame_widths: self.frames.widths.clone(),
+        }
+    }
+
+    /// What the map shows now, as its layout keeps it: the sticks the host fixed aren't the
+    /// layout's
+    fn live_overlays(&self, kept: MapOverlays) -> MapOverlays {
+        let mut live = self.map.overlays();
+        if self.fixed.sticks.is_some() {
+            live.sticks = kept.sticks;
+        }
+        live
+    }
+
+    /// Keeps what the user changed on the map in its layout, then shows what the open layout
+    /// shows: when another one opened, or its own changed (a reset)
+    fn sync_map(&mut self) {
+        if let Some((id, kept)) = self.map_of {
+            let live = self.live_overlays(kept);
+            if live != kept {
+                if let Some(layout) = self.layouts.by_id_mut(id) {
+                    layout.map = live;
+                }
+                self.map_of = Some((id, live));
+            }
+        }
+        let active = self.layouts.active();
+        let open = (active.id(), active.map);
+        if self.map_of != Some(open) {
+            self.map.set_overlays(open.1);
+            if let Some(sticks) = self.fixed.sticks {
+                self.map.sticks = sticks;
+            }
+            self.map_of = Some(open);
+        }
+    }
+
+    /// What the map of the open layout shows
+    pub fn map_overlays(&self) -> MapOverlays {
+        let active = self.layouts.active();
+        match self.map_of {
+            Some((id, _)) if id == active.id() => self.map.overlays(),
+            _ => MapOverlays {
+                sticks: self.fixed.sticks.unwrap_or(active.map.sticks),
+                ..active.map
+            },
         }
     }
 
@@ -553,6 +566,8 @@ impl Viewer {
 
     /// The map's view as `map_view_set` asks, all of it or nothing when a value is wrong
     fn set_map_view(&mut self, params: &Value) -> Result<Value, CommandError> {
+        // To the open layout
+        self.sync_map();
         let invalid = |message: String| CommandError::new(ErrorCode::InvalidParams, message);
         let camera = match params.get("camera") {
             None => None,
@@ -770,6 +785,7 @@ impl Viewer {
     /// The panels of the open layout, or the catalog when it has none, in the host's frame
     pub fn panels(&mut self, ui: &mut Ui) {
         self.panel_tabs.clear();
+        self.sync_map();
         let others = self.layouts.others();
         let layout = self.layouts.active_mut();
         // The group shown alone was closed or moved: everything shows again
@@ -1056,24 +1072,18 @@ mod tests {
         let state = ViewerState {
             theme: theme::Choice::Light,
             units: Units::Imperial,
-            sticks: false,
-            map_3d: true,
             map_camera: MapCamera::Fpv,
             map_buildings: false,
             map_basemap: Basemap::Map,
-            map_attitude: false,
             ..ViewerState::default()
         };
         let json = serde_json::to_string(&state).unwrap();
         let back: ViewerState = serde_json::from_str(&json).unwrap();
         assert_eq!(back.theme, theme::Choice::Light);
         assert_eq!(back.units, Units::Imperial);
-        assert!(!back.sticks);
-        assert!(back.map_3d);
         assert_eq!(back.map_camera, MapCamera::Fpv);
         assert!(!back.map_buildings);
         assert_eq!(back.map_basemap, Basemap::Map);
-        assert!(!back.map_attitude && back.map_status);
         assert!(back.layouts.is_none());
     }
 
@@ -1081,7 +1091,6 @@ mod tests {
     fn what_a_state_lacks_is_the_default() {
         let state: ViewerState = serde_json::from_str(r#"{"units": "Imperial"}"#).unwrap();
         assert_eq!(state.units, Units::Imperial);
-        assert!(state.sticks);
         assert!(state.layouts.is_none());
     }
 
@@ -1256,10 +1265,10 @@ mod tests {
             ))
             .unwrap()
             .unwrap();
-        let state = viewer.state();
-        assert_eq!(state.map_camera, MapCamera::Fpv);
-        assert!(!state.map_battery);
-        assert!(state.map_values);
+        assert_eq!(viewer.state().map_camera, MapCamera::Fpv);
+        let map = viewer.map_overlays();
+        assert!(!map.battery);
+        assert!(map.values);
         let error = viewer
             .execute(Call::new(
                 "map_view_set",
@@ -1269,6 +1278,28 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidParams);
         assert_eq!(viewer.state().map_camera, MapCamera::Fpv);
+    }
+
+    #[test]
+    fn each_layout_keeps_what_its_map_shows() {
+        let mut viewer = viewer(ViewerOptions::default());
+        fn run(viewer: &mut Viewer, name: &str, params: Value) {
+            viewer.execute(Call::new(name, params)).unwrap().unwrap();
+        }
+        // Flight, open first, then Data in 2D beside the frames
+        run(&mut viewer, "map_view_set", json!({ "three_d": true, "sticks": false }));
+        run(&mut viewer, "layout_open", json!({ "index": 4 }));
+        let data = viewer.map_overlays();
+        assert!(!data.three_d && !data.values && data.status);
+        run(&mut viewer, "map_view_set", json!({ "values": true }));
+        assert!(viewer.map_overlays().values);
+        run(&mut viewer, "layout_open", json!({ "index": 0 }));
+        let flight = viewer.map_overlays();
+        assert!(flight.three_d && !flight.sticks && flight.values);
+        // Kept with the layouts
+        let layouts = viewer.state().layouts.unwrap();
+        assert!(layouts.tabs[0].map.three_d);
+        assert!(layouts.tabs[4].map.values && !layouts.tabs[4].map.three_d);
     }
 
     #[test]

@@ -5,6 +5,7 @@ use egui::{Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, Vec2};
 use egui_tiles::{TileId, Tree};
 use serde::{Deserialize, Serialize};
 
+use crate::panels::map::MapOverlays;
 use crate::panels::{self, Node, Pane, Template};
 use crate::theme;
 use crate::ui::icons::{self, Icon};
@@ -24,6 +25,15 @@ pub struct Layout {
     /// The group of tabs shown alone
     #[serde(default)]
     pub maximized: Option<TileId>,
+    /// What its map shows
+    #[serde(default)]
+    pub map: MapOverlays,
+}
+
+impl Layout {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -54,6 +64,8 @@ pub struct LayoutSpec {
     pub name: Option<String>,
     pub template: Option<Template>,
     pub panels: Option<Node>,
+    /// What its map shows: its template's, or everything in 2D, without
+    pub map: Option<MapOverlays>,
 }
 
 impl LayoutSpec {
@@ -111,6 +123,14 @@ impl Layouts {
         &mut self.tabs[self.active]
     }
 
+    pub fn active(&self) -> &Layout {
+        &self.tabs[self.active]
+    }
+
+    pub fn by_id_mut(&mut self, id: u64) -> Option<&mut Layout> {
+        self.tabs.iter_mut().find(|layout| layout.id == id)
+    }
+
     /// The names of the layouts other than the open one, with their index
     pub fn others(&self) -> Vec<(usize, String)> {
         self.tabs
@@ -158,6 +178,10 @@ impl Layouts {
             template: spec.template,
             tree,
             maximized: None,
+            map: spec
+                .map
+                .or(spec.template.map(Template::map))
+                .unwrap_or_default(),
         };
         self.tabs.push(layout);
         self.active = self.tabs.len() - 1;
@@ -177,6 +201,7 @@ impl Layouts {
             template: source.template,
             tree,
             maximized: source.maximized,
+            map: source.map,
         };
         self.tabs.insert(index + 1, layout);
         self.active = index + 1;
@@ -188,6 +213,7 @@ impl Layouts {
         if let Some(template) = layout.template {
             layout.tree = template.tree(Layouts::tree_id(layout.id));
             layout.maximized = None;
+            layout.map = template.map();
         }
     }
 
@@ -802,6 +828,21 @@ mod tests {
         assert!(!hidden(tree, map));
         panels::restore(tree);
         assert!(!hidden(tree, details));
+    }
+
+    #[test]
+    fn a_layouts_map_is_its_templates_or_the_hosts_and_reset_brings_back_the_template() {
+        let specs: Vec<LayoutSpec> = serde_json::from_str(
+            r#"[{"template": "navigation"}, {"template": "data", "map": {"three_d": true}}, {}]"#,
+        )
+        .unwrap();
+        let mut layouts = Layouts::from_specs(&specs);
+        assert!(!layouts.tabs[0].map.sticks && layouts.tabs[0].map.values);
+        // What the host leaves out is on
+        assert!(layouts.tabs[1].map.three_d && layouts.tabs[1].map.values);
+        assert_eq!(layouts.tabs[2].map, MapOverlays::default());
+        layouts.reset(1);
+        assert_eq!(layouts.tabs[1].map, Template::Data.map());
     }
 
     #[test]

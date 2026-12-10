@@ -45,6 +45,22 @@ export interface LayoutSpec {
   name?: string;
   template?: Template;
   panels?: PanelNode;
+  /** What its map shows: its template's, or everything in 2D, without */
+  map?: MapOverlays;
+}
+
+/** What a layout shows of its map: in 3D or 2D, and what is over it. Each one left out is on,
+ * but `three_d`. */
+export interface MapOverlays {
+  three_d?: boolean;
+  status?: boolean;
+  values?: boolean;
+  attitude?: boolean;
+  battery?: boolean;
+  obstacles?: boolean;
+  gimbal?: boolean;
+  traffic?: boolean;
+  sticks?: boolean;
 }
 
 /** A server of map tiles, and the credit its terms ask for. */
