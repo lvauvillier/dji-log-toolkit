@@ -13,7 +13,7 @@ use flight_session::{Call, CommandError, ErrorCode, Session, Source};
 use serde_json::json;
 
 use crate::key::{self, Key};
-use crate::settings::{Action, KeyState, Settings};
+use crate::settings::{Action, ImagerySource, KeyState, Settings};
 use crate::{files, shell};
 
 /// Where the web build asks for keychains: a proxy to the DJI API on the page's own server
@@ -31,14 +31,16 @@ pub enum Done {
     KeyRemoved(Result<(), String>),
     /// An export was saved, under this name, or its dialog closed
     Exported(Result<Option<String>, String>),
+    /// A tile of a source of imagery set up came, or why not
+    ImageryChecked(ImagerySource, Option<usize>, Result<(), String>),
 }
 
 /// Where the viewer's state is saved
 const STATE_KEY: &str = "viewer";
 /// The imagery the user chose in the settings, the viewer's own when absent
 const IMAGERY_KEY: &str = "imagery";
-/// The Mapbox token typed in the settings, kept for when Mapbox is chosen again
-const MAPBOX_TOKEN_KEY: &str = "mapbox_token";
+/// The sources of imagery set up in the settings
+const IMAGERY_SOURCES_KEY: &str = "imagery_sources";
 
 /// The shortcuts, with ⌘ on macOS and Ctrl elsewhere; tooltips name them with
 /// [`shortcut_tip`], in the system's way
@@ -197,7 +199,11 @@ impl ViewerApp {
         let state = stored(cc, STATE_KEY).unwrap_or_else(|| stored_apart(cc));
         #[cfg(not(target_arch = "wasm32"))]
         let state = launch_state(state);
-        let imagery: Option<TileServer> = stored(cc, IMAGERY_KEY);
+        let sources: Vec<ImagerySource> = stored(cc, IMAGERY_SOURCES_KEY).unwrap_or_default();
+        // Saved as an option, `None` for the viewer's own; one of the sources, or the viewer's own
+        let imagery = stored::<Option<TileServer>>(cc, IMAGERY_KEY)
+            .flatten()
+            .filter(|server| sources.iter().any(|source| source.server() == *server));
         let mut map = MapSources::default();
         if let Some(chosen) = &imagery {
             map.imagery = Some(chosen.clone());
@@ -218,7 +224,7 @@ impl ViewerApp {
             activity: None,
             key: KeyState::Loading,
             settings: Settings {
-                mapbox_token: stored(cc, MAPBOX_TOKEN_KEY).unwrap_or_default(),
+                sources,
                 ..Settings::default()
             },
             about: false,
@@ -251,8 +257,8 @@ impl ViewerApp {
     /// Opens the settings
     pub fn open_settings(&mut self) {
         self.settings.open = true;
-        // The imagery's choices from the one in use
-        self.settings.provider = None;
+        // No source's form left open
+        self.settings.close_form();
     }
 
     /// What the settings window asked for
@@ -274,7 +280,32 @@ impl ViewerApp {
                 self.imagery = chosen;
                 self.save_now = true;
             }
+            Action::CheckImagery(source, edited) => {
+                if let Some(form) = &mut self.settings.form {
+                    form.checking = true;
+                }
+                self.jobs.spawn(async move {
+                    let checked = crate::settings::check(&source).await;
+                    Done::ImageryChecked(source, edited, checked)
+                });
+            }
+            Action::RemoveImagery(index) => {
+                let in_use = self.imagery_source() == Some(index);
+                if index < self.settings.sources.len() {
+                    self.settings.sources.remove(index);
+                }
+                self.settings.close_form();
+                if in_use {
+                    self.settings_action(Action::Imagery(None));
+                }
+                self.save_now = true;
+            }
         }
+    }
+
+    /// The source of the imagery in use, by its index; none for the viewer's own
+    pub fn imagery_source(&self) -> Option<usize> {
+        self.settings.source_of(self.imagery.as_ref())
     }
 
     /// Gives the key to the session, then opens again the log that waited for it
@@ -408,6 +439,22 @@ impl ViewerApp {
             }
             Ok(Done::Exported(Ok(None))) => {}
             Ok(Done::Exported(Err(error))) => self.viewer.toast(error, Tone::Error),
+            // A new source is chosen; an edited one stays in use if it was
+            Ok(Done::ImageryChecked(source, edited, Ok(()))) => {
+                let in_use = edited.is_none() || edited == self.imagery_source();
+                let server = source.server();
+                self.settings.keep(source, edited);
+                if in_use {
+                    self.settings_action(Action::Imagery(Some(server)));
+                }
+                self.save_now = true;
+            }
+            Ok(Done::ImageryChecked(_, _, Err(problem))) => {
+                if let Some(form) = &mut self.settings.form {
+                    form.checking = false;
+                    form.problem = Some(problem);
+                }
+            }
         }
     }
 
@@ -681,7 +728,7 @@ impl eframe::App for ViewerApp {
         }
         eframe::set_value(storage, STATE_KEY, &self.viewer.state());
         eframe::set_value(storage, IMAGERY_KEY, &self.imagery);
-        eframe::set_value(storage, MAPBOX_TOKEN_KEY, &self.settings.mapbox_token);
+        eframe::set_value(storage, IMAGERY_SOURCES_KEY, &self.settings.sources);
     }
 
     /// At once when a setting was chosen, else as eframe does

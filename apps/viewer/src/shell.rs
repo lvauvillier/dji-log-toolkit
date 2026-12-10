@@ -52,11 +52,10 @@ pub fn ui(app: &mut ViewerApp, ui: &mut Ui) {
     let busy = app.is_busy();
     let (mut units, mut choice) = (app.viewer.units(), app.viewer.theme());
     let mut hints = app.viewer.hints();
-    let imagery = app.viewer.map_imagery().cloned();
+    let imagery = app.imagery_source();
     let values = crate::settings::Values {
         key: &app.key,
-        imagery: imagery.as_ref(),
-        custom_imagery: app.imagery.is_some(),
+        imagery,
         units: &mut units,
         theme: &mut choice,
         hints: &mut hints,

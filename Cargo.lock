@@ -1810,6 +1810,7 @@ dependencies = [
  "eframe",
  "egui",
  "egui_tiles",
+ "ehttp",
  "flight-export",
  "flight-import",
  "flight-model",

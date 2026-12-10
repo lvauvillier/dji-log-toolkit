@@ -2,7 +2,9 @@
 //! and the layouts. Map: the hints over it and the imagery. DJI API key: what opens the encrypted
 //! logs.
 
-use egui::{Align, CornerRadius, Frame, Layout, Margin, Rect, Sense, Stroke, Ui, UiBuilder, Vec2};
+use egui::{
+    Align, Color32, CornerRadius, Frame, Layout, Margin, Rect, Sense, Stroke, Ui, UiBuilder, Vec2,
+};
 
 use crate::key::{self, Stored};
 use dji_log_viewer::panels::map::TileServer;
@@ -10,6 +12,7 @@ use dji_log_viewer::theme;
 use dji_log_viewer::ui::icons::{self, Icon};
 use dji_log_viewer::ui::widgets::{self, Kind};
 use dji_log_viewer::units::Units;
+use serde::{Deserialize, Serialize};
 
 /// Where the key stands
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,47 +64,180 @@ pub struct Settings {
     pub draft: String,
     /// Why the window opened: a log waiting for its keys
     pub note: Option<String>,
-    /// The imagery's source chosen in the window, none for the one in use
-    pub provider: Option<Provider>,
-    /// The Mapbox token, kept between launches
-    pub mapbox_token: String,
-    /// The imagery server being typed: its URL and its credit
-    pub imagery_url: String,
-    pub imagery_credit: String,
+    /// The sources of imagery set up, kept between launches; the viewer's own is always there
+    pub sources: Vec<ImagerySource>,
+    /// A source being added or edited, under the list or under its row
+    pub form: Option<SourceForm>,
 }
 
-/// Where the map's imagery comes from: the viewer's own, Mapbox with a token, or any server of
-/// tiles
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Provider {
-    Default,
+impl Settings {
+    /// The form closed, what was typed dropped
+    pub fn close_form(&mut self) {
+        self.form = None;
+    }
+
+    /// Keeps a source that answered: in place of the one edited, or after the others
+    pub fn keep(&mut self, source: ImagerySource, edited: Option<usize>) {
+        match edited.and_then(|index| self.sources.get_mut(index)) {
+            Some(kept) => *kept = source,
+            None => self.sources.push(source),
+        }
+        self.form = None;
+    }
+
+    /// The source of this server, as its index
+    pub fn source_of(&self, imagery: Option<&TileServer>) -> Option<usize> {
+        let imagery = imagery?;
+        self.sources.iter().position(|s| s.server() == *imagery)
+    }
+}
+
+/// A source of imagery set up in the settings
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ImagerySource {
+    /// Mapbox Satellite, with the user's token
+    Mapbox { token: String },
+    /// Any server of raster tiles, under a name
+    Custom { name: String, server: TileServer },
+}
+
+impl ImagerySource {
+    pub fn server(&self) -> TileServer {
+        match self {
+            ImagerySource::Mapbox { token } => TileServer::mapbox_satellite(token),
+            ImagerySource::Custom { server, .. } => server.clone(),
+        }
+    }
+
+    fn kind(&self) -> SourceKind {
+        match self {
+            ImagerySource::Mapbox { .. } => SourceKind::Mapbox,
+            ImagerySource::Custom { .. } => SourceKind::Custom,
+        }
+    }
+
+    fn name(&self) -> &str {
+        match self {
+            ImagerySource::Mapbox { .. } => "Mapbox",
+            ImagerySource::Custom { name, .. } => name,
+        }
+    }
+
+    fn detail(&self) -> String {
+        match self {
+            ImagerySource::Mapbox { token } => {
+                format!("Satellite, with the token {}", masked(token))
+            }
+            ImagerySource::Custom { server, .. } => {
+                format!("{}, from {}", server.credit, host_of(&server.url))
+            }
+        }
+    }
+}
+
+/// The kinds of sources that can be added
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SourceKind {
+    #[default]
     Mapbox,
     Custom,
 }
 
-impl Provider {
-    const ALL: [Provider; 3] = [Provider::Default, Provider::Mapbox, Provider::Custom];
+/// A source being typed: its kind and what it needs
+#[derive(Debug, Default)]
+pub struct SourceForm {
+    /// The source edited, by its index; none for a new one
+    pub edited: Option<usize>,
+    pub kind: SourceKind,
+    pub token: String,
+    pub name: String,
+    pub url: String,
+    pub credit: String,
+    /// Whether a tile of it is being fetched, before it is kept
+    pub checking: bool,
+    /// Why it wasn't kept
+    pub problem: Option<String>,
+}
 
-    fn label(self) -> &'static str {
-        match self {
-            Provider::Default => "Default",
-            Provider::Mapbox => "Mapbox",
-            Provider::Custom => "Custom",
+impl SourceForm {
+    fn edit(index: usize, source: &ImagerySource) -> Self {
+        let mut form = SourceForm {
+            edited: Some(index),
+            kind: source.kind(),
+            ..SourceForm::default()
+        };
+        match source {
+            ImagerySource::Mapbox { token } => form.token = token.clone(),
+            ImagerySource::Custom { name, server } => {
+                form.name = name.clone();
+                form.url = server.url.clone();
+                form.credit = server.credit.clone();
+            }
         }
+        form
     }
 
-    /// The source of the imagery in use, `custom` when the user chose it
-    fn of(imagery: Option<&TileServer>, custom: bool) -> Provider {
-        match imagery {
-            _ if !custom => Provider::Default,
-            Some(server) if server.url.starts_with(MAPBOX) => Provider::Mapbox,
-            _ => Provider::Custom,
+    /// The source typed, once it is complete
+    fn source(&self) -> Option<ImagerySource> {
+        match self.kind {
+            SourceKind::Mapbox => {
+                let token = self.token.trim();
+                (!token.is_empty() && !token.contains(char::is_whitespace)).then(|| {
+                    ImagerySource::Mapbox {
+                        token: token.to_owned(),
+                    }
+                })
+            }
+            SourceKind::Custom => {
+                let url = self.url.trim();
+                is_tile_url(url).then(|| {
+                    let credit = match self.credit.trim() {
+                        "" => host_of(url),
+                        credit => credit.to_owned(),
+                    };
+                    let name = match self.name.trim() {
+                        "" => host_of(url),
+                        name => name.to_owned(),
+                    };
+                    ImagerySource::Custom {
+                        name,
+                        server: TileServer::new(url, credit),
+                    }
+                })
+            }
         }
     }
 }
 
-/// Where Mapbox's tiles come from
-const MAPBOX: &str = "https://api.mapbox.com/";
+/// Whether a source gives its tiles: the one of the whole world, an image. The error says why not.
+pub async fn check(source: &ImagerySource) -> Result<(), String> {
+    let server = source.server();
+    let url = server
+        .url
+        .replace("{z}", "0")
+        .replace("{x}", "0")
+        .replace("{y}", "0");
+    let response = ehttp::fetch_async(ehttp::Request::get(url))
+        .await
+        .map_err(|error| format!("The server can't be reached: {error}."))?;
+    match response.status {
+        401 | 403 if matches!(source, ImagerySource::Mapbox { .. }) => {
+            Err("Mapbox refused this token.".to_owned())
+        }
+        _ if !response.ok => Err(format!(
+            "The server answered {} {}.",
+            response.status, response.status_text
+        )),
+        _ if !response
+            .content_type()
+            .is_some_and(|t| t.starts_with("image/")) =>
+        {
+            Err("The server didn't answer with an image.".to_owned())
+        }
+        _ => Ok(()),
+    }
+}
 
 /// What the user asked for
 pub enum Action {
@@ -111,6 +247,10 @@ pub enum Action {
     ResetLayouts,
     /// The map's imagery from this server, or from the viewer's own with none
     Imagery(Option<TileServer>),
+    /// A source typed, in place of the one of this index or new: kept once a tile of it came
+    CheckImagery(ImagerySource, Option<usize>),
+    /// A source dropped, by its index: the viewer's own imagery if it was in use
+    RemoveImagery(usize),
 }
 
 const DEVELOPER: &str = "https://developer.dji.com/user";
@@ -123,9 +263,8 @@ const HEADER_HEIGHT: f32 = 56.0;
 /// What the window changes besides itself
 pub struct Values<'a> {
     pub key: &'a KeyState,
-    /// The imagery in use, and whether the user chose it rather than the viewer's own
-    pub imagery: Option<&'a TileServer>,
-    pub custom_imagery: bool,
+    /// The source of the imagery in use, by its index; none for the viewer's own
+    pub imagery: Option<usize>,
     pub units: &'a mut Units,
     pub theme: &'a mut theme::Choice,
     /// The parts over the map named on hover
@@ -160,13 +299,7 @@ pub fn ui(settings: &mut Settings, values: Values<'_>, ctx: &egui::Context) -> O
                             ui.set_width(ui.available_width());
                             let chosen = match settings.page {
                                 Page::General => general(ui, values.units, values.theme),
-                                Page::Map => map(
-                                    ui,
-                                    settings,
-                                    values.imagery,
-                                    values.custom_imagery,
-                                    values.hints,
-                                ),
+                                Page::Map => map(ui, settings, values.imagery, values.hints),
                                 Page::Key => key_page(ui, settings, values.key, values.busy),
                             };
                             if chosen.is_some() {
@@ -178,6 +311,14 @@ pub fn ui(settings: &mut Settings, values: Values<'_>, ctx: &egui::Context) -> O
     if response.should_close() {
         settings.open = false;
         settings.note = None;
+    }
+    // Over the settings, once they are drawn
+    if settings.open {
+        if let Some(typed) = source_dialog(ctx, settings) {
+            action = Some(typed);
+        }
+    } else {
+        settings.close_form();
     }
     if action.is_some() {
         settings.draft.clear();
@@ -329,16 +470,16 @@ fn general(ui: &mut Ui, units: &mut Units, choice: &mut theme::Choice) -> Option
     action
 }
 
-/// The imagery in use, and a server to use instead: `None` in the action goes back to the
-/// viewer's own
+/// The sources of imagery, the one in use checked: choosing one uses it at once. The viewer's own
+/// first, then those set up, each edited or removed on its row; more added under them, kept and
+/// chosen once a tile of them came.
 fn map(
     ui: &mut Ui,
     settings: &mut Settings,
-    imagery: Option<&TileServer>,
-    custom: bool,
+    in_use: Option<usize>,
     hints: &mut bool,
 ) -> Option<Action> {
-    let mut chosen = None;
+    let mut action = None;
     group(ui, "Overlays", |ui| {
         row(
             ui,
@@ -351,9 +492,95 @@ fn map(
             },
         );
     });
-    // One group: the source as three choices, the one in use first chosen, and what each needs
-    let in_use = Provider::of(imagery, custom);
-    let shown = settings.provider.unwrap_or(in_use);
+    group(ui, "Imagery", |ui| {
+        if source_row(
+            ui,
+            "Default",
+            "Esri World Imagery, free to use with its credit",
+            in_use.is_none(),
+            |_| {},
+        ) && in_use.is_some()
+        {
+            action = Some(Action::Imagery(None));
+        }
+        let mut edit = None;
+        for index in 0..settings.sources.len() {
+            gap(ui);
+            let source = &settings.sources[index];
+            let checked = in_use == Some(index);
+            let chosen = source_row(ui, source.name(), &source.detail(), checked, |ui| {
+                if widgets::button(ui, Kind::Quiet, None, "Remove").clicked() {
+                    action = Some(Action::RemoveImagery(index));
+                }
+                if widgets::button(ui, Kind::Quiet, None, "Edit").clicked() {
+                    edit = Some(index);
+                }
+            });
+            if chosen && !checked {
+                action = Some(Action::Imagery(Some(source.server())));
+            }
+        }
+        if let Some(index) = edit {
+            settings.form = Some(SourceForm::edit(index, &settings.sources[index]));
+        }
+    });
+    // Under the card, on the right: + adds a source
+    ui.add_space(-16.0);
+    let size = Vec2::new(ui.available_width(), theme::CONTROL_HEIGHT);
+    let add = ui
+        .allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+            widgets::button(ui, Kind::Quiet, Some(Icon::Add), "Add source")
+        })
+        .inner;
+    if add.clicked() {
+        let has_mapbox = settings
+            .sources
+            .iter()
+            .any(|s| s.kind() == SourceKind::Mapbox);
+        settings.form = Some(SourceForm {
+            kind: if has_mapbox {
+                SourceKind::Custom
+            } else {
+                SourceKind::Mapbox
+            },
+            ..SourceForm::default()
+        });
+    }
+    action
+}
+
+/// The source added or edited, in a dialog over the settings: closed by Save once a tile of it
+/// came, by Cancel or Escape, not by a click beside it, which would lose what was typed
+fn source_dialog(ctx: &egui::Context, settings: &mut Settings) -> Option<Action> {
+    let editing = settings.form.as_ref()?.edited.is_some();
+    // Mapbox once: a token is all it takes
+    let has_mapbox = settings
+        .sources
+        .iter()
+        .any(|s| s.kind() == SourceKind::Mapbox);
+    let response = egui::Modal::new(egui::Id::unique("imagery source"))
+        .frame(widgets::dialog_frame().inner_margin(Margin::same(PAGE_MARGIN as i8)))
+        .show(ctx, |ui| {
+            ui.set_width(SOURCE_DIALOG_WIDTH);
+            ui.label(
+                egui::RichText::new(if editing { "Edit source" } else { "New source" })
+                    .font(theme::semibold(16.0))
+                    .color(theme::ink()),
+            );
+            ui.add_space(16.0);
+            form(ui, settings, !editing && !has_mapbox)
+        });
+    if response.should_close() && !response.backdrop_response.clicked() {
+        settings.close_form();
+    }
+    response.inner
+}
+
+const SOURCE_DIALOG_WIDTH: f32 = 420.0;
+
+/// The form of a source: its kind when it can be chosen, what it needs, and Save, which fetches a
+/// tile of it first
+fn form(ui: &mut Ui, settings: &mut Settings, choose_kind: bool) -> Option<Action> {
     let field = |ui: &mut Ui, text: &mut String, hint: &str| {
         ui.add(
             egui::TextEdit::singleline(text)
@@ -363,85 +590,160 @@ fn map(
                 .desired_width(f32::INFINITY),
         );
     };
-    group(ui, "Imagery", |ui| {
-        let labels = Provider::ALL.map(Provider::label);
-        let selected = Provider::ALL.iter().position(|p| *p == shown).unwrap_or(0);
-        if let Some(index) = widgets::segmented(ui, &labels, selected) {
-            let provider = Provider::ALL[index];
-            settings.provider = Some(provider);
-            // The default needs nothing: chosen at once
-            if provider == Provider::Default && in_use != Provider::Default {
-                chosen = Some(None);
-            }
+    let form = settings.form.as_mut()?;
+    let mut action = None;
+    let mut cancel = false;
+    if choose_kind {
+        let kinds = [SourceKind::Mapbox, SourceKind::Custom];
+        let selected = kinds.iter().position(|k| *k == form.kind).unwrap_or(0);
+        if let Some(index) = widgets::segmented(ui, &["Mapbox", "Custom"], selected) {
+            form.kind = kinds[index];
+            form.problem = None;
         }
         ui.add_space(12.0);
-        if shown == in_use {
-            let text = match imagery {
-                Some(server) => format!("In use, from {}.", server.credit),
-                None => "In use: the land is drawn in a plain color.".to_owned(),
-            };
-            ui.label(
-                egui::RichText::new(text)
-                    .font(theme::body(12.0))
-                    .color(theme::success()),
-            );
-            ui.add_space(12.0);
-        }
-        match shown {
-            Provider::Default => {}
-            Provider::Mapbox => {
-                caption(ui, "Access token");
-                field(ui, &mut settings.mapbox_token, "pk.…");
-                ui.add_space(12.0);
-                let token = settings.mapbox_token.trim();
-                let valid = !token.is_empty() && !token.contains(char::is_whitespace);
-                ui.add_enabled_ui(valid, |ui| {
-                    if widgets::button(ui, Kind::Secondary, None, "Use Mapbox Satellite").clicked()
-                    {
-                        chosen = Some(Some(TileServer::mapbox_satellite(token)));
-                    }
-                });
-            }
-            Provider::Custom => {
-                caption(ui, "URL");
-                field(ui, &mut settings.imagery_url, "https://…/{z}/{x}/{y}.jpg");
-                ui.add_space(10.0);
-                caption(ui, "Credit");
-                field(ui, &mut settings.imagery_credit, "As its terms ask");
-                ui.add_space(12.0);
-                let url = settings.imagery_url.trim();
-                ui.add_enabled_ui(is_tile_url(url), |ui| {
-                    if widgets::button(ui, Kind::Secondary, None, "Use this imagery").clicked() {
-                        let credit = match settings.imagery_credit.trim() {
-                            "" => host_of(url),
-                            credit => credit.to_owned(),
-                        };
-                        chosen = Some(Some(TileServer::new(url, credit)));
-                    }
-                });
-            }
-        }
-    });
-    footnote(
-        ui,
-        match shown {
-            Provider::Default => "Esri World Imagery, free to use with its credit.",
-            Provider::Mapbox => {
-                "Mapbox Satellite, sharp down to the street. A public token (pk.…) of your \
-                 Mapbox account: its tiles count on that account."
-            }
-            Provider::Custom => {
-                "Raster tiles of 256 pixels in Web Mercator, with {z}, {x} and {y} in the URL."
-            }
-        },
-    );
-    if chosen.is_some() {
-        // The choices follow the imagery in use again
-        settings.provider = None;
-        settings.imagery_url.clear();
-        settings.imagery_credit.clear();
     }
-    chosen.map(Action::Imagery)
+    match form.kind {
+        SourceKind::Mapbox => {
+            caption(ui, "Access token");
+            field(ui, &mut form.token, "pk.…");
+        }
+        SourceKind::Custom => {
+            caption(ui, "Name");
+            field(ui, &mut form.name, "Source Name");
+            ui.add_space(10.0);
+            caption(ui, "URL");
+            field(ui, &mut form.url, "https://…/{z}/{x}/{y}.jpg");
+            ui.add_space(10.0);
+            caption(ui, "Credit");
+            field(ui, &mut form.credit, "© OpenStreetMap contributors");
+            help(
+                ui,
+                "Raster tiles of 256 pixels in Web Mercator, with {z}, {x} and {y} in the URL.",
+            );
+        }
+    }
+    if let Some(problem) = &form.problem {
+        ui.add_space(8.0);
+        ui.label(
+            egui::RichText::new(problem)
+                .font(theme::body(12.0))
+                .color(theme::error()),
+        );
+    }
+    ui.add_space(20.0);
+    // Save on the right, the dialog's way
+    let size = Vec2::new(ui.available_width(), theme::CONTROL_HEIGHT);
+    ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+        let typed = form.source();
+        let ready = typed.is_some() && !form.checking;
+        let label = if form.checking { "Checking…" } else { "Save" };
+        let save = ui
+            .add_enabled_ui(ready, |ui| widgets::button(ui, Kind::Primary, None, label))
+            .inner;
+        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if let Some(typed) = typed.filter(|_| ready && (save.clicked() || enter)) {
+            form.problem = None;
+            action = Some(Action::CheckImagery(typed, form.edited));
+        }
+        cancel = widgets::button(ui, Kind::Quiet, None, "Cancel").clicked();
+    });
+    if cancel {
+        settings.close_form();
+    }
+    action
+}
+
+/// The room of a source's radio button, left of its name
+const RADIO_ROOM: f32 = 28.0;
+
+/// A source on a line: a radio button, checked when in use, its name and what it is, and its
+/// buttons on the right. Returns whether it was chosen.
+fn source_row(
+    ui: &mut Ui,
+    name: &str,
+    detail: &str,
+    checked: bool,
+    control: impl FnOnce(&mut Ui),
+) -> bool {
+    const CONTROL_ROOM: f32 = 170.0;
+    let width = ui.available_width();
+    let top = ui.cursor().min;
+    let text = ui
+        .scope_builder(
+            UiBuilder::new()
+                .max_rect(Rect::from_min_size(
+                    top + Vec2::new(RADIO_ROOM, 0.0),
+                    Vec2::new(width - RADIO_ROOM - CONTROL_ROOM - 16.0, f32::INFINITY),
+                ))
+                .layout(Layout::top_down(Align::Min)),
+            |ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.label(
+                    egui::RichText::new(name)
+                        .font(theme::medium(13.0))
+                        .color(theme::ink()),
+                );
+                ui.label(
+                    egui::RichText::new(detail)
+                        .font(theme::body(12.0))
+                        .color(theme::ink_3()),
+                );
+            },
+        )
+        .response
+        .rect;
+    let height = text.height().max(theme::CONTROL_HEIGHT);
+    let line = Rect::from_min_size(top, Vec2::new(width, height));
+    // The radio button and the text choose; the buttons are apart
+    let target = Rect::from_min_max(line.min, egui::pos2(text.right(), line.bottom()));
+    let response = ui
+        .interact(
+            target,
+            ui.scope_id().with(("imagery source", name)),
+            Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, checked, name));
+    let center = egui::pos2(line.left() + 8.0, top.y + 9.0);
+    let painter = ui.painter();
+    if checked {
+        painter.circle_filled(center, 8.0, theme::accent());
+        painter.circle_filled(center, 3.0, Color32::WHITE);
+    } else {
+        let ink = if response.hovered() {
+            theme::ink_2()
+        } else {
+            theme::ink_3()
+        };
+        painter.circle_stroke(center, 7.5, Stroke::new(1.5, ink));
+    }
+    ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(line)
+            .layout(Layout::right_to_left(Align::Center)),
+        control,
+    );
+    ui.advance_cursor_after_rect(line);
+    response.clicked()
+}
+
+/// A token shown by its start and its last characters
+fn masked(token: &str) -> String {
+    let head: String = token.chars().take(6).collect();
+    let count = token.chars().count();
+    let tail: String = token.chars().skip(count.saturating_sub(4).max(6)).collect();
+    format!("{head}…{tail}")
+}
+
+/// What a field takes, under it
+fn help(ui: &mut Ui, text: &str) {
+    ui.add_space(6.0);
+    ui.label(
+        egui::RichText::new(text)
+            .font(theme::body(12.0))
+            .color(theme::ink_3()),
+    );
 }
 
 fn key_page(ui: &mut Ui, settings: &mut Settings, key: &KeyState, busy: bool) -> Option<Action> {

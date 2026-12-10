@@ -27,6 +27,8 @@ eframe = { workspace = true, features = ["persistence"] }
 egui.workspace = true
 egui_tiles.workspace = true
 dji-log-viewer.workspace = true
+# Fetches a tile of the imagery set up in the settings, before it is kept
+ehttp = { version = "0.7", features = ["native-async"] }
 flight-export.workspace = true
 flight-import = { workspace = true, features = ["dji-api"] }
 flight-session.workspace = true
