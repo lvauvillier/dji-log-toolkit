@@ -269,6 +269,8 @@ struct FrameBuilder {
     has_custom_photo: bool,
     /// Whether a camera record was read: the Custom records give the video recording without them
     has_camera_record: bool,
+    /// Whether a Custom record was read: the frames before have no date
+    has_custom_record: bool,
     /// The camera records keep their photo flag for several records
     is_shooting_photo: bool,
     /// Altitude of the home point from the GNSS, more precise than the one of the home records,
@@ -310,6 +312,7 @@ impl FrameBuilder {
             is_shooting_photo: false,
             has_custom_photo: false,
             has_camera_record: false,
+            has_custom_record: false,
             home_altitude: None,
             geoid_height: None,
             previous_osd: None,
@@ -332,9 +335,12 @@ impl FrameBuilder {
                 // updates its frame instead of starting a new one. The Mavic 4 Pro writes an extra
                 // record about 25 ms after every other one, some apps write each record twice
                 // (Mavic 2 Enterprise in version 8), or write the last one again when the next one
-                // is late. Logs without flight time (A2 flight controller) keep all their records.
-                let is_same_time =
-                    osd.fly_time > 0.0 && self.previous_fly_time == Some(osd.fly_time);
+                // is late. Logs without flight time (A2 flight controller) keep all their records,
+                // but those before the first Custom record: without a date either, the frames would
+                // have the same time as the next one, out of reach (two OSD records at 0.0 s before
+                // the first Custom record of Mavic 2 Enterprise logs).
+                let is_same_time = self.previous_fly_time == Some(osd.fly_time)
+                    && (osd.fly_time > 0.0 || !self.has_custom_record);
                 self.previous_fly_time = Some(osd.fly_time);
 
                 if self.frame_index > 0 && !is_same_time {
@@ -612,6 +618,7 @@ impl FrameBuilder {
                 }
             }
             Record::Custom(custom) => {
+                self.has_custom_record = true;
                 frame.custom.date_time = custom.update_timestamp;
                 if custom.camera_shoot == 1 && custom.video_shoot == 0 {
                     frame.camera.is_photo = true;

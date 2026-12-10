@@ -8,6 +8,10 @@ Changes of the `dji-log-parser` library: the records, frames and details it read
 
 - Frames: `adsb`, the manned aircraft received by ADS-B, from the `ADSBFlightData` record read in the frame: their ICAO address, position, heading, altitude relative to the drone, distance and warning level, and their speed or altitude when the drone reports them. Empty in the frames without such a record, as most of them: the drones write about one per second.
 
+### Fixed
+
+- Frames: OSD records with the same flight time of 0 before the first Custom record of the log make one frame, as those of the same flight time after it. Some logs start with two OSD records at 0 s before the first Custom record: their first frame had no date and the time of the next one, and the apps that look up a frame by its time never reached it (7 logs of the corpus, all Mavic 2 Enterprise logs of version 8).
+
 ## [0.8.0] - 2026-12-03
 
 ### Changed

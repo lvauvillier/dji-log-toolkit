@@ -1,5 +1,6 @@
 ---
-source: dji-log-parser/tests/snapshots.rs
+source: crates/dji-log-parser/tests/snapshots.rs
+assertion_line: 109
 expression: "summarize(fixture(\"v8_mavic2enterprise.txt\"), None)"
 ---
 {
@@ -73,13 +74,13 @@ expression: "summarize(fixture(\"v8_mavic2enterprise.txt\"), None)"
     "Unknown": 20,
     "VisionGroup": 134
   },
-  "frame_count": 131,
+  "frame_count": 130,
   "sample_frames": [
     {
       "index": 0,
       "frame": {
         "custom": {
-          "dateTime": "1970-01-01T00:00:00Z",
+          "dateTime": "2018-11-20T22:33:08.115Z",
           "time": 0.0
         },
         "osd": {
@@ -139,10 +140,10 @@ expression: "summarize(fixture(\"v8_mavic2enterprise.txt\"), None)"
           "controlDevice": "RC"
         },
         "gimbal": {
-          "mode": null,
+          "mode": "YawFollow",
           "pitch": 0.0,
           "roll": 0.0,
-          "yaw": 0.0,
+          "yaw": 27.9,
           "isPitchAtLimit": false,
           "isRollAtLimit": false,
           "isYawAtLimit": false,
@@ -151,28 +152,28 @@ expression: "summarize(fixture(\"v8_mavic2enterprise.txt\"), None)"
         "camera": {
           "isPhoto": false,
           "isVideo": false,
-          "sdCardIsInserted": false,
-          "sdCardState": null
+          "sdCardIsInserted": true,
+          "sdCardState": "LowSpeed"
         },
         "rc": {
           "downlinkSignal": null,
           "uplinkSignal": null,
-          "aileron": 0,
-          "elevator": 0,
-          "throttle": 0,
-          "rudder": 0,
+          "aileron": 1684,
+          "elevator": 364,
+          "throttle": 364,
+          "rudder": 364,
           "modeSwitch": null,
-          "returnButton": null,
-          "shutterButton": null,
-          "recordButton": null,
-          "playbackButton": null,
-          "c1Button": null,
-          "c2Button": null,
-          "aileronNormalized": 0.0,
-          "elevatorNormalized": 0.0,
-          "throttleNormalized": 0.0,
-          "rudderNormalized": 0.0,
-          "failSafeAction": null
+          "returnButton": false,
+          "shutterButton": false,
+          "recordButton": false,
+          "playbackButton": false,
+          "c1Button": false,
+          "c2Button": false,
+          "aileronNormalized": 1.0,
+          "elevatorNormalized": -1.0,
+          "throttleNormalized": -1.0,
+          "rudderNormalized": -1.0,
+          "failSafeAction": "Hover"
         },
         "battery": {
           "chargeLevel": 0,
@@ -282,11 +283,11 @@ expression: "summarize(fixture(\"v8_mavic2enterprise.txt\"), None)"
           "longitude": null
         },
         "vision": {
-          "isObstacleAvoidanceEnabled": false,
-          "isCollisionAvoidanceEnabled": false,
+          "isObstacleAvoidanceEnabled": true,
+          "isCollisionAvoidanceEnabled": true,
           "isAvoidingObstacleLegacy": false,
           "isBraking": false,
-          "isRthObstacleAvoidanceEnabled": false,
+          "isRthObstacleAvoidanceEnabled": true,
           "isLandingConfirmationNeeded": false,
           "isAtDistanceLimit": false,
           "isAtAirportBoundary": false,
@@ -297,8 +298,8 @@ expression: "summarize(fixture(\"v8_mavic2enterprise.txt\"), None)"
           "isAtAirportAltitudeLimit": false,
           "isAscentLimitedByObstacle": false,
           "isAtGroundLimit": false,
-          "frontDistance": null,
-          "backDistance": null,
+          "frontDistance": 2.62,
+          "backDistance": 3.32,
           "rightDistance": null,
           "leftDistance": null,
           "topDistance": null,
@@ -406,13 +407,13 @@ expression: "summarize(fixture(\"v8_mavic2enterprise.txt\"), None)"
       "index": 65,
       "frame": {
         "custom": {
-          "dateTime": "2018-11-20T22:33:14.478Z",
-          "time": 6.4
+          "dateTime": "2018-11-20T22:33:14.578Z",
+          "time": 6.5
         },
         "osd": {
-          "flyTime": 6.4,
-          "latitude": 39.891959005564445,
-          "longitude": -105.26223219739693,
+          "flyTime": 6.5,
+          "latitude": 39.89195898817053,
+          "longitude": -105.26223219259278,
           "height": 0.0,
           "heightMax": 0.0,
           "vpsHeight": 0.1,
@@ -458,7 +459,7 @@ expression: "summarize(fixture(\"v8_mavic2enterprise.txt\"), None)"
           "windSpeed": null,
           "windDirection": null,
           "positionSource": null,
-          "mileage": 0.16391788,
+          "mileage": 0.16589496,
           "hSpeed": 0.0,
           "hSpeedMax": 0.0,
           "directionOfTravel": null,
@@ -504,8 +505,8 @@ expression: "summarize(fixture(\"v8_mavic2enterprise.txt\"), None)"
         "battery": {
           "chargeLevel": 98,
           "voltage": 17.207,
-          "current": 1.858,
-          "currentCapacity": 3590,
+          "current": 1.854,
+          "currentCapacity": 3589,
           "fullCapacity": 3691,
           "cellNum": 4,
           "isCellVoltageEstimated": false,
@@ -513,7 +514,7 @@ expression: "summarize(fixture(\"v8_mavic2enterprise.txt\"), None)"
             4.302,
             4.303,
             4.3,
-            4.303
+            4.302
           ],
           "cellVoltageDeviation": 0.003,
           "maxCellVoltageDeviation": 0.041,
@@ -582,7 +583,7 @@ expression: "summarize(fixture(\"v8_mavic2enterprise.txt\"), None)"
           "maxAllowedHeight": 120.0,
           "currentFlightRecordIndex": 4,
           "aircraftHeadDirection": 1,
-          "distance": 0.30047178,
+          "distance": 0.298896,
           "distanceMax": 0.33543164
         },
         "recover": {
@@ -660,11 +661,90 @@ expression: "summarize(fixture(\"v8_mavic2enterprise.txt\"), None)"
           "gimbal1": "0.1.10.62",
           "gimbal2": null
         },
-        "adsb": []
+        "adsb": [
+          {
+            "icao": "a4cea{",
+            "warningLevel": 1,
+            "latitude": 39.907656,
+            "longitude": -105.110253,
+            "altitude": null,
+            "altitudeType": null,
+            "relativeAltitude": -1870,
+            "heading": 303.7,
+            "verticalTrend": null,
+            "speed": 0,
+            "distance": 13218
+          },
+          {
+            "icao": "2ecc81",
+            "warningLevel": 1,
+            "latitude": 39.841193,
+            "longitude": -104.744706,
+            "altitude": null,
+            "altitudeType": null,
+            "relativeAltitude": -49,
+            "heading": 271.4,
+            "verticalTrend": null,
+            "speed": 98,
+            "distance": 44547
+          },
+          {
+            "icao": "a2a0bb",
+            "warningLevel": 1,
+            "latitude": 40.078397,
+            "longitude": -105.148068,
+            "altitude": null,
+            "altitudeType": null,
+            "relativeAltitude": 506,
+            "heading": 307.9,
+            "verticalTrend": null,
+            "speed": 49,
+            "distance": 22934
+          },
+          {
+            "icao": "a3973e",
+            "warningLevel": 1,
+            "latitude": 39.907656,
+            "longitude": -105.111399,
+            "altitude": null,
+            "altitudeType": null,
+            "relativeAltitude": -1870,
+            "heading": 215.1,
+            "verticalTrend": null,
+            "speed": 3,
+            "distance": 13134
+          },
+          {
+            "icao": "c075a1",
+            "warningLevel": 1,
+            "latitude": 39.912812,
+            "longitude": -105.073584,
+            "altitude": null,
+            "altitudeType": null,
+            "relativeAltitude": 544,
+            "heading": 30.9,
+            "verticalTrend": null,
+            "speed": 108,
+            "distance": 16267
+          },
+          {
+            "icao": "aad582",
+            "warningLevel": 1,
+            "latitude": 39.79421,
+            "longitude": -104.536149,
+            "altitude": null,
+            "altitudeType": null,
+            "relativeAltitude": -247,
+            "heading": 302.3,
+            "verticalTrend": null,
+            "speed": 41,
+            "distance": 62953
+          }
+        ]
       }
     },
     {
-      "index": 130,
+      "index": 129,
       "frame": {
         "custom": {
           "dateTime": "2018-11-20T22:33:20.945Z",
