@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use egui::{Id, Stroke, Ui};
-use egui_plot::{AxisHints, GridMark, Line, Plot, PlotPoints, Points, Polygon};
+use egui_plot::{AxisHints, Line, Plot, PlotPoints, Points, Polygon};
 use flight_model::{
     Angle, BatteryChannel, BatteryId, Channel, Direction, FlightLog, Link, Quantity, RtkChannel,
     Stick,
@@ -430,6 +430,8 @@ pub struct ChartsView {
     pyramids: Vec<(Channel, Pyramid)>,
     /// The lanes of the states
     lanes: Vec<Lane>,
+    /// The top of the lanes shown that their scroll bar asks for, from the next frame on
+    lanes_top: Option<f64>,
     /// The time under the pointer, on any chart, last frame: every chart shows its values there
     hover: Option<f64>,
     /// The pointer was close enough to the playhead to grab it, last frame
@@ -619,29 +621,12 @@ pub fn ui(
             .label_spacing(egui::Rangef::new(40.0, 56.0))])
         .label_formatter(|_| None);
     let plot = if chart == Chart::States {
-        // One lane per unit of the y axis, the first at the top, named on the axis
+        // One lane per unit of the y axis, the first at the top, named above its bar: no axis
+        // on the left, the bars take the whole width
         let count = view.lanes.len();
-        let names: Vec<&'static str> = view.lanes.iter().map(|lane| lane.name).collect();
         plot.default_y_bounds(0.0, count as f64)
             .show_grid([false, false])
-            .y_grid_spacer(move |_| {
-                (0..count)
-                    .map(|i| GridMark {
-                        value: states::lane_center(i, count),
-                        step_size: 1.0,
-                    })
-                    .collect()
-            })
-            .custom_y_axes(vec![axis(AxisHints::new_y())
-                // Names, larger than the numbers of the other axes
-                .tick_label_font(theme::mono(11.5))
-                .formatter(move |mark, _| {
-                    states::lane_at(mark.value, count)
-                        .and_then(|i| names.get(i))
-                        .map_or_else(String::new, |name| (*name).to_owned())
-                })
-                .label_spacing(egui::Rangef::new(8.0, 10.0))
-                .min_thickness(124.0)])
+            .show_axes([true, false])
     } else if chart == Chart::FlightTime {
         // From none to the most of the whole flight, a minute over it: not only what the time
         // shown has, so that the scale holds still as it moves; in minutes and seconds, a line
@@ -687,9 +672,30 @@ pub fn ui(
                 .label_spacing(egui::Rangef::new(14.0, 20.0))
                 .min_thickness(36.0)])
     };
+    let lane_count = view.lanes.len();
+    let lanes_top = view.lanes_top.take();
     let response = plot.show(ui, |plot_ui| {
         if let Some((from, to)) = window {
             plot_ui.set_plot_bounds_x(from..=to);
+        }
+        if chart == Chart::States {
+            // As many lanes as fit at their least height, from the first one at first, scrolled
+            // up and down here rather than by the plot: it would move them past the first or
+            // the last before they are held back, and they would shake there
+            let height = plot_ui.transform().frame().height();
+            let shown = states::lanes_shown(height, lane_count);
+            // Over the lanes or their scroll bar, which is over them
+            let scroll = if plot_ui.response().contains_pointer() {
+                plot_ui.ctx().input(|i| i.smooth_scroll_delta.y)
+            } else {
+                0.0
+            };
+            let top = lanes_top.unwrap_or(plot_ui.plot_bounds().max()[1])
+                + f64::from(scroll / height.max(1.0)) * shown;
+            // From the first lane, which stays at the top when they all fit
+            let count = lane_count as f64;
+            let top = top.clamp(shown.min(count), count);
+            plot_ui.set_plot_bounds_y(top - shown..=top);
         }
         let bounds = plot_ui.plot_bounds();
         let (from, to) = (bounds.min()[0], bounds.max()[0]);
@@ -879,6 +885,12 @@ pub fn ui(
         shapes
     };
     ui.painter().set(lines, egui::Shape::Vec(shapes));
+    if chart == Chart::States {
+        let over = response.response.contains_pointer();
+        let scrolling = over && ui.input(|i| i.smooth_scroll_delta.y != 0.0);
+        let id = response.response.id.with("lanes_scroll");
+        view.lanes_top = states::scroll_bar(ui, id, &transform, lane_count, over, scrolling);
+    }
 
     if let Some(t) = seek {
         let t = t.clamp(start, end);

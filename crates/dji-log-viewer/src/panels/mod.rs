@@ -217,17 +217,15 @@ impl Template {
         let chart = |chart| Node::Panel(Pane::Chart(chart));
         let charts = |list: &[charts::Chart]| list.iter().map(|&c| chart(c)).collect();
         match self {
-            // The whole flight: the map, large, above the states and the events as tabs; the
-            // details down the right side. The values at the playhead are over the map; the
-            // charts are in the layouts of their subjects.
+            // The whole flight: the map, large, above the states and the events side by side,
+            // both in view; the details down the right side. The values at the playhead are
+            // over the map; the charts are in the layouts of their subjects.
             Template::Flight => Node::row(
                 vec![
                     Node::column(
                         vec![
                             Node::Panel(Pane::Map),
-                            Node::Tabs {
-                                tabs: vec![chart(States), Node::Panel(Pane::Events)],
-                            },
+                            Node::row(vec![chart(States), Node::Panel(Pane::Events)], &[1.8, 1.0]),
                         ],
                         &[2.5, 1.0],
                     ),
