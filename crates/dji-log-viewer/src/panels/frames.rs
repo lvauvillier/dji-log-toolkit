@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use egui::{Align2, CornerRadius, Rect, Sense, Ui, Vec2};
+use egui::{Align2, CornerRadius, Rect, Sense, Stroke, Ui, Vec2};
 use flight_model::{BatteryChannel, BatteryId, Channel, FlightLog, Quantity};
 use flight_session::{Call, Session};
 use serde_json::json;
@@ -366,13 +366,17 @@ pub fn ui(
             );
             let painter = ui.painter();
             let radius = CornerRadius::same(theme::CONTROL_RADIUS);
-            if current == Some(index) {
-                painter.rect_filled(rect, radius, theme::wash_selected());
-            } else if response.hovered() {
+            if response.hovered() {
                 painter.rect_filled(rect, radius, theme::wash());
-            } else if index % 2 == 1 {
-                // Every other row faintly, for the eye to follow a row across
-                painter.rect_filled(rect, 0.0, theme::wash().gamma_multiply(0.5));
+            }
+            // The playhead's row outlined in the accent, over the hover
+            if current == Some(index) {
+                painter.rect_stroke(
+                    rect,
+                    radius,
+                    Stroke::new(1.0, theme::accent()),
+                    egui::StrokeKind::Inside,
+                );
             }
             let t = flight.timeline.t[index];
             let y = rect.center().y;
