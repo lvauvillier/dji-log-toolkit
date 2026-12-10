@@ -1287,7 +1287,11 @@ mod tests {
             viewer.execute(Call::new(name, params)).unwrap().unwrap();
         }
         // Flight, open first, then Data in 2D beside the frames
-        run(&mut viewer, "map_view_set", json!({ "three_d": true, "sticks": false }));
+        run(
+            &mut viewer,
+            "map_view_set",
+            json!({ "three_d": true, "sticks": false }),
+        );
         run(&mut viewer, "layout_open", json!({ "index": 4 }));
         let data = viewer.map_overlays();
         assert!(!data.three_d && !data.values && data.status);

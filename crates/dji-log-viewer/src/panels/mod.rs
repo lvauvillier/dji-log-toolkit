@@ -195,7 +195,7 @@ impl Template {
         match self {
             Template::Flight => "Map, states, telemetry, events, details",
             Template::Battery => "Charge, voltage, current and cells",
-            Template::Controls => "Sticks, gimbal and attitude",
+            Template::Controls => "Sticks, attitude and gimbal",
             Template::Navigation => "Height, speed, GPS and obstacles",
             Template::Data => "Every frame in a table, with the map and the events",
         }
@@ -249,22 +249,31 @@ impl Template {
                         &[],
                     ),
                     chart(Sticks),
-                    chart(Gimbal),
                     chart(Attitude),
+                    chart(Gimbal),
                 ],
                 &[1.6, 1.0, 1.0, 1.0],
             ),
+            // The map, large, with the obstacles around the aircraft; height and speed beside, in
+            // view, the distance, GPS, radio link and obstacles in tabs below
             Template::Navigation => Node::row(
                 vec![
-                    Node::Grid {
-                        grid: charts(&[Height, Speed, DistanceToHome, Gps, Signal, Obstacles]),
-                    },
                     Node::column(
                         vec![Node::Panel(Pane::Map), Node::Panel(Pane::Proximity)],
                         &[1.6, 1.0],
                     ),
+                    Node::column(
+                        vec![
+                            chart(Height),
+                            chart(Speed),
+                            Node::Tabs {
+                                tabs: charts(&[DistanceToHome, Gps, Signal, Obstacles]),
+                            },
+                        ],
+                        &[],
+                    ),
                 ],
-                &[2.0, 1.0],
+                &[1.3, 1.0],
             ),
             // The frames as rows across the whole width, for their columns; where the aircraft
             // is and what happened above them
