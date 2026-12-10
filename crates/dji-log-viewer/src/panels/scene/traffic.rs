@@ -1,10 +1,12 @@
 //! The manned aircraft around the drone, received by ADS-B, drawn over the scene in 2D and 3D: a
 //! small plane turned to its heading, at its height, named with its height above the drone. The
 //! reports come every second or two, but often repeat an aircraft's last position for several
-//! of them: an aircraft glides from one position it was reported at to the next different one,
-//! as long as it is received; after its last, it goes on along its heading at its speed, then is
-//! gone a few seconds after it is no longer received. One out of the view is shown by an arrow on
+//! of them, and leave out some aircraft of some reports: an aircraft glides from one position it
+//! was reported at to the next different one, across the reports that left it out, however long;
+//! after its last, it goes on along its heading at its speed, then is gone a few seconds after. One out of the view is shown by an arrow on
 //! the view's edge, toward it.
+
+use std::collections::HashMap;
 
 use egui::{vec2, Align2, CornerRadius, Pos2, Rect, Shape, Stroke};
 use flight_model::{Channel, FlightLog, Quantity, Traffic, TrafficReport, TRAFFIC_HOLD};
@@ -15,12 +17,6 @@ use crate::ui::hint::{self, Hint, Outline, Side};
 use crate::ui::widgets;
 use crate::units::Units;
 
-/// Two reports of an aircraft further apart than this, in seconds, are not joined: it was not
-/// received in between
-const GAP: f64 = 10.0;
-/// How far back and ahead of the time the reports are looked at, in seconds: further than the
-/// longest an aircraft's position stays the same in the logs
-const REACH: f64 = 60.0;
 /// Meters per degree of latitude
 const METERS_PER_DEGREE: f64 = 111_320.0;
 /// The half length of a plane on the screen, in points
@@ -51,8 +47,8 @@ pub(super) struct Plane {
     pub warning_level: u8,
 }
 
-/// The aircraft at `t`: each between its report before and its report after, or carried on from
-/// its last one for a few seconds
+/// The aircraft at `t`: each between its report before and its report after, however far apart,
+/// or carried on from its last one for a few seconds
 pub(super) fn planes(flight: &FlightLog, t: f64) -> Vec<Plane> {
     let drone = |t: f64| {
         flight
@@ -65,61 +61,41 @@ pub(super) fn planes(flight: &FlightLog, t: f64) -> Vec<Plane> {
 
 /// As [`planes`], with the drone's height above the takeoff at a time
 fn at(reports: &[TrafficReport], t: f64, drone: &dyn Fn(f64) -> f64) -> Vec<Plane> {
-    let from = reports.partition_point(|r| r.t < t - REACH);
-    let to = reports.partition_point(|r| r.t <= t + REACH);
-    let near = &reports[from..to];
-    // The aircraft received at `t` or a few seconds before, the most recent first
-    let index = near.partition_point(|r| r.t <= t);
-    let mut planes: Vec<Plane> = Vec::new();
-    for report in near[..index]
-        .iter()
-        .rev()
-        .take_while(|r| t - r.t <= TRAFFIC_HOLD)
-    {
+    // Each aircraft's reports over the flight, in the order they were first received
+    let mut tracks: Vec<(&str, Vec<(f64, &Traffic)>)> = Vec::new();
+    let mut index: HashMap<&str, usize> = HashMap::new();
+    for report in reports {
         for aircraft in &report.aircraft {
-            if planes.iter().any(|p| p.icao == aircraft.icao) {
-                continue;
-            }
-            if let Some(plane) = follow(near, &aircraft.icao, t, drone) {
-                planes.push(plane);
-            }
+            let track = *index.entry(&aircraft.icao).or_insert_with(|| {
+                tracks.push((&aircraft.icao, Vec::new()));
+                tracks.len() - 1
+            });
+            tracks[track].1.push((report.t, aircraft));
         }
     }
-    planes
+    tracks
+        .iter()
+        .filter_map(|(_, track)| follow(track, t, drone))
+        .collect()
 }
 
 /// An aircraft at `t` from its reports: between the positions it was reported at, each where it
-/// first was, while it was received without a gap; else on from the last one
-fn follow(
-    reports: &[TrafficReport],
-    icao: &str,
-    t: f64,
-    drone: &dyn Fn(f64) -> f64,
-) -> Option<Plane> {
-    // Its reports while it was received without a gap, around `t`
-    let seen: Vec<(f64, &Traffic)> = reports
-        .iter()
-        .filter_map(|r| Some((r.t, r.aircraft.iter().find(|a| a.icao == icao)?)))
-        .collect();
-    let index = seen.partition_point(|(rt, _)| *rt <= t).checked_sub(1)?;
-    let mut start = index;
-    while start > 0 && seen[start].0 - seen[start - 1].0 <= GAP {
-        start -= 1;
+/// first was, across the reports that left it out; else on from the last one, while it holds
+fn follow(track: &[(f64, &Traffic)], t: f64, drone: &dyn Fn(f64) -> f64) -> Option<Plane> {
+    let index = track.partition_point(|(rt, _)| *rt <= t).checked_sub(1)?;
+    // No longer received: gone once its last report no longer holds
+    if index + 1 == track.len() && t - track[index].0 > TRAFFIC_HOLD {
+        return None;
     }
-    let mut end = index;
-    while end + 1 < seen.len() && seen[end + 1].0 - seen[end].0 <= GAP {
-        end += 1;
-    }
-    let run = &seen[start..=end];
     // Where its position changed: a repeated one is its last known, not where it is
     let moved = |i: usize| {
         i == 0
-            || run[i].1.latitude != run[i - 1].1.latitude
-            || run[i].1.longitude != run[i - 1].1.longitude
+            || track[i].1.latitude != track[i - 1].1.latitude
+            || track[i].1.longitude != track[i - 1].1.longitude
     };
-    let keys: Vec<(f64, &Traffic)> = (0..run.len())
+    let keys: Vec<(f64, &Traffic)> = (0..track.len())
         .filter(|&i| moved(i))
-        .map(|i| run[i])
+        .map(|i| track[i])
         .collect();
     let key = keys.partition_point(|(kt, _)| *kt <= t).checked_sub(1)?;
     Some(match keys.get(key + 1) {
@@ -473,23 +449,24 @@ mod tests {
         ];
         let planes = at(&reports, 1.5, &|_| 0.0);
         assert!((planes[0].latitude - 0.0015).abs() < 1e-9);
-        // Received again after a gap: from where it is then, not from before
-        let later = [
-            report(0.0, vec![traffic("a", 0.0, 0.0, None)]),
-            report(GAP + 1.0, vec![traffic("a", 0.01, 0.0, None)]),
-            report(GAP + 2.0, vec![traffic("a", 0.02, 0.0, None)]),
-        ];
-        let planes = at(&later, GAP + 1.5, &|_| 0.0);
-        assert!((planes[0].latitude - 0.015).abs() < 1e-9);
     }
 
     #[test]
-    fn reports_too_far_apart_are_not_joined() {
-        let reports = [
+    fn an_aircraft_left_out_of_the_reports_glides_across_them() {
+        // Left out of the reports from 1 to 19 s, with others in them
+        let mut reports = vec![report(0.0, vec![traffic("a", 0.0, 0.0, None)])];
+        for t in 1..20 {
+            reports.push(report(f64::from(t), vec![traffic("b", 0.5, 0.0, None)]));
+        }
+        reports.push(report(20.0, vec![traffic("a", 0.02, 0.0, None)]));
+        let planes = at(&reports, 15.0, &|_| 0.0);
+        let a = planes.iter().find(|p| p.icao == "a").unwrap();
+        assert!((a.latitude - 0.015).abs() < 1e-9);
+        // However far apart
+        let far = [
             report(0.0, vec![traffic("a", 0.0, 0.0, None)]),
-            report(GAP + 1.0, vec![traffic("a", 1.0, 0.0, None)]),
+            report(600.0, vec![traffic("a", 0.6, 0.0, None)]),
         ];
-        let planes = at(&reports, 1.0, &|_| 0.0);
-        assert_eq!(planes[0].latitude, 0.0);
+        assert!((at(&far, 300.0, &|_| 0.0)[0].latitude - 0.3).abs() < 1e-9);
     }
 }

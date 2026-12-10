@@ -715,7 +715,6 @@ fn draw_scene(
             },
             Shown::None => flight_scene::TrackShown::Hidden,
         },
-        playing: session.is_playing(),
         obstacles: view.obstacles.then_some(units),
         traffic: (view.traffic && !flight.traffic.is_empty()).then_some(units),
     };

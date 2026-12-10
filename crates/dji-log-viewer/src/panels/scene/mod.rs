@@ -10,8 +10,7 @@
 //! tilts; the FPV camera is the aircraft's, a drag looking around from its place until it is let
 //! go, when the view turns back to where the camera looked. The map in 2D is the same scene with the camera
 //! tilted all the way up, looking straight down: as it nears the top the buildings sink into
-//! the ground and the curtain under the track fades, and from the top the free camera follows
-//! the aircraft when it leaves the view while playing. The user tilts to it and away from it as
+//! the ground and the curtain under the track fades. The user tilts to it and away from it as
 //! to any tilt.
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -406,9 +405,6 @@ pub struct Input<'a> {
     pub playhead: f64,
     /// How much of the track is drawn, and can be picked
     pub shown: TrackShown,
-    /// Whether the playback runs: seen from the top, the camera follows the aircraft once it
-    /// nears the edge
-    pub playing: bool,
     /// The nearby obstacles around the aircraft, their distances in these units; none hidden
     pub obstacles: Option<crate::units::Units>,
     /// The manned aircraft around, their values in these units; none hidden
@@ -688,15 +684,6 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
     if free && !still && camera.pitch >= TOP - FLAT {
         // As a 2D map: on the ground under the target
         target_on_land(camera);
-        // While playing, it follows the aircraft once it nears the edge
-        if let (true, Some(pose)) = (input.playing, aircraft) {
-            let inner = Rect::from_min_size(Pos2::ZERO, size).shrink(48.0);
-            let seen = camera.project(pose.position, [size.x, size.y]);
-            if !seen.is_some_and(|[x, y]| inner.contains(Pos2::new(x, y))) {
-                let at = pose.position;
-                camera.target = math::wide([at[0], at[1], land_at(at)]);
-            }
-        }
     }
     // In the aircraft's place, looking where its camera looks, else ahead of it
     if let (Some(pose), true) = (aircraft, fpv) {
