@@ -270,23 +270,23 @@ impl Chart {
         match self {
             Chart::Height => "Height",
             Chart::Speed => "Speed",
-            Chart::Battery => "Battery",
-            Chart::FlightTime => "Flight time",
+            Chart::Battery => "Charge",
+            Chart::FlightTime => "Flight time left",
             Chart::DistanceToHome => "Distance to home",
             Chart::Voltage => "Voltage",
             Chart::Current => "Current",
             Chart::Temperature => "Temperature",
-            Chart::Cells(_) => "Cells",
+            Chart::Cells(_) => "Cell voltages",
             // Apart from the attitude instrument
             Chart::Attitude => "Pitch, roll, yaw",
             Chart::Gimbal => "Gimbal",
             // Apart from the sticks instrument
             Chart::Sticks => "Stick inputs",
-            Chart::Signal => "Signal",
+            Chart::Signal => "Radio link",
             Chart::Gps => "GPS",
             Chart::Rtk => "RTK precision",
             Chart::Obstacles => "Obstacles",
-            Chart::States => "States",
+            Chart::States => "Flight states",
         }
     }
 
