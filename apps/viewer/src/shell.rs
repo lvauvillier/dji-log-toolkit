@@ -13,6 +13,7 @@ use flight_export::Format as Export;
 use flight_model::FlightLog;
 
 use crate::app::ViewerApp;
+use crate::settings::{KeyState, Page};
 
 pub fn ui(app: &mut ViewerApp, ui: &mut Ui) {
     let chrome = Frame::new().fill(theme::chrome());
@@ -67,6 +68,17 @@ pub fn ui(app: &mut ViewerApp, ui: &mut Ui) {
         app.settings_action(action);
     }
     crate::about::ui(&mut app.about, &app.renderer, ui.ctx());
+    if let Some(reason) = &app.key_needed {
+        match crate::key_needed::ui(reason.as_deref(), ui.ctx()) {
+            Some(crate::key_needed::Answer::Settings) => {
+                app.key_needed = None;
+                app.settings.page = Page::Key;
+                app.open_settings();
+            }
+            Some(crate::key_needed::Answer::Cancel) => app.cancel_waiting(),
+            None => {}
+        }
+    }
     drop_target(ui);
     app.viewer.toasts(ui);
 }
@@ -99,6 +111,13 @@ fn top_bar(app: &mut ViewerApp, ui: &mut Ui) {
         if !cfg!(target_os = "macos") {
             app_menu(app, ui, flight.as_deref());
             // The layouts: the main navigation, a little apart
+            ui.add_space(BAR_GAP);
+        }
+        if matches!(app.key, KeyState::Missing) {
+            if no_key(ui).clicked() {
+                app.settings.page = Page::Key;
+                app.open_settings();
+            }
             ui.add_space(BAR_GAP);
         }
         let max_width = ui.available_width() - RIGHT_ROOM;
@@ -225,6 +244,41 @@ fn app_menu(app: &mut ViewerApp, ui: &mut Ui, flight: Option<&FlightLog>) {
         Some(MenuAction::About) => app.about = true,
         None => {}
     }
+}
+
+/// A warning that no App Key is set, so that encrypted logs can't be opened: its click goes to
+/// the page that sets it. Not while the key is read, nor once it is set.
+fn no_key(ui: &mut Ui) -> egui::Response {
+    const PAD: f32 = 8.0;
+    const ICON: f32 = 15.0;
+    let text = "No App Key";
+    let galley =
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), theme::medium(12.0), theme::warning());
+    let size = Vec2::new(
+        PAD + ICON + 5.0 + galley.size().x + PAD,
+        widgets::COMPACT_HEIGHT,
+    );
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
+    let painter = ui.painter();
+    let radius = CornerRadius::same(theme::CONTROL_RADIUS);
+    let wash = if response.hovered() { 0.22 } else { 0.12 };
+    painter.rect_filled(rect, radius, theme::warning().gamma_multiply(wash));
+    let icon = Rect::from_center_size(
+        egui::pos2(rect.left() + PAD + ICON / 2.0, rect.center().y),
+        Vec2::splat(ICON),
+    );
+    dji_log_viewer::ui::icons::paint(painter, icon, Icon::Warning, theme::warning());
+    let top = rect.center().y - galley.size().y / 2.0;
+    painter.galley(
+        egui::pos2(icon.right() + 5.0, top),
+        galley,
+        theme::warning(),
+    );
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Set the DJI App Key to open encrypted logs")
 }
 
 /// What the app's menu was asked

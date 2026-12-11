@@ -63,8 +63,6 @@ pub struct Settings {
     pub key_checking: bool,
     /// Why the key typed wasn't kept
     pub key_problem: Option<String>,
-    /// Why the window opened: a log waiting for its keys
-    pub note: Option<String>,
     /// The Mapbox token, kept between launches: the map is Mapbox's with it, the viewer's own
     /// without
     pub mapbox: Option<String>,
@@ -196,7 +194,6 @@ pub fn ui(settings: &mut Settings, values: Values<'_>, ctx: &egui::Context) -> O
         });
     if response.should_close() {
         settings.open = false;
-        settings.note = None;
     }
     action
 }
@@ -398,19 +395,16 @@ fn map(ui: &mut Ui, settings: &mut Settings, hints: &mut bool) -> Option<Action>
 
 fn key_page(ui: &mut Ui, settings: &mut Settings, key: &KeyState, busy: bool) -> Option<Action> {
     let mut action = None;
-    if let Some(note) = &settings.note {
-        notice(ui, note);
-        ui.add_space(16.0);
-    }
     group(ui, "Encrypted logs", |ui| {
-        ui.label(
-            egui::RichText::new(
-                "Logs of version 13 and later, written by the recent DJI apps, are encrypted. \
-                 Their keys come from DJI, fetched with an API key that DJI gives for free: \
-                 create an app of type Open API on DJI Developer, then copy its App Key.",
-            )
-            .color(theme::ink_2()),
-        );
+        let text = |text: &str| egui::RichText::new(text).color(theme::ink_2());
+        ui.label(text(
+            "Flight logs from recent DJI apps are encrypted and need a DJI App Key to open.",
+        ));
+        ui.add_space(8.0);
+        ui.label(text(
+            "To get one for free, create an app of type Open API on DJI Developer, then copy \
+             its App Key.",
+        ));
         ui.add_space(4.0);
         ui.hyperlink_to(
             egui::RichText::new("Open DJI Developer").color(theme::accent()),
@@ -580,17 +574,6 @@ fn set_line(ui: &mut Ui, text: &str, remove: Option<&str>) -> bool {
         })
     })
     .inner
-}
-
-fn notice(ui: &mut Ui, text: &str) {
-    Frame::new()
-        .fill(theme::warning().gamma_multiply(0.12))
-        .corner_radius(CornerRadius::same(theme::CONTROL_RADIUS))
-        .inner_margin(Margin::symmetric(10, 8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(egui::RichText::new(text).color(theme::warning()));
-        });
 }
 
 #[cfg(test)]

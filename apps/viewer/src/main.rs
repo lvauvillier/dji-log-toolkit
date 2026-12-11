@@ -4,6 +4,7 @@ mod about;
 mod app;
 mod files;
 mod key;
+mod key_needed;
 mod logo;
 #[cfg(target_os = "macos")]
 mod menu;

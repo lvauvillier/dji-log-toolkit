@@ -60,6 +60,8 @@ pub struct ViewerApp {
     pub renderer: String,
     /// A log opened without its keys: it opens again once a key is set
     waiting: Option<Source>,
+    /// The dialog of the log that waits: why, or none when no key is set
+    pub key_needed: Option<Option<String>>,
     jobs: Jobs<Done>,
     /// Where to put the playhead once the flight is open
     open_at: Option<f64>,
@@ -225,6 +227,7 @@ impl ViewerApp {
             about: false,
             renderer: crate::about::renderer(cc.wgpu_render_state.as_ref()),
             waiting: None,
+            key_needed: None,
             jobs: Jobs::new(&cc.egui_ctx),
             open_at: None,
             flight_name: None,
@@ -246,6 +249,12 @@ impl ViewerApp {
         }
         app.jobs.spawn(async { Done::KeyLoaded(key::load().await) });
         app
+    }
+
+    /// Gives up the log that waited for its keys
+    pub fn cancel_waiting(&mut self) {
+        self.key_needed = None;
+        self.waiting = None;
     }
 
     /// Opens the settings
@@ -432,7 +441,6 @@ impl ViewerApp {
                     if self.waiting.is_some() {
                         self.settings.open = false;
                     }
-                    self.settings.note = None;
                     self.use_key(key);
                 }
                 Err(error) => self.viewer.toast(error, Tone::Error),
@@ -474,15 +482,16 @@ impl ViewerApp {
                     self.dispatch(Call::new("playback_seek", json!({ "t": t })));
                 }
             }
-            // A log waiting for its keys: the settings say why, and take the key
+            // A log waiting for its keys: a dialog says why, and leads to the key
             ("flight_open", Err(error)) if error.code == ErrorCode::Pending => {
                 self.activity = None;
                 // Kept: it opens again once a key is set, or a better one
                 self.waiting = self.opening.take();
-                // The window is the fix: its cause only
-                self.settings.note = Some(error.message.clone());
-                self.settings.page = crate::settings::Page::Key;
-                self.settings.open = true;
+                // Its own words when DJI was asked, the dialog's when there was no key to ask
+                self.key_needed = Some(match self.key {
+                    KeyState::Set(_) => Some(error.message.clone()),
+                    _ => None,
+                });
                 return;
             }
             ("flight_export", Ok(export)) => {
