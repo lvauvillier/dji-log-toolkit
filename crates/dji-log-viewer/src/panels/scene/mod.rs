@@ -41,6 +41,7 @@ use self::store::{Skin, Sources, Store};
 use super::map::{Basemap, MapCamera, TileServer};
 use crate::theme;
 
+mod coast;
 mod fetch;
 mod flown;
 mod labels;
@@ -208,6 +209,9 @@ pub struct SceneView {
     look: [f32; 2],
     /// While the wheel or a pinch zooms: the height of the land it zooms toward
     zooming: Option<Zooming>,
+    /// The last moves of a pan, and once let go, the pan going on by itself
+    pans: coast::Moves,
+    coast: Option<coast::Coast>,
 }
 
 /// A zoom of the wheel or a pinch, from its first step until it stops for [`ZOOM_END`]
@@ -257,6 +261,8 @@ impl SceneView {
             outside: 1.0,
             look: [0.0; 2],
             zooming: None,
+            pans: coast::Moves::default(),
+            coast: None,
             local: Local::default(),
         }
     }
@@ -587,6 +593,7 @@ fn draw(
             && ui.input(|i| i.smooth_scroll_delta.y != 0.0 || i.zoom_delta() != 1.0);
     if touched && !still {
         view.fly = None;
+        view.coast = None;
         view.moved = true;
     }
     if !fpv {
@@ -627,11 +634,30 @@ fn draw(
         // relief: on the land there once let go, as MapLibre holds its center's
         let delta = response.drag_delta();
         camera.pan(delta.x, delta.y, size.y);
+        view.pans.record(ui.input(|i| i.time), [delta.x, delta.y]);
     } else if response.drag_stopped() {
-        target_on_land(camera);
+        // A pan goes on by itself, as fast as it went at the end, slowing down to a stop; the
+        // target on the land once it is over. Never as far as the horizon up the view, as
+        // tilted as it is shown.
+        let shown = view.shown.map_or(camera.pitch, |shown| shown.pitch).min(TOP);
+        let horizon = shown.tan() / (flight_scene::FOV_Y / 2.0).tan() * size.y / 2.0;
+        view.coast = view.pans.release(ui.input(|i| i.time), horizon);
+        if view.coast.is_none() {
+            target_on_land(camera);
+        }
         // Let go near the top: the top, a 2D map
         if camera.pitch > TOP - SNAP {
             camera.pitch = TOP;
+        }
+    }
+    if let (Some(coast), false) = (&mut view.coast, still || fpv) {
+        let (step, over) = coast.step(ui.input(|i| i.time));
+        camera.pan(step[0], step[1], size.y);
+        if over {
+            view.coast = None;
+            target_on_land(camera);
+        } else {
+            ui.ctx().request_repaint();
         }
     }
     let limits = (NEAREST, farthest);
@@ -666,6 +692,7 @@ fn draw(
         view.fit = true;
     }
     if std::mem::take(&mut view.fit) {
+        view.coast = None;
         view.fly = Some(Fly {
             started: None,
             from: *camera,
