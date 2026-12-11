@@ -176,8 +176,16 @@ fn hazed(rgb: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
     if (strength <= 0.0) {
         return rgb;
     }
-    let far = length(world);
-    let through = air_through(world / far, far);
+    // On the globe, a cell of a coarse tile is flat: its middle dips under the sphere, by
+    // kilometers for the tiles of the first zooms, drawn while the sharper ones come, and seen
+    // through so much more air its cells would show as a grid. Under the sphere, the point of
+    // the land as high as the sphere instead.
+    let from_center = u.eye.xyz + vec3<f32>(0.0, 0.0, u.eye.w);
+    let at = from_center + world;
+    let lifted = at * max(u.eye.w / length(at), 1.0) - from_center;
+    let seen = mix(world, lifted, clamp(u.globe.x, 0.0, 1.0));
+    let far = length(seen);
+    let through = air_through(seen / far, far);
     let haze = strength * (1.0 - exp(-through / AIR_LAND));
     return mix(rgb, air_tint(through), haze);
 }
