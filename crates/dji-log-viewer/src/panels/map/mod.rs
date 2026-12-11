@@ -171,8 +171,9 @@ impl TileServer {
     /// Esri's World Imagery, free to use with its credit
     pub fn esri_world_imagery() -> Self {
         TileServer {
-            // Rows before columns
-            url: "https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}".into(),
+            // Rows before columns. Where it has no image, a 404 rather than its grey tile that
+            // says "Map data not yet available": the tile of a lower zoom is drawn there instead
+            url: "https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}?blankTile=false".into(),
             credit: "Esri, Maxar, Earthstar Geographics, and the GIS User Community".into(),
             credit_url: "https://www.esri.com/en-us/legal/terms/full-master-agreement".into(),
             tile_size: 256,
@@ -770,7 +771,7 @@ mod tests {
     #[test]
     fn a_server_puts_the_tile_in_its_url() {
         let url = TileServer::esri_world_imagery().tile_url(7, 3, 5);
-        assert!(url.ends_with("/tile/7/5/3"), "{url}");
+        assert!(url.ends_with("/tile/7/5/3?blankTile=false"), "{url}");
     }
 
     #[test]
