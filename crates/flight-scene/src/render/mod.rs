@@ -11,7 +11,7 @@ mod map;
 mod pipelines;
 mod view;
 
-pub use frame::{Frame, LandPiece, Pose, Sky, Style, TrackShown};
+pub use frame::{FlightLayer, Frame, LandPiece, Pose, Sky, Style, TrackShown};
 pub use map::MAP_TILE;
 use view::View;
 

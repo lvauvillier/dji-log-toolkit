@@ -29,14 +29,14 @@ use std::sync::Arc;
 use egui::{CursorIcon, PointerButton, Pos2, Rect, Sense, Ui};
 use flight_model::FlightLog;
 use flight_scene::camera::TOP;
-use flight_scene::geo::{mercator, Local, TileId};
+use flight_scene::geo::{mercator, Local};
 use flight_scene::math;
 use flight_scene::tiles::Sight;
 use flight_scene::vector::style::Palette;
-use flight_scene::{Frame, OrbitCamera, PathPoint, Renderer, Track, TrackShown};
+use flight_scene::{FlightLayer, Frame, OrbitCamera, PathPoint, Renderer, Track, TrackShown};
 
 use self::flown::Flown;
-use self::store::{Skin, Sources, Store, ALONG_ZOOM};
+use self::store::{Skin, Sources, Store};
 use super::map::{Basemap, MapCamera, TileServer};
 use crate::theme;
 
@@ -157,19 +157,12 @@ pub struct SceneView {
     /// The tiles of the land around the camera, and its buildings, each with how far it has
     /// risen since it came, from 0 to 1
     store: Store,
-    /// The flight shown, and where it is: none without a position
-    flight: Option<Arc<FlightLog>>,
-    flown: Option<Arc<Flown>>,
-    /// The height of its takeoff above the sea, once the land there came: the flight is drawn
-    /// from then, placed once
-    takeoff: Option<f32>,
-    /// The tiles of land kept along its track, for the key of the track they are under
-    along: (u64, Vec<TileId>),
+    /// The flight opened, and its layer over the map: none without a position
+    opened: Option<Arc<FlightLog>>,
+    flight: Option<Flown>,
     /// Whether the user moved the camera since the flight was opened: else it flies to the
     /// flight once it is drawn
     moved: bool,
-    /// The track in the scene, for the key of what it was built from
-    track: Option<(u64, Arc<Track>)>,
     camera: Option<OrbitCamera>,
     /// The frame the cameras are in: around where the camera looked at the start of the frame,
     /// set there again each frame, so that the scene is measured at the scale of where the view
@@ -222,12 +215,9 @@ impl SceneView {
             risen: 1.0,
             basemap: Basemap::default(),
             store: Store::new(ctx),
+            opened: None,
             flight: None,
-            flown: None,
-            takeoff: None,
-            along: (0, Vec::new()),
             moved: false,
-            track: None,
             camera: None,
             mode: MapCamera::default(),
             applied: MapCamera::default(),
@@ -375,7 +365,9 @@ impl SceneView {
 
     /// Whether the ground of the flight, tiles or buildings are on their way
     pub fn is_loading(&self) -> bool {
-        self.flown.is_some() && self.takeoff.is_none()
+        self.flight
+            .as_ref()
+            .is_some_and(|flight| flight.takeoff().is_none())
             || self.store.is_busy()
             || self.is_moving()
             || self.glide.is_some()
@@ -460,84 +452,56 @@ pub struct Input<'a> {
 
 /// Draws the scene in `rect`; gives the time of the track's point the user clicked
 pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Option<f64> {
-    let flight = input.flight;
-    if !view.flight.as_ref().is_some_and(|f| Arc::ptr_eq(f, flight)) {
-        view.flight = Some(flight.clone());
-        view.flown = Flown::of(flight).map(Arc::new);
-        view.takeoff = None;
-        view.along = (0, Vec::new());
+    if !view
+        .opened
+        .as_ref()
+        .is_some_and(|f| Arc::ptr_eq(f, input.flight))
+    {
+        view.opened = Some(input.flight.clone());
+        view.flight = Flown::of(input.flight);
         view.moved = false;
-        view.track = None;
         view.camera = None;
         view.store.forget_along();
     }
     let response = ui.allocate_rect(rect, Sense::click_and_drag());
     let painter = ui.painter().with_clip_rect(rect);
-    let Some(flown) = view.flown.clone() else {
+    // The flight out of the view while it is drawn, back after
+    let Some(mut flight) = view.flight.take() else {
         painter.rect_filled(rect, 0.0, theme::bg());
         overlay::note(&painter, rect, "No 3D view: the log has no position");
         return None;
     };
+    let picked = draw(ui, view, &mut flight, rect, input, &response, &painter);
+    view.flight = Some(flight);
+    picked
+}
 
-    // The land along the track, whatever the view: the takeoff's first
-    if view.along.0 != input.path_key || view.along.1.is_empty() {
-        let points = (input.path)();
-        let takeoff = mercator(flown.takeoff.0, flown.takeoff.1);
-        let world = std::iter::once([takeoff.0, takeoff.1]).chain(
-            points
-                .iter()
-                .filter(|p| p.lat.is_finite() && p.lon.is_finite())
-                .map(|p| {
-                    let (x, y) = mercator(p.lat, p.lon);
-                    [x, y]
-                }),
-        );
-        view.along = (input.path_key, flown::tiles_under(world, ALONG_ZOOM));
+/// Draws the map and the flight over it; gives the time of the track's point the user clicked
+fn draw(
+    ui: &mut Ui,
+    view: &mut SceneView,
+    flight: &mut Flown,
+    rect: Rect,
+    input: &Input,
+    response: &egui::Response,
+    painter: &egui::Painter,
+) -> Option<f64> {
+    // The land along the track, whatever the view; once the takeoff's came, the flight is
+    // drawn, and the camera flies to it, unless the user moved it
+    let placed = flight.keep_land(
+        &mut view.store,
+        view.elevation.as_ref(),
+        input.path_key,
+        input.path,
+    );
+    if placed && view.camera.is_some() && !view.moved {
+        view.fit = true;
     }
-    view.store
-        .keep_along(&view.along.1, view.elevation.as_ref());
-    // The takeoff's height, once its land came: the flight's heights are above it. Placed once,
-    // so that the flight doesn't jump; the camera flies to it then, unless the user moved it.
-    if view.takeoff.is_none() {
-        let (x, y) = mercator(flown.takeoff.0, flown.takeoff.1);
-        view.takeoff = view.store.land_along([x, y]);
-        if view.takeoff.is_some() && view.camera.is_some() && !view.moved {
-            view.fit = true;
-        }
-    }
-    let takeoff = view.takeoff;
-
-    // The land at a place of the world, as drawn; until it came, the takeoff's height, a guess
-    // for what stands on it out of the view
-    let store = &view.store;
-    let land = |world: [f64; 2]| {
-        store
-            .land_at(world)
-            .unwrap_or(takeoff.unwrap_or_default())
-    };
-    // The track on the land, placed again as the land drawn changes; none until the takeoff's
-    // height is known
-    let key = input.path_key ^ store.revision().rotate_left(29) ^ u64::from(takeoff.is_some());
-    let track = match &view.track {
-        Some((built, track)) if *built == key => track.clone(),
-        _ => {
-            let track = Arc::new(match takeoff {
-                Some(height) => Track::new(flown.local(), height, &(input.path)(), &|lat, lon| {
-                    let (x, y) = mercator(lat, lon);
-                    land([x, y])
-                }),
-                None => Track {
-                    origin: flown.local(),
-                    points: Vec::new(),
-                },
-            });
-            view.track = Some((key, track.clone()));
-            track
-        }
-    };
+    let track = flight.track(&view.store, input.path_key, input.path);
+    let flight = &*flight;
     // A new camera in the flight's frame; else the frame where the camera looks
     if view.camera.is_none() {
-        view.local = flown.local();
+        view.local = flight.local();
     }
     view.follow_camera();
     let local = view.local;
@@ -547,7 +511,7 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
     // The whole track, or the flight's area until it is drawn: tilted, or straight down as a
     // 2D map
     let whole = |flat: bool| {
-        let mut camera = fit(&local, &flown, &track, &land_under);
+        let mut camera = fit(&local, flight, &track, &land_under);
         if flat {
             camera.pitch = TOP;
         }
@@ -712,25 +676,23 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
     }
 
-    // The land at a place of the world, as drawn; until it came, the takeoff's height
-    let ground_at = |world: [f64; 2]| {
-        view.store
-            .land_at(world)
-            .unwrap_or(takeoff.unwrap_or_default())
-    };
-    // The flight, once it is placed on the land
-    let mut aircraft = takeoff.and_then(|height| {
-        look::pose_at(&local, &track, height, &ground_at, flight, input.playhead)
-    });
-    let home = takeoff.and_then(|_| look::home_at(&local, &ground_at, flight, input.playhead));
+    // The flight at the playhead, once it is placed on the land: in its track's frame for
+    // its layer, in the view's for the camera
+    let mut pose = flight.pose(&view.store, &track, input.playhead);
+    let home = flight.home(&view.store, &track, input.playhead);
     // The nearby obstacles as arcs of the aircraft, but from its own camera
     let obstacles = input
         .obstacles
         .filter(|_| view.mode != MapCamera::Fpv)
-        .map(|units| (units, look::obstacles_at(flight, input.playhead)));
-    if let (Some(pose), Some((_, sides))) = (&mut aircraft, &obstacles) {
+        .map(|units| (units, look::obstacles_at(&flight.log, input.playhead)));
+    if let (Some(pose), Some((_, sides))) = (&mut pose, &obstacles) {
         pose.obstacles = sides.map(|side| side.map(|(_, color)| color.to_srgba_unmultiplied()));
     }
+    let into_view = local.place(&track.origin);
+    let aircraft = pose.map(|mut pose| {
+        pose.position = into_view.apply(pose.position);
+        pose
+    });
     if view.applied != view.mode {
         // The camera of the new mode, from where the old one left it, the view easing there.
         // The free camera stays where the view is: nothing to ease, and easing between two
@@ -902,9 +864,13 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
         input.shown
     };
     let frame = Frame {
-        // Not in its own camera's view
-        aircraft: aircraft.filter(|_| !inside),
-        home,
+        flight: Some(FlightLayer {
+            track: track.clone(),
+            shown,
+            // Not in its own camera's view
+            aircraft: pose.filter(|_| !inside),
+            home,
+        }),
         fog: Some(fog),
         local,
         map,
@@ -920,8 +886,6 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
             })
             .filter(|(_, risen)| *risen > 0.0)
             .collect(),
-        track: track.clone(),
-        shown,
         camera,
         size: pixels,
         style: {
@@ -951,7 +915,7 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
         };
         let now = ui.input(|i| i.time);
         let fading = view.labels.draw(
-            &painter, rect, &camera, &local, &height, fog, palette, &names, now,
+            painter, rect, &camera, &local, &height, fog, palette, &names, now,
         );
         if fading {
             ui.ctx().request_repaint();
@@ -960,15 +924,13 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
 
     // The distances of the nearby obstacles, by their arcs
     if let (Some((units, sides)), Some(pose), false) = (obstacles, aircraft, inside) {
-        overlay::obstacles(ui, &painter, rect, &camera, &pose, &sides, units);
+        overlay::obstacles(ui, painter, rect, &camera, &pose, &sides, units);
     }
 
     // The manned aircraft around
-    if let (Some(units), Some(height)) = (input.traffic, takeoff) {
-        let planes = traffic::planes(flight, input.playhead);
-        traffic::draw(
-            ui, &painter, rect, &camera, &local, height, &planes, units,
-        );
+    if let (Some(units), Some(height)) = (input.traffic, flight.takeoff()) {
+        let planes = traffic::planes(&flight.log, input.playhead);
+        traffic::draw(ui, painter, rect, &camera, &local, height, &planes, units);
     }
 
     let pointer = response

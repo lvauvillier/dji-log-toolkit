@@ -44,8 +44,19 @@ impl Renderer {
             Mat4::translation(math::between(eye, [x, y, 0.0])).mul(&Mat4::scaling([k, k, 1.0]))
         };
         let from_eye = |origin: &Local| placed(frame.local.place(origin));
-        // The track, in the flight's frame
-        let flown = from_eye(&frame.track.origin);
+        // The flight, in the frame of its track: the aircraft and the home point moved into
+        // the camera's
+        let layer = frame.flight.as_ref();
+        let flown = layer.map_or(Mat4::IDENTITY, |layer| from_eye(&layer.track.origin));
+        let into_view = |layer: &super::frame::FlightLayer, at: Vec3| {
+            frame.local.place(&layer.track.origin).apply(at)
+        };
+        let aircraft = layer.and_then(|layer| {
+            let mut pose = layer.aircraft?;
+            pose.position = into_view(layer, pose.position);
+            Some(pose)
+        });
+        let home = layer.and_then(|layer| Some(into_view(layer, layer.home?)));
         // Meters per pixel at a distance, so that a model keeps its size on the screen
         let per_pixel = |at: Vec3| {
             let distance = math::length(camera.from_eye(at)).max(0.1);
@@ -139,7 +150,7 @@ impl Renderer {
             write(&gpu.slot, lit);
         }
         let mut draw_aircraft = None;
-        if let Some(pose) = frame.aircraft {
+        if let Some(pose) = aircraft {
             let k = per_pixel(pose.position) * style.model_pixels;
             let model = Mat4::translation(camera.from_eye(pose.position))
                 .mul(&Mat4::rotation_z(-pose.yaw))
@@ -183,7 +194,7 @@ impl Renderer {
                 draw_aircraft = Some(false);
             }
         }
-        if let Some(home) = frame.home {
+        if let Some(home) = home {
             let k = per_pixel(home) * style.model_pixels * 1.6;
             let model = Mat4::translation(camera.from_eye(home)).mul(&Mat4::scaling([k, k, k]));
             write(&slots.home, uniforms(model, none, 0.0));
@@ -215,8 +226,7 @@ impl Renderer {
             write(&slots.sky, uniforms(basis, linear(sky.zenith), 0.0));
         }
 
-        let (Some(target), Some(track), Some(models)) = (&view.target, &view.track, &view.models)
-        else {
+        let (Some(target), Some(models)) = (&view.target, &view.models) else {
             return;
         };
         let [r, g, b, a] = linear(style.background);
@@ -273,12 +283,14 @@ impl Renderer {
             terrain.mesh.draw(&mut pass, u32::MAX);
         }
 
-        let shown = match frame.shown {
-            TrackShown::All => Some((track, u32::MAX)),
-            TrackShown::Until(t) => Some((track, track.of.segments_until(Some(t)) as u32)),
-            TrackShown::Trail { .. } => view.trail.as_ref().map(|t| (&t.gpu, u32::MAX)),
-            TrackShown::Hidden => None,
-        };
+        let shown = layer
+            .zip(view.track.as_ref())
+            .and_then(|(layer, track)| match layer.shown {
+                TrackShown::All => Some((track, u32::MAX)),
+                TrackShown::Until(t) => Some((track, track.of.segments_until(Some(t)) as u32)),
+                TrackShown::Trail { .. } => view.trail.as_ref().map(|t| (&t.gpu, u32::MAX)),
+                TrackShown::Hidden => None,
+            });
         if let Some((track, segments)) = shown {
             let count = segments.saturating_mul(6);
             pass.set_pipeline(&self.casing);
@@ -290,7 +302,7 @@ impl Renderer {
         }
 
         pass.set_pipeline(&self.solid);
-        if frame.home.is_some() {
+        if home.is_some() {
             pass.set_bind_group(0, &slots.home.group, &[]);
             models.home.draw(&mut pass, u32::MAX);
         }
@@ -346,7 +358,7 @@ impl Renderer {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        if let (Some(pose), true) = (frame.aircraft, draw_aircraft.is_some()) {
+        if let (Some(pose), true) = (aircraft, draw_aircraft.is_some()) {
             let pipelines = if pose.ghost {
                 vec![&self.ghost_depth, &self.ghost]
             } else {

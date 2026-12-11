@@ -266,7 +266,9 @@ mod tests {
 
     /// Land at 1000 meters, rising to the east, under a takeoff at 1000 meters
     fn track(path: &[PathPoint]) -> Track {
-        Track::new(local(), 1000.0, path, &|_, lon| 1000.0 + (lon - 6.0) as f32 * 1000.0)
+        Track::new(local(), 1000.0, path, &|_, lon| {
+            1000.0 + (lon - 6.0) as f32 * 1000.0
+        })
     }
     use crate::mesh::quad_indices;
 
@@ -280,17 +282,15 @@ mod tests {
             color: [255, 0, 0, 255],
             breaks,
         };
-        let track = track(
-            &[
-                point(0.0, 6.001, true),
-                point(1.0, 6.002, false),
-                point(2.0, 6.003, true),
-                PathPoint {
-                    lat: f64::NAN,
-                    ..point(3.0, 6.0, false)
-                },
-            ],
-        );
+        let track = track(&[
+            point(0.0, 6.001, true),
+            point(1.0, 6.002, false),
+            point(2.0, 6.003, true),
+            PathPoint {
+                lat: f64::NAN,
+                ..point(3.0, 6.0, false)
+            },
+        ]);
         assert_eq!(track.points.len(), 3);
         assert_eq!(track.segments_until(None), 2);
         assert_eq!(track.segments_until(Some(1.5)), 1);

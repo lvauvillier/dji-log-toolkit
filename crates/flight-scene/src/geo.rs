@@ -360,7 +360,10 @@ mod tests {
         let [east, north] = track.to_local(45.012, 6.025);
         let p = placed.wide([east as f32, north as f32, 300.0]);
         let q = view.to_local(45.012, 6.025);
-        assert!((p[0] - q[0]).abs() < 1e-3 && (p[1] - q[1]).abs() < 1e-3, "{p:?} {q:?}");
+        assert!(
+            (p[0] - q[0]).abs() < 1e-3 && (p[1] - q[1]).abs() < 1e-3,
+            "{p:?} {q:?}"
+        );
         assert_eq!(p[2], 300.0);
         // Farther north, where Mercator stretches the land more, a meter of its own is a little
         // more of the view's

@@ -15,7 +15,7 @@ use crate::vector::style::Palette;
 /// The aircraft at a time: where it is and how it is turned, in radians
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pose {
-    /// In the frame's frame, its height above the sea
+    /// In the frame of its flight's track, its height above the sea
     pub position: Vec3,
     /// The height of the land under it, above the sea
     pub floor: f32,
@@ -137,11 +137,31 @@ impl LandPiece {
     }
 }
 
+/// A flight in the scene, drawn over the map: its track, the aircraft and its home point, all
+/// in the frame of its track, wherever the view is
+#[derive(Debug, Clone)]
+pub struct FlightLayer {
+    pub track: Arc<Track>,
+    pub shown: TrackShown,
+    pub aircraft: Option<Pose>,
+    /// The home point, on the ground
+    pub home: Option<Vec3>,
+}
+
+impl FlightLayer {
+    fn same(&self, other: &FlightLayer) -> bool {
+        Arc::ptr_eq(&self.track, &other.track)
+            && self.shown == other.shown
+            && self.aircraft == other.aircraft
+            && self.home == other.home
+    }
+}
+
 /// What a view draws in a frame
 #[derive(Debug, Clone)]
 pub struct Frame {
-    /// The frame the camera, the aircraft and the home point are in: around where the camera
-    /// looks. The land, the buildings and the track each have their own, placed in it.
+    /// The frame the camera is in: around where it looks. The land, the buildings and the
+    /// flight each have their own, placed in it.
     pub local: Local,
     /// The land as a map in a palette: its parts are the map's, and the buildings take the
     /// map's color
@@ -151,14 +171,11 @@ pub struct Frame {
     /// The buildings, as they come, each set with how far it has risen: from 0, flat on the
     /// ground, to 1, at its heights
     pub buildings: Vec<(Arc<Buildings>, f32)>,
-    pub track: Arc<Track>,
-    pub shown: TrackShown,
+    /// The flight over the map; none: the map alone
+    pub flight: Option<FlightLayer>,
     pub camera: OrbitCamera,
     /// Pixels
     pub size: [u32; 2],
-    pub aircraft: Option<Pose>,
-    /// The home point, on the ground, in the frame's frame
-    pub home: Option<Vec3>,
     /// Meters from the camera's target where the land starts to fade into the background, and
     /// where it is gone: the horizon
     pub fog: Option<[f32; 2]>,
@@ -178,12 +195,13 @@ impl Frame {
                 .iter()
                 .zip(&other.buildings)
                 .all(|(a, b)| Arc::ptr_eq(&a.0, &b.0) && a.1 == b.1)
-            && Arc::ptr_eq(&self.track, &other.track)
-            && self.shown == other.shown
+            && match (&self.flight, &other.flight) {
+                (Some(a), Some(b)) => a.same(b),
+                (None, None) => true,
+                _ => false,
+            }
             && self.camera == other.camera
             && self.size == other.size
-            && self.aircraft == other.aircraft
-            && self.home == other.home
             && self.fog == other.fog
             && self.style == other.style
     }

@@ -15,8 +15,8 @@ use flight_scene::vector::drawing::{Drawing, Label};
 use flight_scene::vector::footprints::footprints as footprints_of;
 use flight_scene::vector::style::Palette;
 use flight_scene::{
-    Buildings, Draped, Footprint, ImageTile, LandPiece, MapTile, OrbitCamera, Site,
-    TileTerrain, MAP_TILE,
+    Buildings, Draped, Footprint, ImageTile, LandPiece, MapTile, OrbitCamera, Site, TileTerrain,
+    MAP_TILE,
 };
 
 use super::fetch::{self, Failure, PARALLEL};
@@ -237,7 +237,10 @@ impl Store {
             max_zoom,
             |id| {
                 self.skin_ready(id, sources)
-                    && matches!(self.heights(id, sources.elevation, cells), Heights::Ready(_))
+                    && matches!(
+                        self.heights(id, sources.elevation, cells),
+                        Heights::Ready(_)
+                    )
             },
             |id| self.terrains.get(&id).map(|(terrain, _)| terrain.heights),
         );
@@ -602,10 +605,8 @@ impl Store {
             .filter_map(|id| {
                 let tiles = f64::from(1u32 << id.z);
                 let [w, n] = local.from_world([f64::from(id.x) / tiles, f64::from(id.y) / tiles]);
-                let [e, s] = local.from_world([
-                    f64::from(id.x + 1) / tiles,
-                    f64::from(id.y + 1) / tiles,
-                ]);
+                let [e, s] =
+                    local.from_world([f64::from(id.x + 1) / tiles, f64::from(id.y + 1) / tiles]);
                 let dx = target[0] - target[0].clamp(w, e);
                 let dy = target[1] - target[1].clamp(s, n);
                 let away = dx.hypot(dy) as f32;

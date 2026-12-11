@@ -66,11 +66,10 @@ pub(super) fn style(pixels_per_point: f32) -> Style {
     }
 }
 
-/// The aircraft at a time, in the frame of the view: on the track, smoothed as it is; a ghost
+/// The aircraft at a time, in the frame of the track: on the track, smoothed as it is; a ghost
 /// where the log lost it, between the points around the break. `takeoff` is the height of the
 /// takeoff above the sea, and `land` the land's at a place of the world.
 pub(super) fn pose_at(
-    local: &Local,
     track: &Track,
     takeoff: f32,
     land: &dyn Fn([f64; 2]) -> f32,
@@ -93,16 +92,14 @@ pub(super) fn pose_at(
             let world = track
                 .origin
                 .to_world(f64::from(position[0]), f64::from(position[1]));
-            let placed = local.place(&track.origin).apply(position);
-            (placed, land(world))
+            (position, land(world))
         }
         None => {
             let (lat, lon) = (value(Channel::Latitude)?, value(Channel::Longitude)?);
             let (x, y) = mercator(lat, lon);
             let floor = land([x, y]);
-            let height = value(Channel::HeightAboveTakeoff)
-                .map_or(floor, |h| takeoff + h as f32);
-            (local.position(lat, lon, height), floor)
+            let height = value(Channel::HeightAboveTakeoff).map_or(floor, |h| takeoff + h as f32);
+            (track.origin.position(lat, lon, height), floor)
         }
     };
     let angle = |a| value(Channel::Attitude(a)).map_or(0.0, |v| (v as f32).to_radians());

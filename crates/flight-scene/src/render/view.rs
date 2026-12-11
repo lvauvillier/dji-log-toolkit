@@ -228,29 +228,37 @@ impl View {
         if !self.target.as_ref().is_some_and(|t| t.size == size) {
             self.target = Some(renderer.target(device, size));
         }
-        if !self
-            .track
-            .as_ref()
-            .is_some_and(|t| Arc::ptr_eq(&t.of, &frame.track))
-        {
-            self.track = Some(TrackGpu::new(
-                device,
-                frame.track.clone(),
-                frame.style.curtain,
-            ));
-        }
-        if let TrackShown::Trail { now, seconds } = frame.shown {
-            let key = (
-                Arc::as_ptr(&frame.track) as usize,
-                now.to_bits(),
-                seconds.to_bits(),
-            );
-            if !self.trail.as_ref().is_some_and(|t| t.key == key) {
-                let trail = Arc::new(frame.track.trail(now, seconds));
-                self.trail = Some(TrailGpu {
-                    key,
-                    gpu: TrackGpu::new(device, trail, frame.style.curtain),
-                });
+        match &frame.flight {
+            Some(flight) => {
+                if !self
+                    .track
+                    .as_ref()
+                    .is_some_and(|t| Arc::ptr_eq(&t.of, &flight.track))
+                {
+                    self.track = Some(TrackGpu::new(
+                        device,
+                        flight.track.clone(),
+                        frame.style.curtain,
+                    ));
+                }
+                if let TrackShown::Trail { now, seconds } = flight.shown {
+                    let key = (
+                        Arc::as_ptr(&flight.track) as usize,
+                        now.to_bits(),
+                        seconds.to_bits(),
+                    );
+                    if !self.trail.as_ref().is_some_and(|t| t.key == key) {
+                        let trail = Arc::new(flight.track.trail(now, seconds));
+                        self.trail = Some(TrailGpu {
+                            key,
+                            gpu: TrackGpu::new(device, trail, frame.style.curtain),
+                        });
+                    }
+                }
+            }
+            None => {
+                self.track = None;
+                self.trail = None;
             }
         }
         let style = &frame.style;
