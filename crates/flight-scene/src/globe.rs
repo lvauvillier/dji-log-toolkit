@@ -1,0 +1,182 @@
+//! The globe: the scene on a sphere when the camera is far, as MapLibre's globe draws its tiles
+//! with the vertical perspective at low zooms and turns into Mercator between zooms 11 and 12.
+//!
+//! The sphere is laid out in the frame of the view: east, north and up from the place the frame
+//! is around, the center of the Earth `EARTH_RADIUS` meters under it. There a meter of the
+//! sphere is a meter of Mercator at the place, as MapLibre scales its globe so that zoom levels
+//! match at the center: near the place the two coincide, and the same camera looks at both.
+//! Between them, a point is drawn a share of the way from where Mercator puts it to where the
+//! sphere does.
+
+use std::f64::consts::PI;
+
+use crate::camera::OrbitCamera;
+use crate::geo::{mercator_inverse, Local, EARTH_RADIUS};
+use crate::math::{self, DVec3, Vec3};
+
+/// The zooms of a map of tiles of 512 pixels between which the sphere turns into Mercator, as
+/// MapLibre's globe does
+pub const ZOOMS: (f64, f64) = (11.0, 12.0);
+
+/// How far the view is from Mercator, at 0, to the sphere, at 1, for a camera whose target is
+/// seen at `meters_per_point` in `local`, the frame around it: from the zoom the same scale has
+/// on a map of tiles of 512 points
+pub fn transition(local: &Local, meters_per_point: f32) -> f32 {
+    let zoom = (local.meters() / (512.0 * f64::from(meters_per_point).max(1e-6))).log2();
+    ((ZOOMS.1 - zoom) / (ZOOMS.1 - ZOOMS.0)).clamp(0.0, 1.0) as f32
+}
+
+/// The globe of a view: its frame, and how far it is from Mercator to the sphere
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Globe {
+    pub local: Local,
+    /// From 0, Mercator, to 1, the sphere
+    pub transition: f32,
+}
+
+impl Globe {
+    /// Mercator alone
+    pub fn flat(local: Local) -> Self {
+        Globe {
+            local,
+            transition: 0.0,
+        }
+    }
+
+    /// Where a point of the view's frame, in Mercator, is drawn: on the sphere, as far as the
+    /// view has turned into it
+    pub fn bend(&self, point: DVec3) -> DVec3 {
+        if self.transition <= 0.0 {
+            return point;
+        }
+        let on_sphere = self.on_sphere(point);
+        let k = f64::from(self.transition);
+        [0, 1, 2].map(|i| point[i] + (on_sphere[i] - point[i]) * k)
+    }
+
+    /// [`Globe::bend`] of a point in single precision
+    pub fn bend_f32(&self, point: Vec3) -> Vec3 {
+        self.bend(math::wide(point)).map(|v| v as f32)
+    }
+
+    /// Whether a point of the view's frame is on the camera's side of the sphere: always, in
+    /// Mercator, or until the view is mostly the sphere, as MapLibre hides the far side only
+    /// in the last part of its transition
+    pub fn faces(&self, camera: &OrbitCamera, point: DVec3) -> bool {
+        if self.transition <= 0.5 {
+            return true;
+        }
+        let eye = camera.eye();
+        let center = [0.0, 0.0, -EARTH_RADIUS];
+        let p = sub(self.on_sphere(point), center);
+        let e = sub(eye, center);
+        let (lp, le) = (length(p), length(e));
+        if lp == 0.0 || le == 0.0 {
+            return true;
+        }
+        // On the camera's side of the plane through the horizon it sees
+        let cos = (p[0] * e[0] + p[1] * e[1] + p[2] * e[2]) / (lp * le);
+        cos >= EARTH_RADIUS / le - 1e-6
+    }
+
+    /// Where a point of the view's frame is on a view of that size, from its top-left corner,
+    /// as drawn; none behind the camera or on the far side of the sphere
+    pub fn project(&self, camera: &OrbitCamera, point: Vec3, size: [f32; 2]) -> Option<[f32; 2]> {
+        let wide = math::wide(point);
+        if !self.faces(camera, wide) {
+            return None;
+        }
+        camera.project(self.bend_f32(point), size)
+    }
+
+    /// Where a point of the view's frame, in Mercator, is on the sphere, in the same frame
+    fn on_sphere(&self, point: DVec3) -> DVec3 {
+        let [x, y] = self.local.to_world(point[0], point[1]);
+        let (lat, _) = mercator_inverse(x, y);
+        let (lat0, _) = mercator_inverse(self.local.world()[0], self.local.world()[1]);
+        let (sin_lat, cos_lat) = lat.to_radians().sin_cos();
+        let (sin0, cos0) = lat0.to_radians().sin_cos();
+        let (sin_dl, cos_dl) = ((x - self.local.world()[0]) * 2.0 * PI).sin_cos();
+        let east = cos_lat * sin_dl;
+        let north = cos0 * sin_lat - sin0 * cos_lat * cos_dl;
+        let up = cos0 * cos_lat * cos_dl + sin0 * sin_lat;
+        let r = EARTH_RADIUS + point[2];
+        [east * r, north * r, up * r - EARTH_RADIUS]
+    }
+
+    /// The uniforms the shaders bend with: how far the view is on the sphere, the sine and
+    /// cosine of the latitude of its frame, and its frame's place east on the world's square
+    pub(crate) fn uniform(&self) -> [f32; 4] {
+        let [x, y] = self.local.world();
+        let (lat, _) = mercator_inverse(x, y);
+        let (sin, cos) = lat.to_radians().sin_cos();
+        [self.transition, sin as f32, cos as f32, x as f32]
+    }
+}
+
+fn sub(a: DVec3, b: DVec3) -> DVec3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn length(v: DVec3) -> f64 {
+    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_view_turns_into_the_sphere_as_maplibre_between_zooms_11_and_12() {
+        let local = Local::new(45.0, 6.0);
+        // At zoom z, a point is `meters` / (512 * 2^z) meters
+        let at = |zoom: f64| (local.meters() / (512.0 * 2f64.powf(zoom))) as f32;
+        assert_eq!(transition(&local, at(14.0)), 0.0);
+        assert_eq!(transition(&local, at(12.0)), 0.0);
+        assert!((transition(&local, at(11.5)) - 0.5).abs() < 1e-3);
+        assert_eq!(transition(&local, at(11.0)), 1.0);
+        assert_eq!(transition(&local, at(2.0)), 1.0);
+    }
+
+    #[test]
+    fn near_its_place_the_sphere_is_mercator() {
+        let globe = Globe {
+            local: Local::new(45.0, 6.0),
+            transition: 1.0,
+        };
+        // At the place, and a kilometer away: within a few centimeters, then a few meters
+        let at = globe.bend([0.0, 0.0, 300.0]);
+        assert!(math::length(math::between(at, [0.0, 0.0, 300.0])) < 1e-6);
+        let near = globe.bend([1000.0, -500.0, 0.0]);
+        assert!((near[0] - 1000.0).abs() < 1.0 && (near[1] + 500.0).abs() < 1.0);
+        // Below the plane by the curve of the Earth: about d² / 2R
+        assert!((near[2] + 1_250_000.0 / (2.0 * EARTH_RADIUS)).abs() < 0.05, "{near:?}");
+    }
+
+    #[test]
+    fn far_away_the_land_curves_down_and_its_far_side_is_hidden() {
+        let local = Local::new(0.0, 0.0);
+        let globe = Globe {
+            local,
+            transition: 1.0,
+        };
+        // A quarter of the way round, east: on the horizon of the Earth, at its center's height
+        let [east, north] = local.to_local(0.0, 90.0);
+        let side = globe.bend([east, north, 0.0]);
+        assert!((side[0] - EARTH_RADIUS).abs() < 1.0, "{side:?}");
+        assert!((side[2] + EARTH_RADIUS).abs() < 1.0, "{side:?}");
+        // Seen from far above the place: the near side, not the far one
+        let camera = OrbitCamera::top([0.0; 3], 20_000_000.0);
+        assert!(globe.faces(&camera, [0.0, 0.0, 0.0]));
+        let [east, north] = local.to_local(0.0, 170.0);
+        assert!(!globe.faces(&camera, [east, north, 0.0]));
+        // Half way: half way between
+        let half = Globe {
+            local,
+            transition: 0.5,
+        };
+        let [east, north] = local.to_local(0.0, 90.0);
+        let mid = half.bend([east, north, 0.0]);
+        assert!((mid[0] - (east + EARTH_RADIUS) / 2.0).abs() < 1.0);
+    }
+}

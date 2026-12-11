@@ -28,6 +28,14 @@ struct Uniforms {
     clip: vec4<f32>,
     // The terrain: the area of it its texture covers, the same way
     skin: vec4<f32>,
+    // The frame of what is drawn, to bend it onto the globe: its place on the world's square,
+    // the share of it a meter of the frame is, and 1 if it is bent; 0, already placed
+    origin: vec4<f32>,
+    // How far the view is on the globe, the sine and cosine of the latitude of its frame, and
+    // its frame's place east on the world's square
+    globe: vec4<f32>,
+    // The eye in the view's frame, and the Earth's radius
+    eye: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -50,7 +58,35 @@ fn gamma(rgb: vec3<f32>) -> vec3<f32> {
 // place a vertex is projected: Web Mercator in meters at the camera's scale today; a globe
 // would turn it onto its sphere here.
 fn place(position: vec3<f32>) -> vec4<f32> {
-    return u.model * vec4<f32>(position, 1.0);
+    let flat = u.model * vec4<f32>(position, 1.0);
+    if (u.globe.x <= 0.0 || u.origin.w < 0.5) {
+        return flat;
+    }
+    // On the globe, as MapLibre's: the vertex on the world's square, then on the sphere in the
+    // frame of the view, east, north and up from its place, the Earth's center under it. Its
+    // latitude from `exp` alone, as `atan` and `sin` are off by hundreds of meters on some GPUs.
+    let pi = 3.14159265;
+    let x = u.origin.x + position.x * u.origin.z;
+    let y = u.origin.y - position.y * u.origin.z;
+    let t = exp(pi - y * 2.0 * pi);
+    let sin_lat = (t * t - 1.0) / (t * t + 1.0);
+    let cos_lat = 2.0 * t / (t * t + 1.0);
+    let dl = (x - u.globe.w) * 2.0 * pi;
+    let sin0 = u.globe.y;
+    let cos0 = u.globe.z;
+    let east = cos_lat * sin(dl);
+    let north = cos0 * sin_lat - sin0 * cos_lat * cos(dl);
+    let up = cos0 * cos_lat * cos(dl) + sin0 * sin_lat;
+    let radius = u.eye.w;
+    let sphere = vec3<f32>(east, north, up) * (radius + position.z);
+    // The far side of the globe, once it is mostly the globe: on the eye, where nothing is drawn
+    let from_center = u.eye.xyz + vec3<f32>(0.0, 0.0, radius);
+    if (u.globe.x > 0.5
+        && dot(normalize(sphere), normalize(from_center)) < radius / length(from_center) - 1e-5) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    let bent = vec3<f32>(sphere.xy, (up - 1.0) * radius + up * position.z) - u.eye.xyz;
+    return vec4<f32>(mix(flat.xyz, bent, u.globe.x), 1.0);
 }
 
 // A color faded into the background by its distance from the camera's target: the land ends

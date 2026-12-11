@@ -20,6 +20,7 @@ use egui::{Align2, Color32, FontId, Pos2, Rect};
 use flight_scene::geo::{mercator_inverse, Local, TileId};
 use flight_scene::vector::drawing::{Label, LabelKind};
 use flight_scene::vector::style::Palette;
+use flight_scene::globe::Globe;
 use flight_scene::OrbitCamera;
 
 /// Points kept clear around a name of the map
@@ -91,7 +92,7 @@ impl Labels {
     /// most first, and none over another; the roads' last, each following its road letter by
     /// letter, again and again along a long one, where the road does not turn too sharply.
     /// They fade with the land toward the horizon, between the two distances of `fog` from the
-    /// camera's target. Each stands on the land at the height `height_at` gives there, where it
+    /// camera's target, on the globe as far as `globe` is. Each stands on the land at the height `height_at` gives there, where it
     /// is known. Gives whether to draw again: some are still fading, or wait to be placed.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw(
@@ -99,7 +100,7 @@ impl Labels {
         painter: &egui::Painter,
         rect: Rect,
         camera: &OrbitCamera,
-        local: &Local,
+        globe: &Globe,
         height_at: &dyn Fn(f64, f64) -> Option<f32>,
         fog: [f32; 2],
         palette: Palette,
@@ -136,9 +137,9 @@ impl Labels {
                     continue;
                 }
                 let key = self.key(&label.text, label.kind, cell(*tile, label.at));
-                let place = on_land(local, height_at, *tile, label.at);
+                let place = on_land(&globe.local, height_at, *tile, label.at);
                 let at = place
-                    .and_then(|place| camera.project(place, size))
+                    .and_then(|place| globe.project(camera, place, size))
                     .map(|[x, y]| rect.min + egui::vec2(x, y));
                 let galley = painter.layout_no_wrap(label.text.clone(), font, Color32::WHITE);
                 let covered =
@@ -176,13 +177,13 @@ impl Labels {
             let places: Vec<Option<flight_scene::math::Vec3>> = label
                 .path
                 .iter()
-                .map(|&point| on_land(local, height_at, *tile, point))
+                .map(|&point| on_land(&globe.local, height_at, *tile, point))
                 .collect();
             let points: Vec<Option<Pos2>> = places
                 .iter()
                 .map(|place| {
                     place
-                        .and_then(|place| camera.project(place, size))
+                        .and_then(|place| globe.project(camera, place, size))
                         .map(|[x, y]| rect.min + egui::vec2(x, y))
                 })
                 .collect();

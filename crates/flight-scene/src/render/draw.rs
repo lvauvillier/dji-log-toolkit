@@ -7,7 +7,8 @@ use super::gpu::Slot;
 use super::map::linear;
 use super::view::View;
 use super::{Renderer, Uniforms};
-use crate::geo::{Local, Placement};
+use crate::geo::{Local, Placement, EARTH_RADIUS};
+use crate::globe::Globe;
 use crate::math::{self, Mat4, Vec3};
 use crate::models;
 use crate::tiles::Draped;
@@ -44,6 +45,16 @@ impl Renderer {
             Mat4::translation(math::between(eye, [x, y, 0.0])).mul(&Mat4::scaling([k, k, 1.0]))
         };
         let from_eye = |origin: &Local| placed(frame.local.place(origin));
+        // On the globe as far as the view has turned into it: what has a frame of its own is
+        // bent in the shaders, the aircraft and the home point here
+        let globe = Globe {
+            local: frame.local,
+            transition: frame.globe,
+        };
+        let bent = |origin: &Local| {
+            let [x, y] = frame.local.nearest(origin.world());
+            [x as f32, y as f32, (1.0 / origin.meters()) as f32, 1.0]
+        };
         // The flight, in the frame of its track: the aircraft and the home point moved into
         // the camera's
         let layer = frame.flight.as_ref();
@@ -53,10 +64,22 @@ impl Renderer {
         };
         let aircraft = layer.and_then(|layer| {
             let mut pose = layer.aircraft?;
-            pose.position = into_view(layer, pose.position);
+            let at = into_view(layer, pose.position);
+            if !globe.faces(camera, math::wide(at)) {
+                return None;
+            }
+            pose.position = globe.bend_f32(at);
+            // The stem down to the land under it, as bent
+            let ground = globe.bend_f32([at[0], at[1], pose.floor]);
+            pose.floor = ground[2] + (pose.position[2] - at[2]);
             Some(pose)
         });
-        let home = layer.and_then(|layer| Some(into_view(layer, layer.home?)));
+        let home = layer.and_then(|layer| {
+            let at = into_view(layer, layer.home?);
+            globe
+                .faces(camera, math::wide(at))
+                .then(|| globe.bend_f32(at))
+        });
         // Meters per pixel at a distance, so that a model keeps its size on the screen
         let per_pixel = |at: Vec3| {
             let distance = math::length(camera.from_eye(at)).max(0.1);
@@ -87,6 +110,9 @@ impl Renderer {
             tint: linear(style.imagery_tint),
             clip: [0.0, 0.0, 1.0, 1.0],
             skin: [0.0, 0.0, 1.0, 1.0],
+            origin: [0.0; 4],
+            globe: globe.uniform(),
+            eye: [eye[0] as f32, eye[1] as f32, eye[2] as f32, EARTH_RADIUS as f32],
         };
         let write = |slot: &Slot, u: Uniforms| {
             queue.write_buffer(&slot.buffer, 0, bytemuck::bytes_of(&u));
@@ -104,11 +130,19 @@ impl Renderer {
             }
             u.clip = piece.rect();
             u.skin = piece.skin_rect();
+            u.origin = bent(&piece.terrain.origin);
             write(slot, u);
         }
+        // The track's, bent from its frame
+        let track_origin = layer.map_or([0.0; 4], |layer| bent(&layer.track.origin));
+        let track_uniforms = |color: [f32; 4], width: f32| {
+            let mut u = uniforms(flown, color, width);
+            u.origin = track_origin;
+            u
+        };
         write(
             &slots.curtain,
-            uniforms(flown, [0.0, 0.0, 0.0, style.curtain_shown], 0.0),
+            track_uniforms( [0.0, 0.0, 0.0, style.curtain_shown], 0.0),
         );
         // Lines take their opacity from the light's last value, below one
         let faded = |mut u: Uniforms, opacity: f32| {
@@ -121,15 +155,15 @@ impl Renderer {
         write(
             &slots.casing,
             faded(
-                uniforms(flown, linear(style.casing), style.line_width + 3.0),
+                track_uniforms( linear(style.casing), style.line_width + 3.0),
                 shown,
             ),
         );
         write(
             &slots.line,
-            faded(uniforms(flown, none, style.line_width), shown),
+            faded(track_uniforms( none, style.line_width), shown),
         );
-        let mut hidden = uniforms(flown, none, style.line_width * 0.7);
+        let mut hidden = track_uniforms( none, style.line_width * 0.7);
         hidden.light = [0.0, 0.0, 0.0, HIDDEN_OPACITY * shown.max(1e-3)];
         write(&slots.hidden, hidden);
         // The buildings' light turns with the view: from behind the viewer, on the left
@@ -141,6 +175,7 @@ impl Renderer {
             // On a map, in its color
             let walls = frame.map.map_or(none, |palette| linear(palette.walls()));
             let mut lit = uniforms(from_eye(&buildings.origin), walls, 0.0);
+            lit.origin = bent(&buildings.origin);
             lit.light = [
                 back[0] * c35 + left[0] * s35,
                 back[1] * c35 + left[1] * s35,

@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use egui::{vec2, Align2, CornerRadius, Pos2, Rect, Shape, Stroke};
 use flight_model::{Channel, FlightLog, Quantity, Traffic, TrafficReport, TRAFFIC_HOLD};
-use flight_scene::geo::Local;
+use flight_scene::globe::Globe;
 use flight_scene::OrbitCamera;
 
 use crate::theme::{self, Hue};
@@ -172,7 +172,7 @@ fn color(plane: &Plane) -> egui::Color32 {
     }
 }
 
-/// Draws the aircraft over the scene in `rect`, the camera in `local`; `takeoff` the height of
+/// Draws the aircraft over the scene in `rect`, the camera in the frame of `globe`; `takeoff` the height of
 /// the takeoff above the sea, which their heights are above
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw(
@@ -180,15 +180,19 @@ pub(super) fn draw(
     painter: &egui::Painter,
     rect: Rect,
     camera: &OrbitCamera,
-    local: &Local,
+    globe: &Globe,
     takeoff: f32,
     planes: &[Plane],
     units: Units,
 ) {
     let size = [rect.width(), rect.height()];
     let screen = |lat: f64, lon: f64, height: f64| {
-        camera
-            .project(local.position(lat, lon, takeoff + height as f32), size)
+        globe
+            .project(
+                camera,
+                globe.local.position(lat, lon, takeoff + height as f32),
+                size,
+            )
             .map(|[x, y]| rect.min + vec2(x, y))
     };
     let inside = rect - EDGE;

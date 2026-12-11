@@ -11,7 +11,8 @@ use std::sync::Arc;
 use crate::camera::{OrbitCamera, FOV_Y};
 use crate::geo::{mercator, Local, TileId};
 use crate::imagery::mips;
-use crate::math::{self, Vec3};
+use crate::globe::Globe;
+use crate::math::{self, DVec3, Vec3};
 use crate::vector::drawing::Drawing;
 use crate::vector::style::Palette;
 
@@ -149,6 +150,8 @@ pub struct Sight<'a> {
     pub size: [u32; 2],
     pub local: &'a Local,
     pub reach: f32,
+    /// How far the view is on the globe: see [`crate::globe`]
+    pub globe: f32,
 }
 
 /// A part of the land drawn: a tile's terrain and texture, over the area of itself or of one of
@@ -199,6 +202,10 @@ pub fn choose(
 ) -> Chosen {
     let camera = sight.camera;
     let target = camera.target;
+    let globe = Globe {
+        local: *sight.local,
+        transition: sight.globe,
+    };
     let [x, y] = sight.local.to_world(target[0], target[1]);
     // The tiles the quadtree starts from: one or a few, each as wide as all the land seen
     let meters_across = Local::at_world([x, y]).meters();
@@ -250,24 +257,55 @@ pub fn choose(
             return None;
         }
         let (lo, hi) = bounds(id);
-        // From the eye, as the view projection takes them
-        let corners: Vec<Vec3> = [lo - 2.0, hi + 2.0]
+        // Its corners, the middle of its sides, and its points nearest the eye and the target,
+        // on the globe as far as the view is: from the eye, as the view projection takes them.
+        // On the globe, a tile wider than the land seen to the horizon has all its corners
+        // past it: its points under the camera keep it.
+        let mid = ((west + east) / 2.0, (south + north) / 2.0);
+        let inside = |p: DVec3| (p[0].clamp(west, east), p[1].clamp(south, north));
+        let points: Vec<DVec3> = [lo - 2.0, hi + 2.0]
             .into_iter()
             .flat_map(|z| {
-                [(west, south), (east, south), (west, north), (east, north)]
-                    .map(|(x, y)| math::between(eye, [x, y, f64::from(z)]))
+                [
+                    (west, south),
+                    (east, south),
+                    (west, north),
+                    (east, north),
+                    (mid.0, south),
+                    (mid.0, north),
+                    (west, mid.1),
+                    (east, mid.1),
+                    inside(eye),
+                    inside(target),
+                ]
+                .map(|(x, y)| [x, y, f64::from(z)])
             })
             .collect();
-        if !in_view(&view_proj, &corners) {
+        // The tiles of the first zooms are as wide as the globe: always in the view
+        let wide = id.z <= 2 && globe.transition > 0.0;
+        // On the far side of the globe, past its horizon
+        if !wide && !points.iter().any(|&p| globe.faces(camera, p)) {
             return None;
         }
-        // From the eye to the nearest point of the tile's box
+        let corners: Vec<Vec3> = points
+            .iter()
+            .map(|&p| math::between(eye, globe.bend(p)))
+            .collect();
+        if !wide && !in_view(&view_proj, &corners) {
+            return None;
+        }
+        // From the eye to the nearest point of the tile's box; on the globe, to the nearest of
+        // its points
         let nearest = [
             eye[0].clamp(west, east),
             eye[1].clamp(south, north),
             eye[2].clamp(f64::from(lo), f64::from(hi)),
         ];
-        let distance = math::length(math::between(eye, nearest)).max(0.1);
+        let distance = corners
+            .iter()
+            .map(|&c| math::length(c))
+            .fold(math::length(math::between(eye, globe.bend(nearest))), f32::min)
+            .max(0.1);
         let pixel = (east - west) as f32 / tile_size as f32;
         Some(Measured {
             id,
@@ -436,6 +474,7 @@ mod tests {
             size: [1600, 1000],
             local,
             reach: 6000.0,
+            globe: 0.0,
         }
     }
 
@@ -457,6 +496,33 @@ mod tests {
         // The north-east one of 12 has the large one on its east, and its sisters
         assert_eq!(near[2], [None, Some(0), Some(4), Some(1)]);
         assert_eq!(near[3], [Some(1), Some(4), None, None]);
+    }
+
+    #[test]
+    fn on_the_globe_low_over_the_land_the_tiles_under_the_camera_are_drawn() {
+        // Seen low from tens of kilometers: the first tiles are thousands of kilometers wide,
+        // their corners all past the horizon
+        let local = local();
+        for distance in [16_000.0, 40_000.0, 270_000.0] {
+            let camera = OrbitCamera {
+                target: [0.0, 0.0, 2000.0],
+                yaw: 0.0,
+                pitch: 0.15,
+                distance,
+            };
+            let chosen = choose(
+                &Sight {
+                    reach: distance * 14.0,
+                    globe: 1.0,
+                    ..sight(&camera, &local)
+                },
+                256,
+                19,
+                |_| true,
+                |_| Some((0.0, 3000.0)),
+            );
+            assert!(!chosen.draw.is_empty(), "{distance}");
+        }
     }
 
     #[test]

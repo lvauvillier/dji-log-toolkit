@@ -36,6 +36,14 @@ struct Uniforms {
     clip: [f32; 4],
     /// The terrain: the area of it its texture covers, the same way
     skin: [f32; 4],
+    /// The frame of what is drawn, to bend it onto the globe: its place on the world's square,
+    /// the share of it a meter of the frame is, and 1 if it is bent; 0, already placed
+    origin: [f32; 4],
+    /// How far the view is on the globe, the sine and cosine of the latitude of its frame, and
+    /// its frame's place east on the world's square
+    globe: [f32; 4],
+    /// The eye in the view's frame, and the Earth's radius
+    eye: [f32; 4],
 }
 
 pub struct Renderer {

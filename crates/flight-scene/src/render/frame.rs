@@ -176,6 +176,8 @@ pub struct Frame {
     pub camera: OrbitCamera,
     /// Pixels
     pub size: [u32; 2],
+    /// How far the view is from Mercator, at 0, to the globe, at 1: see [`crate::globe`]
+    pub globe: f32,
     /// Meters from the camera's target where the land starts to fade into the background, and
     /// where it is gone: the horizon
     pub fog: Option<[f32; 2]>,
@@ -202,6 +204,7 @@ impl Frame {
             }
             && self.camera == other.camera
             && self.size == other.size
+            && self.globe == other.globe
             && self.fog == other.fog
             && self.style == other.style
     }

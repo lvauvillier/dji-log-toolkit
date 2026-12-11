@@ -30,6 +30,7 @@ use egui::{CursorIcon, PointerButton, Pos2, Rect, Sense, Ui};
 use flight_model::FlightLog;
 use flight_scene::camera::TOP;
 use flight_scene::geo::{mercator, Local};
+use flight_scene::globe::{self, Globe};
 use flight_scene::math;
 use flight_scene::tiles::Sight;
 use flight_scene::vector::style::Palette;
@@ -614,9 +615,11 @@ fn draw(
         let factor = (-scroll * 0.002).exp() / pinch;
         if factor != 1.0 {
             // Toward the land under the pointer, as web maps zoom; locked on the aircraft,
-            // toward it
+            // toward it; on the globe, toward the middle of the view, where the globe and the
+            // flat land under the pointer differ
             let view_size = [size.x, size.y];
-            let anchor = response.hover_pos().filter(|_| free).and_then(|pointer| {
+            let flat = globe::transition(&local, camera.meters_per_point(size.y)) <= 0.0;
+            let anchor = response.hover_pos().filter(|_| free && flat).and_then(|pointer| {
                 // From the view as shown, tilted over the land where it holds it
                 let mut seen = *camera;
                 seen.keep_above(land_at, CLEARANCE);
@@ -860,11 +863,17 @@ fn draw(
         skin,
     };
     let fog = fog(&camera);
+    // Far out, the globe, as MapLibre's turns into Mercator between zooms 11 and 12
+    let globe = Globe {
+        local,
+        transition: globe::transition(&local, camera.meters_per_point(size.y)),
+    };
     let sight = Sight {
         camera: &camera,
         size: pixels,
         local: &local,
         reach: fog[1],
+        globe: globe.transition,
     };
     let land = view.store.land(&sight, &sources);
     if let (Some(vector), true) = (&view.vector, view.show_buildings) {
@@ -907,12 +916,14 @@ fn draw(
             .collect(),
         camera,
         size: pixels,
+        globe: globe.transition,
         style: {
             let mut style = look::style(pixels_per_point);
             style.curtain_shown = if inside { 0.0 } else { stands * outside };
             style.track_shown = outside;
-            // Over the imagery, the land seen from the air under its sky
-            if map.is_none() {
+            // Over the imagery, the land seen from the air under its sky; the globe in the
+            // background, as in space
+            if map.is_none() && globe.transition <= 0.0 {
                 style.sky = Some(look::sky());
             }
             style
@@ -934,7 +945,7 @@ fn draw(
         };
         let now = ui.input(|i| i.time);
         let fading = view.labels.draw(
-            painter, rect, &camera, &local, &height, fog, palette, &names, now,
+            painter, rect, &camera, &globe, &height, fog, palette, &names, now,
         );
         if fading {
             ui.ctx().request_repaint();
@@ -943,14 +954,17 @@ fn draw(
 
     // The distances of the nearby obstacles, by their arcs
     if let (Some((units, sides)), Some(pose), false) = (obstacles, aircraft, inside) {
-        overlay::obstacles(ui, painter, rect, &camera, &pose, &sides, units);
+        // Near the aircraft only, off the globe
+        if globe.transition <= 0.0 {
+            overlay::obstacles(ui, painter, rect, &camera, &pose, &sides, units);
+        }
     }
 
     // The manned aircraft around
     let placed = flight.and_then(|flight| Some((flight, flight.takeoff()?)));
     if let (Some(units), Some((flight, height))) = (input.traffic, placed) {
         let planes = traffic::planes(&flight.log, input.playhead);
-        traffic::draw(ui, painter, rect, &camera, &local, height, &planes, units);
+        traffic::draw(ui, painter, rect, &camera, &globe, height, &planes, units);
     }
 
     let pointer = response
@@ -958,7 +972,7 @@ fn draw(
         .filter(|_| response.clicked());
     let hover = response.hover_pos().filter(|_| !response.dragged());
     let track = track?;
-    let picked = |at: Pos2| overlay::pick(&camera, &local, &track, rect, at, shown);
+    let picked = |at: Pos2| overlay::pick(&camera, &globe, &track, rect, at, shown);
     if let Some(at) = pointer {
         return picked(at);
     }

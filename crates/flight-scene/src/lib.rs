@@ -8,6 +8,7 @@
 pub mod buildings;
 pub mod camera;
 pub mod geo;
+pub mod globe;
 pub mod imagery;
 pub mod land;
 pub mod math;
