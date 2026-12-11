@@ -445,7 +445,8 @@ impl SceneView {
             || self.fit
     }
 
-    /// Whether the buildings stand
+    /// Whether the buildings stand: shown, at any tilt, as MapLibre's extrusions; they rise and
+    /// sink only as they are switched
     fn buildings_up(&self) -> bool {
         self.show_buildings
     }
@@ -999,7 +1000,7 @@ fn draw(
             .values()
             .filter(|built| !built.buildings.mesh.indices.is_empty())
             .map(|built| {
-                let risen = rise(built.risen.min(view.risen)) * stands;
+                let risen = rise(built.risen.min(view.risen));
                 (built.buildings.clone(), risen)
             })
             .filter(|(_, risen)| *risen > 0.0)
