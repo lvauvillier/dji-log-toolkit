@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::camera::{OrbitCamera, FOV_Y};
-use crate::geo::{mercator, tile_area, Local, TileId, EARTH_RADIUS};
+use crate::geo::{mercator, Local, TileId};
 use crate::imagery::mips;
 use crate::math::{self, Vec3};
 use crate::vector::drawing::Drawing;
@@ -141,7 +141,7 @@ impl Ord for Measured {
     }
 }
 
-/// What a view sees: its camera and its size in pixels, the frame of the scene, and how far
+/// What a view sees: its camera and its size in pixels, the frame its camera is in, and how far
 /// from the camera's target the land goes before it is gone into the background
 #[derive(Debug, Clone, Copy)]
 pub struct Sight<'a> {
@@ -199,14 +199,13 @@ pub fn choose(
 ) -> Chosen {
     let camera = sight.camera;
     let target = camera.target;
-    let (lat, lon) = sight.local.to_geo(target[0], target[1]);
+    let [x, y] = sight.local.to_world(target[0], target[1]);
     // The tiles the quadtree starts from: one or a few, each as wide as all the land seen
-    let meters_across = 2.0 * std::f64::consts::PI * EARTH_RADIUS * lat.to_radians().cos();
+    let meters_across = Local::at_world([x, y]).meters();
     let reach = f64::from(sight.reach.max(1.0)) / meters_across;
     let base_zoom = (-(2.0 * reach).log2())
         .floor()
         .clamp(0.0, f64::from(max_zoom)) as u8;
-    let (x, y) = mercator(lat, lon);
     let n = f64::from(1u32 << base_zoom);
     let index = |v: f64| ((v * n).floor().max(0.0) as u32).min((1u32 << base_zoom) - 1);
     let mut base = Vec::new();
@@ -238,9 +237,13 @@ pub fn choose(
     // How a tile looks: none out of the view or beyond the land's reach, else the pixels of
     // the screen one of its pixels covers, and its distance
     let measure = |id: TileId| -> Option<Measured> {
-        let area = tile_area(id);
-        let [west, south] = sight.local.to_local(area.south, area.west);
-        let [east, north] = sight.local.to_local(area.north, area.east);
+        let n = f64::from(1u32 << id.z);
+        let [west, north] = sight
+            .local
+            .from_world([f64::from(id.x) / n, f64::from(id.y) / n]);
+        let [east, south] = sight
+            .local
+            .from_world([f64::from(id.x + 1) / n, f64::from(id.y + 1) / n]);
         let near = [
             target[0].clamp(west, east) - target[0],
             target[1].clamp(south, north) - target[1],
@@ -423,6 +426,7 @@ fn in_view(view_proj: &math::Mat4, corners: &[Vec3]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::geo::tile_area;
 
     fn local() -> Local {
         Local::new(45.0, 6.0)

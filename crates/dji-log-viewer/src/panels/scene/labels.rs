@@ -17,10 +17,10 @@
 use std::collections::HashMap;
 
 use egui::{Align2, Color32, FontId, Pos2, Rect};
-use flight_scene::geo::{mercator_inverse, TileId};
+use flight_scene::geo::{mercator_inverse, Local, TileId};
 use flight_scene::vector::drawing::{Label, LabelKind};
 use flight_scene::vector::style::Palette;
-use flight_scene::{Ground, OrbitCamera};
+use flight_scene::OrbitCamera;
 
 /// Points kept clear around a name of the map
 const LABEL_ROOM: f32 = 6.0;
@@ -99,7 +99,7 @@ impl Labels {
         painter: &egui::Painter,
         rect: Rect,
         camera: &OrbitCamera,
-        ground: &Ground,
+        local: &Local,
         height_at: &dyn Fn(f64, f64) -> Option<f32>,
         fog: [f32; 2],
         palette: Palette,
@@ -136,7 +136,7 @@ impl Labels {
                     continue;
                 }
                 let key = self.key(&label.text, label.kind, cell(*tile, label.at));
-                let place = on_land(ground, height_at, *tile, label.at);
+                let place = on_land(local, height_at, *tile, label.at);
                 let at = place
                     .and_then(|place| camera.project(place, size))
                     .map(|[x, y]| rect.min + egui::vec2(x, y));
@@ -176,7 +176,7 @@ impl Labels {
             let places: Vec<Option<flight_scene::math::Vec3>> = label
                 .path
                 .iter()
-                .map(|&point| on_land(ground, height_at, *tile, point))
+                .map(|&point| on_land(local, height_at, *tile, point))
                 .collect();
             let points: Vec<Option<Pos2>> = places
                 .iter()
@@ -489,10 +489,10 @@ impl Covered {
     }
 }
 
-/// Where a point of a tile, 0 to 1 from its north-west corner, is in the scene: on the land;
-/// none where its height isn't known
+/// Where a point of a tile, 0 to 1 from its north-west corner, is in the frame of the view: on
+/// the land; none where its height isn't known
 fn on_land(
-    ground: &Ground,
+    local: &Local,
     height_at: &dyn Fn(f64, f64) -> Option<f32>,
     tile: TileId,
     at: [f32; 2],
@@ -502,7 +502,7 @@ fn on_land(
         (f64::from(tile.x) + f64::from(at[0])) / tiles,
         (f64::from(tile.y) + f64::from(at[1])) / tiles,
     );
-    Some(ground.position(lat, lon, height_at(lat, lon)?))
+    Some(local.position(lat, lon, height_at(lat, lon)?))
 }
 
 /// A line of the view that a name follows, with how far along it each of its points is

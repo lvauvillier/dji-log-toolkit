@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use crate::buildings::Buildings;
 use crate::camera::OrbitCamera;
-use crate::geo::TileId;
-use crate::land::{Ground, TileTerrain};
+use crate::geo::{Local, TileId};
+use crate::land::TileTerrain;
 use crate::math::Vec3;
 use crate::models::AircraftColors;
 use crate::tiles::{Draped, Piece};
@@ -15,7 +15,10 @@ use crate::vector::style::Palette;
 /// The aircraft at a time: where it is and how it is turned, in radians
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pose {
+    /// In the frame's frame, its height above the sea
     pub position: Vec3,
+    /// The height of the land under it, above the sea
+    pub floor: f32,
     /// Clockwise from the north
     pub yaw: f32,
     /// Nose up
@@ -137,8 +140,9 @@ impl LandPiece {
 /// What a view draws in a frame
 #[derive(Debug, Clone)]
 pub struct Frame {
-    /// The ground of the flight's area: where the scene is measured from
-    pub ground: Arc<Ground>,
+    /// The frame the camera, the aircraft and the home point are in: around where the camera
+    /// looks. The land, the buildings and the track each have their own, placed in it.
+    pub local: Local,
     /// The land as a map in a palette: its parts are the map's, and the buildings take the
     /// map's color
     pub map: Option<Palette>,
@@ -153,7 +157,7 @@ pub struct Frame {
     /// Pixels
     pub size: [u32; 2],
     pub aircraft: Option<Pose>,
-    /// The home point, on the ground
+    /// The home point, on the ground, in the frame's frame
     pub home: Option<Vec3>,
     /// Meters from the camera's target where the land starts to fade into the background, and
     /// where it is gone: the horizon
@@ -164,7 +168,7 @@ pub struct Frame {
 impl Frame {
     /// Whether another frame draws the very same image
     pub(super) fn same(&self, other: &Frame) -> bool {
-        Arc::ptr_eq(&self.ground, &other.ground)
+        self.local == other.local
             && self.map == other.map
             && self.land.len() == other.land.len()
             && self.land.iter().zip(&other.land).all(|(a, b)| a.same(b))
@@ -192,13 +196,12 @@ mod tests {
 
     #[test]
     fn a_texture_of_a_tile_within_the_terrain_covers_only_its_part() {
-        let ground = crate::land::tests::ground();
         let tile = TileId {
             z: 10,
             x: 529,
             y: 366,
         };
-        let terrain = Arc::new(TileTerrain::new(tile, None, &ground));
+        let terrain = Arc::new(TileTerrain::new(tile, None));
         let within = TileId {
             z: 12,
             x: 529 * 4 + 1,

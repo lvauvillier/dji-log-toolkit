@@ -5,6 +5,7 @@
 use egui::{vec2, Align2, CornerRadius, Pos2, Rect, Stroke};
 use flight_model::Quantity;
 use flight_scene::camera::FOV_Y;
+use flight_scene::geo::Local;
 use flight_scene::math::{self, Mat4};
 use flight_scene::models::ARC_RADIUS;
 use flight_scene::{OrbitCamera, Pose, Track, TrackShown};
@@ -33,12 +34,14 @@ pub(super) fn note(painter: &egui::Painter, rect: Rect, text: &str) {
 
 pub(super) fn pick(
     camera: &OrbitCamera,
+    local: &Local,
     track: &Track,
     rect: Rect,
     pointer: Pos2,
     shown: TrackShown,
 ) -> Option<f64> {
     let size = [rect.width(), rect.height()];
+    let placed = local.place(&track.origin);
     let shows = |t: f64| match shown {
         TrackShown::All => true,
         TrackShown::Until(until) => t <= until,
@@ -50,7 +53,7 @@ pub(super) fn pick(
         .iter()
         .filter(|p| shows(p.t))
         .filter_map(|p| {
-            let [x, y] = camera.project(p.position, size)?;
+            let [x, y] = camera.project(placed.apply(p.position), size)?;
             Some((p.t, (rect.min + egui::vec2(x, y)).distance(pointer)))
         })
         .filter(|&(_, d)| d <= PICK_DISTANCE)

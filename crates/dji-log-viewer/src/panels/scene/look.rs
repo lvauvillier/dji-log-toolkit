@@ -3,6 +3,7 @@
 
 use egui::Color32;
 use flight_model::{Angle, Channel, FlightLog};
+use flight_scene::geo::Local;
 use flight_scene::{Ground, Pose, Sky, Style, Track};
 
 use crate::panels::attitude;
@@ -65,9 +66,15 @@ pub(super) fn style(pixels_per_point: f32) -> Style {
     }
 }
 
-/// The aircraft at a time, in the scene: on the track, smoothed as it is; a ghost where the log
-/// lost it, between the points around the break
-pub(super) fn pose_at(ground: &Ground, track: &Track, flight: &FlightLog, t: f64) -> Option<Pose> {
+/// The aircraft at a time, in the frame of the view: on the track, smoothed as it is; a ghost
+/// where the log lost it, between the points around the break
+pub(super) fn pose_at(
+    local: &Local,
+    ground: &Ground,
+    track: &Track,
+    flight: &FlightLog,
+    t: f64,
+) -> Option<Pose> {
     // Where the log lost the aircraft: on the dashes across the break, its angles guessed too
     let located = track.locate(t);
     let ghost = located.is_some_and(|(_, lost)| lost.is_some());
@@ -79,18 +86,26 @@ pub(super) fn pose_at(ground: &Ground, track: &Track, flight: &FlightLog, t: f64
         }
         .filter(|v| !v.is_nan())
     };
-    let position = match located {
-        Some((position, _)) => position,
+    let (position, floor) = match located {
+        Some((position, _)) => {
+            let (lat, lon) = track
+                .origin
+                .to_geo(f64::from(position[0]), f64::from(position[1]));
+            let placed = local.place(&track.origin).apply(position);
+            (placed, ground.ground_at(lat, lon))
+        }
         None => {
             let (lat, lon) = (value(Channel::Latitude)?, value(Channel::Longitude)?);
+            let floor = ground.ground_at(lat, lon);
             let height = value(Channel::HeightAboveTakeoff)
-                .map_or_else(|| ground.ground_at(lat, lon), |h| h as f32);
-            ground.position(lat, lon, height)
+                .map_or(floor, |h| ground.base + h as f32);
+            (local.position(lat, lon, height), floor)
         }
     };
     let angle = |a| value(Channel::Attitude(a)).map_or(0.0, |v| (v as f32).to_radians());
     Some(Pose {
         position,
+        floor,
         yaw: angle(Angle::Yaw),
         pitch: angle(Angle::Pitch),
         roll: angle(Angle::Roll),
@@ -129,12 +144,17 @@ pub(super) fn obstacles_at(flight: &FlightLog, t: f64) -> [Option<(f64, Color32)
 const OBSTACLE_NEAR: f64 = 10.0;
 const OBSTACLE_CLOSE: f64 = 4.0;
 
-/// The home point at a time, on the ground
-pub(super) fn home_at(ground: &Ground, flight: &FlightLog, t: f64) -> Option<[f32; 3]> {
+/// The home point at a time, on the ground, in the frame of the view
+pub(super) fn home_at(
+    local: &Local,
+    ground: &Ground,
+    flight: &FlightLog,
+    t: f64,
+) -> Option<[f32; 3]> {
     let value = |channel| flight.value_at(channel, t).filter(|v| !v.is_nan());
     let (lat, lon) = (
         value(Channel::HomeLatitude)?,
         value(Channel::HomeLongitude)?,
     );
-    Some(ground.position(lat, lon, ground.ground_at(lat, lon)))
+    Some(local.position(lat, lon, ground.ground_at(lat, lon)))
 }

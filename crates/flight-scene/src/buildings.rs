@@ -4,8 +4,7 @@
 //! darker at the foot of their walls. Their roofs aren't draped with the imagery, which shows
 //! tall buildings leaning, their roofs off their footprints.
 
-use crate::geo::Area;
-use crate::land::Ground;
+use crate::geo::{Area, Local};
 use crate::math;
 use crate::mesh::Mesh;
 use crate::triangulate::{signed_area, triangulate};
@@ -37,9 +36,9 @@ pub struct BuildingVertex {
 /// The buildings of the ground, ready to draw
 #[derive(Debug, Clone, Default)]
 pub struct Buildings {
-    /// Where their vertices are from in the scene, east and north of the takeoff: in full
-    /// precision, as far from the takeoff a vertex of the scene is too coarse to draw a roof
-    pub origin: [f64; 2],
+    /// Their frame, around the first corner of the first of them: their vertices are meters
+    /// from there, small enough to draw a roof anywhere
+    pub origin: Local,
     /// Their roofs and walls, opaque
     pub mesh: Mesh<BuildingVertex>,
 }
@@ -65,7 +64,7 @@ impl Buildings {
             .iter()
             .find_map(|footprint| footprint.outline.first());
         let mut buildings = Buildings {
-            origin: first.map_or([0.0; 2], |&(lat, lon)| site.ground.local.to_local(lat, lon)),
+            origin: first.map_or_else(Local::default, |&(lat, lon)| Local::new(lat, lon)),
             ..Buildings::default()
         };
         for footprint in footprints {
@@ -75,28 +74,27 @@ impl Buildings {
     }
 
     fn add(&mut self, site: &Site, footprint: &Footprint, color: [u8; 4]) {
-        let ground = site.ground;
         if footprint.height <= footprint.min_height {
             return;
         }
-        // Each ring in the scene, without its repeated corners: the outline counterclockwise
-        // seen from above, the courtyards clockwise, so that the walls face out of the building
-        // and the roof up. Each corner also in meters from the building's first, in full
-        // precision: far from the takeoff, the scene's own coordinates are too coarse to tell
-        // which way a wall turns.
+        // Each ring in the set's frame, without its repeated corners: the outline
+        // counterclockwise seen from above, the courtyards clockwise, so that the walls face out
+        // of the building and the roof up. Each corner also in meters from the building's first,
+        // in full precision: far from the set's first, its own coordinates are too coarse to
+        // tell which way a wall turns.
         let Some(&(lat0, lon0)) = footprint.outline.first() else {
             return;
         };
-        let origin = ground.local.to_local(lat0, lon0);
         let set = self.origin;
+        let origin = set.to_local(lat0, lon0);
         let ring = |outline: &[(f64, f64)], counterclockwise: bool| -> Vec<Corner> {
             let mut ring: Vec<Corner> = outline
                 .iter()
                 .map(|&(lat, lon)| {
-                    let q = ground.local.to_local(lat, lon);
+                    let q = set.to_local(lat, lon);
                     Corner {
                         geo: (lat, lon),
-                        at: [(q[0] - set[0]) as f32, (q[1] - set[1]) as f32],
+                        at: [q[0] as f32, q[1] as f32],
                         near: [(q[0] - origin[0]) as f32, (q[1] - origin[1]) as f32],
                     }
                 })
@@ -218,10 +216,9 @@ struct Corner {
     near: [f32; 2],
 }
 
-/// What buildings stand on, in the scene of the ground
+/// What buildings stand on
 pub struct Site<'a> {
-    pub ground: &'a Ground,
-    /// The height of the land at a place, above the takeoff
+    /// The height of the land at a place, above the sea
     pub height: &'a dyn Fn(f64, f64) -> f32,
     /// The color of the land at a place seen from above, where it is known
     pub color: &'a dyn Fn(f64, f64) -> Option<[u8; 3]>,
@@ -294,7 +291,6 @@ mod tests {
         let ground = crate::land::tests::ground();
         let height = |lat: f64, lon: f64| ground.ground_at(lat, lon);
         let site = Site {
-            ground: &ground,
             height: &height,
             color: &|_, _| None,
             bands: true,
@@ -337,32 +333,23 @@ mod tests {
     }
 
     #[test]
-    fn a_building_far_from_the_takeoff_has_its_whole_roof() {
-        // A building of Vanves cut at the edge of its tile, with a takeoff 1000 km east of it:
-        // in the scene's own coordinates, there a dozen centimeters coarse, thin triangles of its
-        // roof turned over, and the GPU dropped them
+    fn a_building_has_its_whole_roof_in_a_frame_of_its_own() {
+        // A building of Vanves cut at the edge of its tile: in the coordinates of a frame 1000 km
+        // away, there a dozen centimeters coarse, thin triangles of its roof turned over, and
+        // the GPU dropped them
         let outline = vec![
             (48.83072716441502, 2.28515625),
             (48.83103043540972, 2.2844213247299194),
             (48.83112578039532, 2.2845661640167236),
             (48.83088691021912, 2.28515625),
         ];
-        let takeoff = (48.8215, 2.2905 + 1000.0 / 73.3);
-        let area = Area {
-            south: takeoff.0 - 0.002,
-            west: takeoff.1 - 0.003,
-            north: takeoff.0 + 0.002,
-            east: takeoff.1 + 0.003,
-        };
-        let ground = Ground::new(area, crate::terrain::Heightmap::flat(area, 8), takeoff);
         let height = |_: f64, _: f64| 0.0;
         let site = Site {
-            ground: &ground,
             height: &height,
             color: &|_, _| None,
             bands: false,
         };
-        let near = crate::geo::Local::new(outline[0].0, outline[0].1);
+        let near = Local::new(outline[0].0, outline[0].1);
         let corners: Vec<[f32; 2]> = outline
             .iter()
             .map(|&(lat, lon)| {
@@ -386,10 +373,7 @@ mod tests {
             .vertices
             .iter()
             .all(|v| v.position[0].abs() < 100.0 && v.position[1].abs() < 100.0));
-        let [east, north] = ground.local.to_local(first.0, first.1);
-        let [x, y] = buildings.origin;
-        assert!((east - x).abs() < 1e-3 && (north - y).abs() < 1e-3);
-        assert!(x.abs() > 900_000.0);
+        assert_eq!(buildings.origin, Local::new(first.0, first.1));
         // Each triangle of the roof facing up, as drawn
         let roofs: Vec<f64> = mesh
             .indices
@@ -408,10 +392,8 @@ mod tests {
 
     #[test]
     fn a_building_around_a_courtyard_has_walls_inside_and_no_roof_over_it() {
-        let ground = crate::land::tests::ground();
         let height = |_: f64, _: f64| 0.0;
         let site = Site {
-            ground: &ground,
             height: &height,
             color: &|_, _| None,
             bands: false,
@@ -436,11 +418,7 @@ mod tests {
         assert_eq!(mesh.vertices.len(), 8 + 8 * 4);
         use crate::math::Vec3;
         // From the set's origin, as its vertices
-        let at = |lat: f64, lon: f64| -> Vec3 {
-            let [east, north] = ground.local.to_local(lat, lon);
-            let [x, y] = buildings.origin;
-            [(east - x) as f32, (north - y) as f32, 0.0]
-        };
+        let at = |lat: f64, lon: f64| -> Vec3 { buildings.origin.position(lat, lon, 0.0) };
         let middle = at(45.00515, 6.00215);
         let roofs: Vec<[Vec3; 3]> = mesh
             .indices
@@ -473,10 +451,8 @@ mod tests {
 
     #[test]
     fn a_building_far_off_stands_on_its_land_in_its_colors_without_bands() {
-        let ground = crate::land::tests::ground();
-        // Land 300 meters above the takeoff, in a dark green
+        // Land 300 meters above the sea, in a dark green
         let site = Site {
-            ground: &ground,
             height: &|_, _| 300.0,
             color: &|_, _| Some([0, 80, 0]),
             bands: false,

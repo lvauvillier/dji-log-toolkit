@@ -1,5 +1,5 @@
-//! Places on the Earth: the area of a flight, the tiles that cover it in Web Mercator, and a flat
-//! frame in meters around it, where the scene is built.
+//! Places on the Earth: areas, the tiles that cover them in Web Mercator, and flat frames in
+//! meters around a place of the world, where the scene is built.
 
 use std::f64::consts::PI;
 
@@ -171,40 +171,123 @@ impl Area {
     }
 }
 
-/// A flat frame around a place: meters to the east and to the north of it. Good to a few
-/// centimeters over the tens of kilometers of a flight.
+/// A flat frame around a place of the world, in meters: Web Mercator east and north of the
+/// place, at the place's own scale, and heights above the sea. The same frame wherever it is
+/// set: the land, the buildings and the track each keep their vertices in one of their own,
+/// and a view measures the scene in one set where its camera looks, so that the scene is
+/// Mercator's, as the 2D map is, at the scale of where the view is.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Local {
-    pub lat: f64,
-    pub lon: f64,
-    meters_per_lon: f64,
+    /// The place, on the square of the world
+    at: [f64; 2],
+    /// Meters for a unit of the world's square there
+    meters: f64,
 }
 
 impl Local {
     pub fn new(lat: f64, lon: f64) -> Self {
+        let (x, y) = mercator(lat, lon);
+        Local::at_world([x, y])
+    }
+
+    /// Around a place of the world's square
+    pub fn at_world(at: [f64; 2]) -> Self {
+        let (lat, _) = mercator_inverse(at[0], at[1]);
         Local {
-            lat,
-            lon,
-            meters_per_lon: EARTH_RADIUS * lat.to_radians().cos() * PI / 180.0,
+            at,
+            meters: 2.0 * PI * EARTH_RADIUS * lat.to_radians().cos(),
         }
     }
 
-    /// Meters east and north of the origin
-    pub fn to_local(&self, lat: f64, lon: f64) -> [f64; 2] {
-        let meters_per_lat = EARTH_RADIUS * PI / 180.0;
+    /// The place, on the world's square
+    pub fn world(&self) -> [f64; 2] {
+        self.at
+    }
+
+    /// Meters for a unit of the world's square at the place
+    pub fn meters(&self) -> f64 {
+        self.meters
+    }
+
+    /// Meters east and north of the place, of a place of the world's square
+    pub fn from_world(&self, world: [f64; 2]) -> [f64; 2] {
         [
-            (lon - self.lon) * self.meters_per_lon,
-            (lat - self.lat) * meters_per_lat,
+            (world[0] - self.at[0]) * self.meters,
+            (self.at[1] - world[1]) * self.meters,
         ]
     }
 
-    /// Latitude and longitude of a point east and north of the origin
+    /// The place of the world's square east and north of the place
+    pub fn to_world(&self, east: f64, north: f64) -> [f64; 2] {
+        [
+            self.at[0] + east / self.meters,
+            self.at[1] - north / self.meters,
+        ]
+    }
+
+    /// Meters east and north of the place
+    pub fn to_local(&self, lat: f64, lon: f64) -> [f64; 2] {
+        let (x, y) = mercator(lat, lon);
+        self.from_world([x, y])
+    }
+
+    /// Latitude and longitude of a point east and north of the place
     pub fn to_geo(&self, east: f64, north: f64) -> (f64, f64) {
-        let meters_per_lat = EARTH_RADIUS * PI / 180.0;
-        (
-            self.lat + north / meters_per_lat,
-            self.lon + east / self.meters_per_lon,
-        )
+        let [x, y] = self.to_world(east, north);
+        mercator_inverse(x, y)
+    }
+
+    /// A position at a height above the sea, in the frame
+    pub fn position(&self, lat: f64, lon: f64, height: f32) -> [f32; 3] {
+        let [east, north] = self.to_local(lat, lon);
+        [east as f32, north as f32, height]
+    }
+
+    /// Where the points of another frame are in this one
+    pub fn place(&self, other: &Local) -> Placement {
+        Placement {
+            offset: self.from_world(other.at),
+            scale: self.meters / other.meters,
+        }
+    }
+}
+
+impl Default for Local {
+    /// Around the place at 0° north and 0° east
+    fn default() -> Self {
+        Local::at_world([0.5, 0.5])
+    }
+}
+
+/// How the points of a frame sit in another: moved, and widened by the ratio of their scales.
+/// Heights stay as they are.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placement {
+    /// Where the frame's place is in the other, in meters east and north
+    pub offset: [f64; 2],
+    /// Meters of the other for a meter of the frame, east and north
+    pub scale: f64,
+}
+
+impl Placement {
+    /// Where nothing moves
+    pub const SAME: Placement = Placement {
+        offset: [0.0; 2],
+        scale: 1.0,
+    };
+
+    /// A point of the frame in the other, in full precision
+    pub fn wide(&self, point: [f32; 3]) -> [f64; 3] {
+        [
+            self.offset[0] + f64::from(point[0]) * self.scale,
+            self.offset[1] + f64::from(point[1]) * self.scale,
+            f64::from(point[2]),
+        ]
+    }
+
+    /// A point of the frame in the other
+    pub fn apply(&self, point: [f32; 3]) -> [f32; 3] {
+        self.wide(point).map(|v| v as f32)
     }
 }
 
@@ -259,9 +342,29 @@ mod tests {
     fn the_local_frame_is_in_meters() {
         let local = Local::new(45.0, 6.0);
         let [east, north] = local.to_local(45.001, 6.001);
+        // Mercator's meters at the place: a little more north than on the ground, the scale
+        // growing toward the pole
         assert!((north - 111.32).abs() < 0.1, "{north}");
         assert!((east - 78.71).abs() < 0.1, "{east}");
         let (lat, lon) = local.to_geo(east, north);
         assert!((lat - 45.001).abs() < 1e-12 && (lon - 6.001).abs() < 1e-12);
+        assert_eq!(local.position(45.0, 6.0, 12.0), [0.0, 0.0, 12.0]);
+    }
+
+    #[test]
+    fn a_frame_sits_in_another_by_their_places_and_scales() {
+        let view = Local::new(45.0, 6.0);
+        let track = Local::new(45.01, 6.02);
+        let placed = view.place(&track);
+        // A point of the track's frame lands where the view's frame has it
+        let [east, north] = track.to_local(45.012, 6.025);
+        let p = placed.wide([east as f32, north as f32, 300.0]);
+        let q = view.to_local(45.012, 6.025);
+        assert!((p[0] - q[0]).abs() < 1e-3 && (p[1] - q[1]).abs() < 1e-3, "{p:?} {q:?}");
+        assert_eq!(p[2], 300.0);
+        // Farther north, where Mercator stretches the land more, a meter of its own is a little
+        // more of the view's
+        assert!(placed.scale > 1.0 && placed.scale < 1.001);
+        assert_eq!(view.place(&view), Placement::SAME);
     }
 }

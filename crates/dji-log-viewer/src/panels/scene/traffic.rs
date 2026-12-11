@@ -10,7 +10,8 @@ use std::collections::HashMap;
 
 use egui::{vec2, Align2, CornerRadius, Pos2, Rect, Shape, Stroke};
 use flight_model::{Channel, FlightLog, Quantity, Traffic, TrafficReport, TRAFFIC_HOLD};
-use flight_scene::{Ground, OrbitCamera};
+use flight_scene::geo::Local;
+use flight_scene::OrbitCamera;
 
 use crate::theme::{self, Hue};
 use crate::ui::hint::{self, Hint, Outline, Side};
@@ -36,7 +37,7 @@ pub(super) struct Plane {
     pub icao: String,
     pub latitude: f64,
     pub longitude: f64,
-    /// Meters above the takeoff, as the scene measures heights
+    /// Meters above the takeoff, as the log measures heights
     pub height: f64,
     /// Meters above the drone at that time
     pub relative_altitude: f64,
@@ -171,20 +172,23 @@ fn color(plane: &Plane) -> egui::Color32 {
     }
 }
 
-/// Draws the aircraft over the scene in `rect`
+/// Draws the aircraft over the scene in `rect`, the camera in `local`; `takeoff` the height of
+/// the takeoff above the sea, which their heights are above
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw(
     ui: &egui::Ui,
     painter: &egui::Painter,
     rect: Rect,
     camera: &OrbitCamera,
-    ground: &Ground,
+    local: &Local,
+    takeoff: f32,
     planes: &[Plane],
     units: Units,
 ) {
     let size = [rect.width(), rect.height()];
     let screen = |lat: f64, lon: f64, height: f64| {
         camera
-            .project(ground.position(lat, lon, height as f32), size)
+            .project(local.position(lat, lon, takeoff + height as f32), size)
             .map(|[x, y]| rect.min + vec2(x, y))
     };
     let inside = rect - EDGE;

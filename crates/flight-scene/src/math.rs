@@ -2,8 +2,8 @@
 //! them. Right-handed, x to the east, y to the north, z up.
 
 pub type Vec3 = [f32; 3];
-/// A point of the scene in full precision: hundreds of kilometers from the takeoff, a `Vec3`
-/// is a few centimeters off, and what is drawn there shakes
+/// A point of the scene in full precision: hundreds of kilometers from where its frame is, a
+/// `Vec3` is a few centimeters off, and what is drawn there shakes
 pub type DVec3 = [f64; 3];
 
 /// A point of the scene in full precision

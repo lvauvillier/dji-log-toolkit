@@ -12,6 +12,11 @@
 //! tilted all the way up, looking straight down: as it nears the top the buildings sink into
 //! the ground and the curtain under the track fades. The user tilts to it and away from it as
 //! to any tilt.
+//!
+//! The scene is measured as the 2D map is, in Web Mercator, in meters at the scale of where the
+//! camera looks: its frame is set there again each frame, the land, the buildings and the track
+//! each in a frame of their own placed in it, and heights are above the sea. The tiles are the
+//! world's, not the flight's: they stay from one flight to the next.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -19,6 +24,7 @@ use std::sync::Arc;
 use egui::{CursorIcon, PointerButton, Pos2, Rect, Sense, Ui};
 use flight_model::FlightLog;
 use flight_scene::camera::TOP;
+use flight_scene::geo::Local;
 use flight_scene::math;
 use flight_scene::tiles::Sight;
 use flight_scene::vector::style::Palette;
@@ -160,6 +166,10 @@ pub struct SceneView {
     /// The track in the scene, for the key of what it was built from
     track: Option<(u64, Arc<Track>)>,
     camera: Option<OrbitCamera>,
+    /// The frame the cameras are in: around where the camera looked at the start of the frame,
+    /// set there again each frame, so that the scene is measured at the scale of where the view
+    /// is, and near it in full precision
+    local: Local,
     /// How the camera moves with the aircraft, and the mode its camera was last set for
     pub mode: MapCamera,
     applied: MapCamera,
@@ -226,7 +236,37 @@ impl SceneView {
             switch: None,
             outside: 1.0,
             look: [0.0; 2],
+            local: Local::default(),
         }
+    }
+
+    /// The frame set again where the camera looks, the cameras kept and those it eases from or
+    /// to moved into it
+    fn follow_camera(&mut self) {
+        let Some(camera) = self.camera else {
+            return;
+        };
+        let from = self.local;
+        let at = from.to_world(camera.target[0], camera.target[1]);
+        if at == from.world() {
+            return;
+        }
+        let to = Local::at_world(at);
+        let moved = |camera: &mut OrbitCamera| {
+            let [x, y] = to.from_world(from.to_world(camera.target[0], camera.target[1]));
+            camera.target[0] = x;
+            camera.target[1] = y;
+        };
+        let fly = self.fly.as_mut().map(|fly| [&mut fly.from, &mut fly.to]);
+        for camera in [self.camera.as_mut(), self.shown.as_mut()]
+            .into_iter()
+            .chain([self.switch.as_mut().map(|(from, _)| from)])
+            .flatten()
+            .chain(fly.into_iter().flatten())
+        {
+            moved(camera);
+        }
+        self.local = to;
     }
 
     /// Whether the camera looks straight down, as a 2D map, or is going there
@@ -419,7 +459,6 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
         view.status = Status::Loading;
         view.track = None;
         view.camera = None;
-        view.store.clear();
         view.jobs.spawn(land::load(flight, view.elevation.clone()));
     }
     for ended in view.jobs.poll() {
@@ -453,9 +492,15 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
             track
         }
     };
+    // A new camera in the flight's frame; else the frame where the camera looks
+    if view.camera.is_none() {
+        view.local = ground.local();
+    }
+    view.follow_camera();
+    let local = view.local;
     // The whole track: tilted, or straight down as a 2D map
     let whole = |flat: bool| {
-        let mut camera = fit(&ground, &track);
+        let mut camera = fit(&local, &ground, &track);
         if flat {
             camera.pitch = TOP;
         }
@@ -465,9 +510,9 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
     // The land under a point: from the elevation tiles there, else as the ground's edge goes
     let store = &view.store;
     let land_under = |east: f64, north: f64| {
-        let (lat, lon) = ground.local.to_geo(east, north);
+        let (lat, lon) = local.to_geo(east, north);
         store
-            .height_at(&ground, lat, lon)
+            .height_at(lat, lon)
             .unwrap_or_else(|| ground.ground_at(lat, lon))
     };
     let land_at = |point: [f32; 3]| land_under(f64::from(point[0]), f64::from(point[1]));
@@ -618,7 +663,7 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
     }
 
-    let mut aircraft = look::pose_at(&ground, &track, flight, input.playhead);
+    let mut aircraft = look::pose_at(&local, &ground, &track, flight, input.playhead);
     // The nearby obstacles as arcs of the aircraft, but from its own camera
     let obstacles = input
         .obstacles
@@ -778,13 +823,13 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
     let sight = Sight {
         camera: &camera,
         size: pixels,
-        local: &ground.local,
+        local: &local,
         reach: fog[1],
     };
-    let land = view.store.land(&ground, &sight, &sources);
+    let land = view.store.land(&sight, &sources);
     if let (Some(vector), true) = (&view.vector, view.show_buildings) {
         view.store
-            .raise(&ground, &camera, vector, view.elevation.as_ref());
+            .raise(&local, &camera, vector, view.elevation.as_ref());
     }
     let names = if map.is_some() {
         view.store.labels(&land)
@@ -800,9 +845,9 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
     let frame = Frame {
         // Not in its own camera's view
         aircraft: aircraft.filter(|_| !inside),
-        home: look::home_at(&ground, flight, input.playhead),
+        home: look::home_at(&local, &ground, flight, input.playhead),
         fog: Some(fog),
-        ground: ground.clone(),
+        local,
         map,
         land,
         buildings: view
@@ -841,10 +886,10 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
     ));
 
     if let Some(palette) = map {
-        let height = |lat: f64, lon: f64| view.store.height_at(&ground, lat, lon);
+        let height = |lat: f64, lon: f64| view.store.height_at(lat, lon);
         let now = ui.input(|i| i.time);
         let fading = view.labels.draw(
-            &painter, rect, &camera, &ground, &height, fog, palette, &names, now,
+            &painter, rect, &camera, &local, &height, fog, palette, &names, now,
         );
         if fading {
             ui.ctx().request_repaint();
@@ -859,14 +904,23 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
     // The manned aircraft around
     if let Some(units) = input.traffic {
         let planes = traffic::planes(flight, input.playhead);
-        traffic::draw(ui, &painter, rect, &camera, &ground, &planes, units);
+        traffic::draw(
+            ui,
+            &painter,
+            rect,
+            &camera,
+            &local,
+            ground.base,
+            &planes,
+            units,
+        );
     }
 
     let pointer = response
         .interact_pointer_pos()
         .filter(|_| response.clicked());
     let hover = response.hover_pos().filter(|_| !response.dragged());
-    let picked = |at: Pos2| overlay::pick(&camera, &track, rect, at, shown);
+    let picked = |at: Pos2| overlay::pick(&camera, &local, &track, rect, at, shown);
     if let Some(at) = pointer {
         return picked(at);
     }
@@ -884,17 +938,21 @@ fn fog(camera: &OrbitCamera) -> [f32; 2] {
     [(end * FADE.0).max(camera.distance * FADE.1).min(end), end]
 }
 
-/// The camera that shows the whole track, from the south
-fn fit(ground: &Ground, track: &Track) -> OrbitCamera {
+/// The camera that shows the whole track, from the south, in `local`
+fn fit(local: &Local, ground: &Ground, track: &Track) -> OrbitCamera {
     let points = &track.points;
     if points.is_empty() {
-        return OrbitCamera::fit(math::wide(ground.center()), ground.radius() * 0.6);
+        let (lat, lon) = ground.area.center();
+        let center = local.position(lat, lon, ground.ground_at(lat, lon));
+        return OrbitCamera::fit(math::wide(center), ground.radius() * 0.6);
     }
+    let placed = local.place(&track.origin);
     let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
     for p in points {
+        let position = placed.apply(p.position);
         for axis in 0..3 {
-            lo[axis] = lo[axis].min(p.position[axis].min(p.ground));
-            hi[axis] = hi[axis].max(p.position[axis]);
+            lo[axis] = lo[axis].min(position[axis].min(p.ground));
+            hi[axis] = hi[axis].max(position[axis]);
         }
     }
     let center = [

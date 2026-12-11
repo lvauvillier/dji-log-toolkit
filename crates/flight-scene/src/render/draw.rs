@@ -7,6 +7,7 @@ use super::gpu::Slot;
 use super::map::linear;
 use super::view::View;
 use super::{Renderer, Uniforms};
+use crate::geo::{Local, Placement};
 use crate::math::{self, Mat4, Vec3};
 use crate::models;
 use crate::tiles::Draped;
@@ -33,12 +34,18 @@ impl Renderer {
         let camera = &frame.camera;
         let aspect = size[0] as f32 / size[1] as f32;
         // From the eye: each draw moved by the way from the eye to where its vertices are
-        // from, worked out here in full precision
+        // from, worked out here in full precision, and widened from the scale of its own frame
+        // to the camera's
         let view_proj = camera.view_projection(aspect);
         let eye = camera.eye();
-        let from_eye =
-            |origin: [f64; 2]| Mat4::translation(math::between(eye, [origin[0], origin[1], 0.0]));
-        let scene = from_eye([0.0; 2]);
+        let placed = |placement: Placement| {
+            let [x, y] = placement.offset;
+            let k = placement.scale as f32;
+            Mat4::translation(math::between(eye, [x, y, 0.0])).mul(&Mat4::scaling([k, k, 1.0]))
+        };
+        let from_eye = |origin: &Local| placed(frame.local.place(origin));
+        // The track, in the flight's frame
+        let flown = from_eye(&frame.track.origin);
         // Meters per pixel at a distance, so that a model keeps its size on the screen
         let per_pixel = |at: Vec3| {
             let distance = math::length(camera.from_eye(at)).max(0.1);
@@ -77,7 +84,7 @@ impl Renderer {
         let none = [0.0; 4];
         // Each part of the land, with its texture: the map has its own colors
         for (piece, slot) in frame.land.iter().zip(&view.pieces) {
-            let mut u = uniforms(from_eye(piece.terrain.origin), linear(land), 0.0);
+            let mut u = uniforms(from_eye(&piece.terrain.origin), linear(land), 0.0);
             if let Some(skin) = &piece.skin {
                 u.light[3] = 1.0;
                 if matches!(skin, Draped::Map(_)) {
@@ -90,7 +97,7 @@ impl Renderer {
         }
         write(
             &slots.curtain,
-            uniforms(scene, [0.0, 0.0, 0.0, style.curtain_shown], 0.0),
+            uniforms(flown, [0.0, 0.0, 0.0, style.curtain_shown], 0.0),
         );
         // Lines take their opacity from the light's last value, below one
         let faded = |mut u: Uniforms, opacity: f32| {
@@ -103,15 +110,15 @@ impl Renderer {
         write(
             &slots.casing,
             faded(
-                uniforms(scene, linear(style.casing), style.line_width + 3.0),
+                uniforms(flown, linear(style.casing), style.line_width + 3.0),
                 shown,
             ),
         );
         write(
             &slots.line,
-            faded(uniforms(scene, none, style.line_width), shown),
+            faded(uniforms(flown, none, style.line_width), shown),
         );
-        let mut hidden = uniforms(scene, none, style.line_width * 0.7);
+        let mut hidden = uniforms(flown, none, style.line_width * 0.7);
         hidden.light = [0.0, 0.0, 0.0, HIDDEN_OPACITY * shown.max(1e-3)];
         write(&slots.hidden, hidden);
         // The buildings' light turns with the view: from behind the viewer, on the left
@@ -122,7 +129,7 @@ impl Renderer {
         for (gpu, (buildings, risen)) in view.buildings.iter().zip(&frame.buildings) {
             // On a map, in its color
             let walls = frame.map.map_or(none, |palette| linear(palette.walls()));
-            let mut lit = uniforms(from_eye(buildings.origin), walls, 0.0);
+            let mut lit = uniforms(from_eye(&buildings.origin), walls, 0.0);
             lit.light = [
                 back[0] * c35 + left[0] * s35,
                 back[1] * c35 + left[1] * s35,
@@ -163,7 +170,7 @@ impl Renderer {
                     .mul(&Mat4::scaling([k, k, k]));
                 write(&slots.camera, ghostly(uniforms(camera, none, 0.0)));
             }
-            let floor = frame.ground.ground_at_local(pose.position);
+            let floor = pose.floor;
             let height = pose.position[2] - floor;
             if height > 0.5 && !pose.ghost {
                 let w = per_pixel(pose.position) * 1.5;

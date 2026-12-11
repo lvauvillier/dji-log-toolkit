@@ -12,7 +12,8 @@ const PITCH: (f32, f32) = (0.08, TOP);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OrbitCamera {
-    /// The point it looks at, in full precision: far from the takeoff, the view would shake
+    /// The point it looks at, in full precision: far from where its frame is, the view would
+    /// shake
     pub target: DVec3,
     /// Radians clockwise from the north: the direction the camera looks to
     pub yaw: f32,
@@ -339,7 +340,7 @@ mod tests {
     }
 
     #[test]
-    fn far_from_the_takeoff_the_view_is_as_sharp_as_near_it() {
+    fn far_from_its_frame_the_view_is_as_sharp_as_near_it() {
         let size = [800.0, 600.0];
         // Up close, a quarter of a meter east of the target and a little turned
         let seen = |target: DVec3| {

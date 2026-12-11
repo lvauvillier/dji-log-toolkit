@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
-use flight_scene::geo::{mercator, tile_area, Area, TileId};
+use flight_scene::geo::{mercator, Area, Local, TileId};
 use flight_scene::land::CELLS;
 use flight_scene::terrain::Dem;
 use flight_scene::tiles::{self, Piece, Sight};
@@ -15,7 +15,7 @@ use flight_scene::vector::drawing::{Drawing, Label};
 use flight_scene::vector::footprints::footprints as footprints_of;
 use flight_scene::vector::style::Palette;
 use flight_scene::{
-    Buildings, Draped, Footprint, Ground, ImageTile, LandPiece, MapTile, OrbitCamera, Site,
+    Buildings, Draped, Footprint, ImageTile, LandPiece, MapTile, OrbitCamera, Site,
     TileTerrain, MAP_TILE,
 };
 
@@ -80,9 +80,8 @@ enum Decoded {
     Elevation(Dem),
 }
 
-/// A tile that came, or didn't: for the ground it was asked for
+/// A tile that came, or didn't
 struct Arrived {
-    of: usize,
     kind: Kind,
     id: TileId,
     tile: Result<Decoded, Failure>,
@@ -127,16 +126,14 @@ pub(super) struct Built {
     used: u64,
 }
 
-/// Buildings made off the UI thread, for a ground, a tile and the lowest of them
-type Raised = (usize, TileId, f32, Buildings);
+/// Buildings made off the UI thread, for a tile and the lowest of them
+type Raised = (TileId, f32, Buildings);
 
 /// The tiles of the land
 pub(super) struct Store {
     ctx: egui::Context,
     sender: Sender<Arrived>,
     receiver: Receiver<Arrived>,
-    /// The ground the tiles are for: those that come for another are dropped
-    of: usize,
     /// Each tile kept with the frame it was last used in
     images: HashMap<TileId, (Arc<ImageTile>, u64)>,
     vectors: HashMap<TileId, (Arc<VectorTile>, u64)>,
@@ -167,7 +164,6 @@ impl Store {
             ctx: ctx.clone(),
             sender,
             receiver,
-            of: 0,
             images: HashMap::new(),
             vectors: HashMap::new(),
             dems: HashMap::new(),
@@ -183,21 +179,6 @@ impl Store {
             raising: Jobs::new(ctx),
             being_raised: HashSet::new(),
         }
-    }
-
-    /// Forgets every tile: for another flight, or other servers
-    pub(super) fn clear(&mut self) {
-        self.images.clear();
-        self.vectors.clear();
-        self.dems.clear();
-        self.terrains.clear();
-        self.stitched.clear();
-        self.map.clear();
-        self.pending.clear();
-        self.missing.clear();
-        self.failed.clear();
-        self.buildings.clear();
-        self.being_raised.clear();
     }
 
     /// Forgets the imagery: another server
@@ -220,13 +201,8 @@ impl Store {
 
     /// The land the camera sees, in parts side by side: each tile as soon as its heights and
     /// its skin are there, the part of its nearest ancestor there over it until then
-    pub(super) fn land(
-        &mut self,
-        ground: &Arc<Ground>,
-        sight: &Sight,
-        sources: &Sources,
-    ) -> Vec<LandPiece> {
-        let (now, frame) = self.begin(ground);
+    pub(super) fn land(&mut self, sight: &Sight, sources: &Sources) -> Vec<LandPiece> {
+        let (now, frame) = self.begin();
         if let Skin::Map(_, palette, scale) = sources.skin {
             if self.look != (palette, scale) {
                 self.look = (palette, scale);
@@ -279,7 +255,7 @@ impl Store {
             let terrain = match self.terrains.get(&piece.tile) {
                 Some((terrain, _)) if terrain.dem == dem_id => terrain.clone(),
                 _ => {
-                    let terrain = Arc::new(TileTerrain::new(piece.tile, dem.as_deref(), ground));
+                    let terrain = Arc::new(TileTerrain::new(piece.tile, dem.as_deref()));
                     self.terrains.insert(piece.tile, (terrain.clone(), frame));
                     terrain
                 }
@@ -467,9 +443,9 @@ impl Store {
         }
     }
 
-    /// The height of the land at a place above the takeoff, from the sharpest elevation tile
+    /// The height of the land at a place above the sea, from the sharpest elevation tile
     /// there; none where none came
-    pub(super) fn height_at(&self, ground: &Ground, lat: f64, lon: f64) -> Option<f32> {
+    pub(super) fn height_at(&self, lat: f64, lon: f64) -> Option<f32> {
         let (x, y) = mercator(lat, lon);
         (0..=self.dem_zoom).rev().find_map(|z| {
             let n = f64::from(1u32 << z);
@@ -480,7 +456,7 @@ impl Store {
                 y: ((y * n).max(0.0) as u32).min(last),
             };
             let (dem, _) = self.dems.get(&id)?;
-            Some(dem.height_at(lat, lon) - ground.base)
+            Some(dem.height_at(lat, lon))
         })
     }
 
@@ -511,21 +487,17 @@ impl Store {
     /// are built off the UI thread once its tile and the heights under it are there.
     pub(super) fn raise(
         &mut self,
-        ground: &Arc<Ground>,
+        local: &Local,
         camera: &OrbitCamera,
         vector: &TileServer,
         elevation: Option<&TileServer>,
     ) {
-        let (now, frame) = self.begin(ground);
-        let of = self.of;
+        let (now, frame) = self.begin();
         for ended in self.raising.poll() {
-            let Ok((built_for, id, lowest, buildings)) = ended else {
+            let Ok((id, lowest, buildings)) = ended else {
                 continue;
             };
             self.being_raised.remove(&id);
-            if built_for != of {
-                continue;
-            }
             // Built again for another distance, they are up already
             let risen = self.buildings.get(&id).map_or(0.0, |built| built.risen);
             self.buildings.insert(
@@ -544,9 +516,7 @@ impl Store {
         let reach = (camera.distance * per_distance).clamp(least, most);
         let target = camera.target;
         let corner = |east: f32, north: f32| {
-            ground
-                .local
-                .to_geo(target[0] + f64::from(east), target[1] + f64::from(north))
+            local.to_geo(target[0] + f64::from(east), target[1] + f64::from(north))
         };
         let (south, west) = corner(-reach, -reach);
         let (north, east) = corner(reach, reach);
@@ -561,9 +531,12 @@ impl Store {
             .tiles(z)
             .into_iter()
             .filter_map(|id| {
-                let tile = tile_area(id);
-                let [w, s] = ground.local.to_local(tile.south, tile.west);
-                let [e, n] = ground.local.to_local(tile.north, tile.east);
+                let tiles = f64::from(1u32 << id.z);
+                let [w, n] = local.from_world([f64::from(id.x) / tiles, f64::from(id.y) / tiles]);
+                let [e, s] = local.from_world([
+                    f64::from(id.x + 1) / tiles,
+                    f64::from(id.y + 1) / tiles,
+                ]);
                 let dx = target[0] - target[0].clamp(w, e);
                 let dy = target[1] - target[1].clamp(s, n);
                 let away = dx.hypot(dy) as f32;
@@ -631,15 +604,12 @@ impl Store {
                 .collect();
             images.sort_by_key(|image| std::cmp::Reverse(image.id.z));
             self.being_raised.insert(id);
-            let ground = ground.clone();
             self.raising.spawn(async move {
-                let height = |lat: f64, lon: f64| {
-                    dem.as_ref().map_or(0.0, |dem| dem.height_at(lat, lon)) - ground.base
-                };
+                let height =
+                    |lat: f64, lon: f64| dem.as_ref().map_or(0.0, |dem| dem.height_at(lat, lon));
                 let color =
                     |lat: f64, lon: f64| images.iter().find_map(|image| image.color_at(lat, lon));
                 let site = Site {
-                    ground: &ground,
                     height: &height,
                     color: &color,
                     bands: lowest == 0.0,
@@ -649,7 +619,7 @@ impl Store {
                     .filter(|footprint| footprint.height >= lowest)
                     .cloned()
                     .collect();
-                (of, id, lowest, Buildings::new(&site, &standing, WALLS))
+                (id, lowest, Buildings::new(&site, &standing, WALLS))
             });
         }
         self.retry_later(now);
@@ -671,24 +641,19 @@ impl Store {
     }
 
     /// The tiles that came, then the time and the frame
-    fn begin(&mut self, ground: &Arc<Ground>) -> (f64, u64) {
-        self.of = Arc::as_ptr(ground) as usize;
+    fn begin(&mut self) -> (f64, u64) {
         let now = self.ctx.input(|i| i.time);
         let frame = self.ctx.cumulative_pass_nr();
         self.receive(now, frame);
         (now, frame)
     }
 
-    /// Takes in the tiles that came for the ground; those of another are dropped: another
-    /// flight was opened meanwhile. They come as used now: forgotten before they are drawn,
+    /// Takes in the tiles that came. They come as used now: forgotten before they are drawn,
     /// they would be asked for again and again.
     fn receive(&mut self, now: f64, frame: u64) {
         for arrived in self.receiver.try_iter() {
             let key = (arrived.kind, arrived.id);
             self.pending.remove(&key);
-            if arrived.of != self.of {
-                continue;
-            }
             match arrived.tile {
                 Ok(decoded) => {
                     self.failed.remove(&key);
@@ -747,7 +712,7 @@ impl Store {
         {
             return;
         }
-        let (sender, ctx, of) = (self.sender.clone(), self.ctx.clone(), self.of);
+        let (sender, ctx) = (self.sender.clone(), self.ctx.clone());
         let buildings = id.z == BUILDINGS_ZOOM.min(server.max_zoom);
         fetch::get(id.url(&server.url), move |bytes| {
             let undecoded = || Failure::Failed("not a tile".to_owned());
@@ -770,7 +735,7 @@ impl Store {
                     .ok_or_else(undecoded),
             });
             // The receiver only goes away with the view
-            let _ = sender.send(Arrived { of, kind, id, tile });
+            let _ = sender.send(Arrived { kind, id, tile });
             ctx.request_repaint();
         });
     }

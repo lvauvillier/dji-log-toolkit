@@ -1,6 +1,7 @@
 //! The track of the flight in the scene: a line at its height, widened on the screen, and a
 //! curtain from it down to the ground.
 
+use crate::geo::Local;
 use crate::land::Ground;
 use crate::math::{self, Vec3};
 use crate::mesh::SolidVertex;
@@ -20,17 +21,20 @@ pub struct PathPoint {
     pub breaks: bool,
 }
 
-/// The track in the scene
+/// The track in the scene, in the flight's own frame
 #[derive(Debug, Clone, PartialEq)]
 pub struct Track {
+    /// The frame its points are in: around the takeoff
+    pub origin: Local,
     pub points: Vec<TrackPoint>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrackPoint {
     pub t: f64,
+    /// In the track's frame, its height above the sea
     pub position: Vec3,
-    /// The height of the ground under it
+    /// The height of the ground under it, above the sea
     pub ground: f32,
     pub color: [u8; 4],
     pub breaks: bool,
@@ -38,6 +42,7 @@ pub struct TrackPoint {
 
 impl Track {
     pub fn new(ground: &Ground, path: &[PathPoint]) -> Track {
+        let origin = ground.local();
         let points = path
             .iter()
             .filter(|p| p.lat.is_finite() && p.lon.is_finite())
@@ -45,20 +50,20 @@ impl Track {
                 let floor = ground.ground_at(p.lat, p.lon);
                 // Without a height, along the ground
                 let height = if p.height.is_finite() {
-                    p.height
+                    ground.base + p.height
                 } else {
                     floor
                 };
                 TrackPoint {
                     t: p.t,
-                    position: ground.position(p.lat, p.lon, height),
+                    position: origin.position(p.lat, p.lon, height),
                     ground: floor,
                     color: p.color,
                     breaks: p.breaks,
                 }
             })
             .collect();
-        Track { points }
+        Track { origin, points }
     }
 
     /// How many of its segments end at or before a time: all of them without one
@@ -161,6 +166,7 @@ impl Track {
             first.breaks = false;
         }
         Track {
+            origin: self.origin,
             points: points.into_iter().map(fade).collect(),
         }
     }
@@ -291,7 +297,8 @@ mod tests {
         // Under the dashes, lighter, in the color they leave
         assert_eq!(curtain[4].color[3], curtain[0].color[3] / 2);
         assert_eq!(curtain[5].color, curtain[4].color);
-        assert_eq!(curtain[0].position[2], 20.0);
+        // Above the sea: the takeoff's height and the log's above it
+        assert_eq!(curtain[0].position[2], 1020.0);
         assert_eq!(curtain[3].position[2], track.points[0].ground);
         assert_eq!(quad_indices(2).len(), 12);
         // Between two points, halfway; at a break, before it

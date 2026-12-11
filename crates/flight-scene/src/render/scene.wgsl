@@ -46,6 +46,13 @@ fn gamma(rgb: vec3<f32>) -> vec3<f32> {
     return select(high, low, rgb <= vec3<f32>(0.0031308));
 }
 
+// Where a vertex of a draw is, from the eye: its frame's place and scale in `model`. The one
+// place a vertex is projected: Web Mercator in meters at the camera's scale today; a globe
+// would turn it onto its sphere here.
+fn place(position: vec3<f32>) -> vec4<f32> {
+    return u.model * vec4<f32>(position, 1.0);
+}
+
 // A color faded into the background by its distance from the camera's target: the land ends
 // in the sky at the horizon, its edge unseen
 fn fogged(rgb: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
@@ -69,7 +76,7 @@ fn vs_terrain(
     @location(2) uv: vec2<f32>,
 ) -> TerrainOut {
     var out: TerrainOut;
-    let world = u.model * vec4<f32>(position, 1.0);
+    let world = place(position);
     out.clip = u.view_proj * world;
     out.normal = normal;
     out.uv = uv;
@@ -111,7 +118,7 @@ fn vs_solid(
     @location(2) color: vec4<f32>,
 ) -> SolidOut {
     var out: SolidOut;
-    let world = u.model * vec4<f32>(position, 1.0);
+    let world = place(position);
     out.clip = u.view_proj * world;
     out.world = world.xyz;
     out.normal = (u.model * vec4<f32>(normal, 0.0)).xyz;
@@ -130,7 +137,7 @@ fn vs_building(
 ) -> SolidOut {
     let risen = vec3<f32>(position.xy, floor + (position.z - floor) * u.light.w);
     var out: SolidOut;
-    let world = u.model * vec4<f32>(risen, 1.0);
+    let world = place(risen);
     out.clip = u.view_proj * world;
     out.world = world.xyz;
     out.normal = normal;
@@ -236,8 +243,8 @@ fn vs_line(
 ) -> LineOut {
     var out: LineOut;
     out.along = -1.0;
-    var ca = u.view_proj * u.model * vec4<f32>(a, 1.0);
-    var cb = u.view_proj * u.model * vec4<f32>(b, 1.0);
+    var ca = u.view_proj * place(a);
+    var cb = u.view_proj * place(b);
     if (ca.w < 1e-4 && cb.w < 1e-4) {
         out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         out.color = vec4<f32>(0.0);
