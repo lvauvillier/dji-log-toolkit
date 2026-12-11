@@ -22,7 +22,7 @@ mod triangulate;
 pub mod vector;
 
 pub use buildings::{BuildingVertex, Buildings, Footprint, Site};
-pub use camera::{OrbitCamera, FOV_Y};
+pub use camera::{FlightArc, OrbitCamera, FOV_Y};
 pub use land::TileTerrain;
 pub use mesh::{Mesh, SolidVertex};
 pub use models::AircraftColors;

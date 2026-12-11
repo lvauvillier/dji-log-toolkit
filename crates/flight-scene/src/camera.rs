@@ -271,9 +271,158 @@ pub fn turn_toward(from: f32, to: f32, share: f32) -> f32 {
     (from + delta * share.clamp(0.0, 1.0)).rem_euclid(TAU)
 }
 
+/// How much the camera rises on a long flight: the curve of the flight between zooming out and
+/// moving, as web maps take it
+const CURVE: f64 = 1.42;
+/// The span the view shows across, for a meter of distance: its height (twice the tangent of
+/// half `FOV_Y`), and its width about half as much again
+const SPAN: f64 = 2.0 * 0.422_793_2 * 1.5;
+
+/// A flight from a camera to another far from it: up as it leaves, across, then down to the
+/// other, higher as it goes further, as van Wijk and Nuij's smooth zooming and panning. Its land
+/// goes by at an even pace on the screen, where a straight flight sweeps it by in a blur.
+///
+/// It keeps only shares and ratios, the same in any frame: the cameras it goes between can be
+/// moved to another frame on the way.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlightArc {
+    rho: f64,
+    /// The zoom-out factor at its start
+    r0: f64,
+    /// Its length, in ρ-screenfuls
+    length: f64,
+}
+
+impl FlightArc {
+    /// The arc from a camera to another, rising no further than `farthest` meters from the
+    /// land; none where the two are as good as over the same point, and only zoom
+    pub fn new(from: &OrbitCamera, to: &OrbitCamera, farthest: f32) -> Option<FlightArc> {
+        let u1 = (to.target[0] - from.target[0]).hypot(to.target[1] - from.target[1]);
+        let w0 = f64::from(from.distance.max(1e-3)) * SPAN;
+        let w1 = f64::from(to.distance.max(1e-3)) * SPAN;
+        if u1 < w0.min(w1) * 1e-3 {
+            return None;
+        }
+        let highest = f64::from(farthest).max(w0.max(w1) / SPAN) * SPAN;
+        // Lowered only so as not to rise above the farthest
+        let rho = CURVE.min((highest / u1 * 2.0).sqrt());
+        let rho2 = rho * rho;
+        let factor = |descent: bool| {
+            let sign = if descent { -1.0 } else { 1.0 };
+            let b = (w1 * w1 - w0 * w0 + sign * rho2 * rho2 * u1 * u1)
+                / (2.0 * if descent { w1 } else { w0 } * rho2 * u1);
+            ((b * b + 1.0).sqrt() - b).ln()
+        };
+        let r0 = factor(false);
+        let length = (factor(true) - r0) / rho;
+        (length.is_finite() && length > 0.0).then_some(FlightArc { rho, r0, length })
+    }
+
+    /// Its length, in ρ-screenfuls: as long to fly at an even pace
+    pub fn length(&self) -> f64 {
+        self.length
+    }
+
+    /// The camera `share` of the way: its distance and its way across from the arc, its turn
+    /// and tilt as the share
+    pub fn at(&self, from: &OrbitCamera, to: &OrbitCamera, share: f32) -> OrbitCamera {
+        if share >= 1.0 {
+            return *to;
+        }
+        let share = share.max(0.0);
+        let s = f64::from(share) * self.length;
+        let (r0, rho) = (self.r0, self.rho);
+        // The span seen, for that at the start
+        let widened = r0.cosh() / (r0 + rho * s).cosh();
+        let u1 = (to.target[0] - from.target[0]).hypot(to.target[1] - from.target[1]);
+        let w0 = f64::from(from.distance.max(1e-3)) * SPAN;
+        let across = (w0 * (r0.cosh() * (r0 + rho * s).tanh() - r0.sinh()) / (rho * rho) / u1)
+            .clamp(0.0, 1.0);
+        let mut camera = from.between(to, share);
+        camera.target =
+            [0, 1, 2].map(|k| from.target[k] + (to.target[k] - from.target[k]) * across);
+        camera.distance = (f64::from(from.distance) * widened) as f32;
+        camera
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each step's way across the land, in the span the view shows, along a flight
+    fn paces(camera: impl Fn(f32) -> OrbitCamera) -> Vec<f64> {
+        let steps = 400;
+        (0..steps)
+            .map(|i| {
+                let (a, b) = (
+                    camera(i as f32 / steps as f32),
+                    camera((i + 1) as f32 / steps as f32),
+                );
+                let way = (b.target[0] - a.target[0]).hypot(b.target[1] - a.target[1]);
+                way / f64::from(a.distance.min(b.distance))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_long_flight_rises_and_its_land_goes_by_at_an_even_pace() {
+        // 1,000 km between two views 2 km from the land: the straight flight sweeps the land
+        // by many times faster in its first steps than the arc ever does
+        let from = OrbitCamera::top([0.0; 3], 2_000.0);
+        let to = OrbitCamera::top([1_000_000.0, 0.0, 300.0], 3_000.0);
+        let arc = FlightArc::new(&from, &to, 2.0e7).unwrap();
+        let start = arc.at(&from, &to, 0.0);
+        assert!((start.distance - from.distance).abs() < 1.0 && start.target == from.target);
+        let end = arc.at(&from, &to, 0.9999);
+        assert!(
+            (end.distance / to.distance - 1.0).abs() < 0.01,
+            "{}",
+            end.distance
+        );
+        assert!(
+            (end.target[0] - to.target[0]).abs() < 100.0,
+            "{:?}",
+            end.target
+        );
+        assert_eq!(arc.at(&from, &to, 1.0), to);
+
+        // The land goes by no faster than a screen for ρ of the arc's length: fastest at its
+        // top, where it no longer zooms
+        let most = paces(|share| arc.at(&from, &to, share))
+            .into_iter()
+            .fold(0.0, f64::max);
+        let even = arc.length() / 400.0 / arc.rho * SPAN;
+        assert!(most < even * 1.02 && most > even * 0.9, "{most} for {even}");
+        let straight = paces(|share| from.between(&to, share));
+        let fastest = straight.iter().copied().fold(0.0, f64::max);
+        assert!(fastest > most * 20.0, "{fastest} for {most}");
+
+        let highest = |arc: &FlightArc, to: &OrbitCamera| {
+            (0..=100)
+                .map(|i| arc.at(&from, to, i as f32 / 100.0).distance)
+                .fold(0.0, f32::max)
+        };
+        let high = highest(&arc, &to);
+        assert!(high > 100_000.0, "{high}");
+        // Higher the further it goes
+        let near = OrbitCamera::top([20_000.0, 0.0, 300.0], 3_000.0);
+        let low = highest(&FlightArc::new(&from, &near, 2.0e7).unwrap(), &near);
+        assert!(low < high / 10.0 && low > to.distance, "{low} for {high}");
+        // And no further than the farthest
+        let held = FlightArc::new(&from, &to, 50_000.0).unwrap();
+        assert!(
+            highest(&held, &to) <= 50_000.0 * 1.01,
+            "{}",
+            highest(&held, &to)
+        );
+    }
+
+    #[test]
+    fn a_flight_over_the_same_place_is_no_arc() {
+        let from = OrbitCamera::top([0.0; 3], 2_000.0);
+        assert!(FlightArc::new(&from, &OrbitCamera::top([0.0, 0.0, 50.0], 500.0), 2.0e7).is_none());
+    }
 
     #[test]
     fn the_target_is_in_the_middle_of_the_view() {

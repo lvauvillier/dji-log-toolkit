@@ -34,7 +34,9 @@ use flight_scene::globe::{self, Globe};
 use flight_scene::math;
 use flight_scene::tiles::Sight;
 use flight_scene::vector::style::Palette;
-use flight_scene::{FlightLayer, Frame, OrbitCamera, PathPoint, Renderer, Track, TrackShown};
+use flight_scene::{
+    FlightArc, FlightLayer, Frame, OrbitCamera, PathPoint, Renderer, Track, TrackShown,
+};
 
 use self::flown::Flown;
 use self::store::{Skin, Sources, Store};
@@ -87,8 +89,12 @@ const FLAT: f32 = 0.01;
 const SNAP: f32 = 0.06;
 /// Seconds from 2D to 3D or back
 const GLIDE: f64 = 1.2;
-/// Seconds the camera takes to fly to the whole track
+/// Seconds the camera takes to fly to the whole track, at the least
 const FLY: f64 = 1.2;
+/// The pace of a flight along an arc, in its lengths a second, as web maps fly; and the longest
+/// it takes, in seconds, from across the world
+const ARC_PACE: f64 = 1.2;
+const LONGEST_FLY: f64 = 5.0;
 /// Seconds the view takes from one camera to another
 const SWITCH: f64 = 0.9;
 /// Seconds a step of the zoom buttons takes
@@ -137,6 +143,25 @@ struct Fly {
     /// Only nearer or further: the rest of the camera goes on moving as it does, with the
     /// aircraft or the user
     zoom_only: bool,
+    /// Up, across and down to a place far from where it starts; none goes in a line
+    arc: Option<FlightArc>,
+}
+
+impl Fly {
+    /// A flight to a camera far or near: along an arc where it goes across the land, as long
+    /// as the arc is
+    fn to(from: OrbitCamera, to: OrbitCamera, farthest: f32) -> Fly {
+        let arc = FlightArc::new(&from, &to, farthest);
+        let seconds = arc.map_or(FLY, |arc| (arc.length() / ARC_PACE).clamp(FLY, LONGEST_FLY));
+        Fly {
+            started: None,
+            from,
+            to,
+            seconds,
+            zoom_only: false,
+            arc,
+        }
+    }
 }
 
 /// Seconds the buildings take to rise from the ground, or to sink into it
@@ -289,6 +314,15 @@ impl SceneView {
             camera.target[0] = x;
             camera.target[1] = y;
         };
+        // A flight's ends were set in the frame it started from: their distances, in its
+        // meters, widened as what they look at, to the new frame's. Left as they were, a flight
+        // to a track from a view far from it, the frame following the camera there, ended as
+        // much too near or too far as the meters of the two latitudes differ.
+        let scale = (to.meters() / from.meters()) as f32;
+        if let Some(fly) = &mut self.fly {
+            fly.from.distance *= scale;
+            fly.to.distance *= scale;
+        }
         let fly = self.fly.as_mut().map(|fly| [&mut fly.from, &mut fly.to]);
         for camera in [self.camera.as_mut(), self.shown.as_mut()]
             .into_iter()
@@ -382,6 +416,7 @@ impl SceneView {
             to,
             seconds: STEP,
             zoom_only: true,
+            arc: None,
         });
     }
 
@@ -639,7 +674,10 @@ fn draw(
         // A pan goes on by itself, as fast as it went at the end, slowing down to a stop; the
         // target on the land once it is over. Never as far as the horizon up the view, as
         // tilted as it is shown.
-        let shown = view.shown.map_or(camera.pitch, |shown| shown.pitch).min(TOP);
+        let shown = view
+            .shown
+            .map_or(camera.pitch, |shown| shown.pitch)
+            .min(TOP);
         let horizon = shown.tan() / (flight_scene::FOV_Y / 2.0).tan() * size.y / 2.0;
         view.coast = view.pans.release(ui.input(|i| i.time), horizon);
         if view.coast.is_none() {
@@ -667,10 +705,15 @@ fn draw(
         if factor != 1.0 {
             // Toward the land under the pointer, as web maps zoom; locked on the aircraft,
             // toward it
-            let pointer = response.hover_pos().filter(|_| free).map(|at| at - rect.min);
+            let pointer = response
+                .hover_pos()
+                .filter(|_| free)
+                .map(|at| at - rect.min);
             let pointer = pointer.map(|at| [at.x, at.y]);
             let now = ui.input(|i| i.time);
-            let zooming = view.zooming.filter(|zooming| now - zooming.last <= ZOOM_END);
+            let zooming = view
+                .zooming
+                .filter(|zooming| now - zooming.last <= ZOOM_END);
             let size = [size.x, size.y];
             let height = zoom_view(
                 camera,
@@ -693,19 +736,17 @@ fn draw(
     }
     if std::mem::take(&mut view.fit) {
         view.coast = None;
-        view.fly = Some(Fly {
-            started: None,
-            from: *camera,
-            to: whole(view.flat),
-            seconds: FLY,
-            zoom_only: false,
-        });
+        view.fly = Some(Fly::to(*camera, whole(view.flat), view.farthest));
     }
     if let Some(fly) = &mut view.fly {
         let now = ui.input(|i| i.time);
         let started = *fly.started.get_or_insert(now);
         let progress = ((now - started) / fly.seconds).clamp(0.0, 1.0);
-        let between = fly.from.between(&fly.to, ease_in_out(progress) as f32);
+        let share = ease_in_out(progress) as f32;
+        let between = match &fly.arc {
+            Some(arc) => arc.at(&fly.from, &fly.to, share),
+            None => fly.from.between(&fly.to, share),
+        };
         if fly.zoom_only {
             camera.distance = between.distance;
         } else {
@@ -1069,9 +1110,8 @@ fn zoom_view(
     // over none, a way from the eye would meet the first tile there under its land, and take
     // its edge for the land
     let level = camera.target[2] as f32;
-    let ground = |point: [f32; 3]| {
-        land_under(f64::from(point[0]), f64::from(point[1])).unwrap_or(level)
-    };
+    let ground =
+        |point: [f32; 3]| land_under(f64::from(point[0]), f64::from(point[1])).unwrap_or(level);
     // From the view as shown, tilted over the land where it holds it
     let mut seen = *camera;
     seen.keep_above(land_at, CLEARANCE);
@@ -1138,14 +1178,24 @@ fn fit(
         let center = [east, north, f64::from(height)];
         return OrbitCamera::fit(center, flown.radius() * 0.6);
     }
+    fit_track(local, track)
+}
+
+/// The camera that fits a track's points, from the land under them up, in `local`
+fn fit_track(local: &Local, track: &Track) -> OrbitCamera {
+    let points = &track.points;
     let placed = local.place(&track.origin);
     let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
     for p in points {
         let position = placed.apply(p.position);
         for axis in 0..3 {
-            lo[axis] = lo[axis].min(position[axis].min(p.ground));
+            lo[axis] = lo[axis].min(position[axis]);
             hi[axis] = hi[axis].max(position[axis]);
         }
+        // Down to the land under it: a height, never east nor north. Taken on every axis, it
+        // stretched the box from the track to the middle of a frame far from it, and the fit
+        // went only part of the way there, each click a little more.
+        lo[2] = lo[2].min(p.ground);
     }
     let center = [
         (lo[0] + hi[0]) / 2.0,
@@ -1301,6 +1351,76 @@ mod tests {
         assert_eq!(view.mode, MapCamera::Follow);
     }
 
+    #[test]
+    fn the_track_is_fitted_alike_from_a_view_far_from_it() {
+        // A track 400 m long over land 300 m up, at 45° north: fitted from a view at the
+        // equator, the same place, as far as the track is wide in that view's meters
+        let origin = Local::new(45.0, 6.0);
+        let point = |east: f32| flight_scene::track::TrackPoint {
+            t: 0.0,
+            position: [east, 0.0, 350.0],
+            ground: 300.0,
+            color: [0; 4],
+            breaks: false,
+        };
+        let track = Track {
+            origin,
+            points: vec![point(-200.0), point(200.0)],
+        };
+        let near = fit_track(&origin, &track);
+        let far = Local::new(0.0, 6.0);
+        let seen = fit_track(&far, &track);
+        let world = |local: &Local, camera: &OrbitCamera| {
+            local.to_world(camera.target[0], camera.target[1])
+        };
+        let (a, b) = (world(&origin, &near), world(&far, &seen));
+        assert!(
+            (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9,
+            "{a:?} {b:?}"
+        );
+        let widened = (far.meters() / origin.meters()) as f32;
+        assert!(
+            (seen.distance / (near.distance * widened) - 1.0).abs() < 0.05,
+            "{} for {}",
+            seen.distance,
+            near.distance * widened
+        );
+    }
+
+    #[test]
+    fn a_flight_ends_as_it_would_have_been_set_where_it_ends() {
+        // A flight set from a view at the equator to a track 1 km wide at 60° north: the track,
+        // twice as wide in the meters there, fitted twice as far. Once the frame has followed
+        // the camera there, it ends as fitted from there.
+        let at = |local: &Local| {
+            let [east, north] = local.to_local(60.0, 10.0);
+            [east, north, 0.0]
+        };
+        let mut view = view();
+        view.local = Local::new(0.0, 10.0);
+        let widened = (view.local.meters() / Local::new(60.0, 10.0).meters()) as f32;
+        let from = OrbitCamera::top([0.0; 3], 5_000_000.0);
+        let to = OrbitCamera::fit(at(&view.local), 500.0 * widened);
+        view.fly = Some(Fly {
+            started: None,
+            from,
+            to,
+            seconds: FLY,
+            zoom_only: false,
+            arc: None,
+        });
+        view.camera = Some(to);
+        view.follow_camera();
+        let there = OrbitCamera::fit(at(&view.local), 500.0);
+        let fly = view.fly.unwrap();
+        assert!(
+            (fly.to.distance / there.distance - 1.0).abs() < 1e-3,
+            "{} for {}",
+            fly.to.distance,
+            there.distance
+        );
+    }
+
     /// A tilted camera 2 km from a target 100 m up, close up, and a zoom toward a point low on
     /// the view: where the place at `height` under the pointer is on the view after a step
     fn zoomed(
@@ -1318,7 +1438,16 @@ mod tests {
         let way = camera.ray(pointer, size);
         let along = (f64::from(height) - eye[2]) / f64::from(way[2]);
         let place = [0, 1, 2].map(|k| (eye[k] + f64::from(way[k]) * along) as f32);
-        let kept = zoom_view(&mut camera, 0.8, (1.0, 1e7), Some(pointer), size, &local, &land, held);
+        let kept = zoom_view(
+            &mut camera,
+            0.8,
+            (1.0, 1e7),
+            Some(pointer),
+            size,
+            &local,
+            &land,
+            held,
+        );
         let seen = camera.project(place, size).unwrap();
         (kept, (seen[0] - pointer[0]).hypot(seen[1] - pointer[1]))
     }
