@@ -55,10 +55,9 @@ mod traffic;
 /// the top
 const HORIZON: (f32, f32, f32) = (14.0, 4000.0, 100_000_000.0);
 const FADE: (f32, f32) = (0.3, 1.2);
-/// The nearest and farthest the camera goes from its target, in meters: out to the whole world
-const ZOOM: (f32, f32) = (5.0, 60_000_000.0);
-/// Meters around 0° north and 0° east the camera shows without a flight: the whole world
-const WORLD: f32 = 20_037_508.0;
+/// The nearest the camera goes to its target, in meters; the farthest, the whole globe in the
+/// view (`globe::farthest`)
+const NEAREST: f32 = 5.0;
 /// Seconds the follow camera takes to turn most of the way to the aircraft's heading: it
 /// follows the turns without the jitter of the heading
 const TURN_LAG: f32 = 0.5;
@@ -166,6 +165,8 @@ pub struct SceneView {
     /// Whether the user moved the camera since the flight was opened: else it flies to the
     /// flight once it is drawn
     moved: bool,
+    /// The farthest the camera goes from its target on the view as last drawn
+    farthest: f32,
     camera: Option<OrbitCamera>,
     /// The frame the cameras are in: around where the camera looked at the start of the frame,
     /// set there again each frame, so that the scene is measured at the scale of where the view
@@ -221,6 +222,7 @@ impl SceneView {
             opened: None,
             flight: None,
             moved: false,
+            farthest: globe::farthest([1600.0, 1000.0]),
             camera: None,
             mode: MapCamera::default(),
             applied: MapCamera::default(),
@@ -348,7 +350,7 @@ impl SceneView {
             return;
         };
         let mut to = self.fly.map_or(camera, |fly| fly.to);
-        to.zoom(factor, ZOOM);
+        to.zoom(factor, (NEAREST, self.farthest));
         self.fly = Some(Fly {
             started: None,
             from: camera,
@@ -517,6 +519,8 @@ fn draw(
     }
     view.follow_camera();
     let local = view.local;
+    view.farthest = globe::farthest([rect.width(), rect.height()]);
+    let farthest = view.farthest;
     let store = &view.store;
     // The land under a point of the view: none where it isn't there yet
     let land_under = |east: f64, north: f64| store.land_at(local.to_world(east, north));
@@ -527,7 +531,7 @@ fn draw(
             (Some(flight), Some(track)) => fit(&local, flight, track, &land_under),
             _ => {
                 let [east, north] = local.to_local(0.0, 0.0);
-                OrbitCamera::fit([east, north, 0.0], WORLD)
+                OrbitCamera::top([east, north, 0.0], farthest)
             }
         };
         if flat || flight.is_none() {
@@ -547,6 +551,8 @@ fn draw(
         }
     };
     let camera = view.camera.get_or_insert_with(|| whole(start_flat));
+    // Never farther than the whole globe, the view grown smaller or not
+    camera.distance = camera.distance.min(farthest);
     let size = rect.size();
     // As on web maps: a drag pans, and turns and tilts with a modifier or another button, up to
     // the top where the map is in 2D. Locked on the aircraft, the camera doesn't pan: every
@@ -609,7 +615,7 @@ fn draw(
             camera.pitch = TOP;
         }
     }
-    let limits = ZOOM;
+    let limits = (NEAREST, farthest);
     if response.hovered() && !still && !fpv {
         let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
         let factor = (-scroll * 0.002).exp() / pinch;
@@ -734,7 +740,7 @@ fn draw(
                 if let Some(on_land) = camera.hit(middle, land_at) {
                     let eye = camera.eye();
                     let distance = math::length(math::between(eye, on_land));
-                    if (ZOOM.0..=ZOOM.1).contains(&distance) {
+                    if (NEAREST..=farthest).contains(&distance) {
                         camera.target = on_land;
                         camera.distance = distance;
                     }
@@ -795,6 +801,11 @@ fn draw(
         let mut shown = *camera;
         if !fpv {
             shown.keep_above(land_at, CLEARANCE);
+            view.shown_pitch = Some(shown.pitch);
+            // Zoomed out, less and less of the tilt, as on Google Maps: straight down at the
+            // globe at the farthest, the tilt kept to zoom back in
+            let kept = globe::tilt_shown(&local, shown.distance, [size.x, size.y]);
+            shown.pitch = TOP - (TOP - shown.pitch).max(0.0) * kept;
         }
         // From the last camera to the new one, never under the land on the way
         if let Some((from, started)) = &mut view.switch {
@@ -822,7 +833,9 @@ fn draw(
     let outside = ease_in_out(f64::from(view.outside)) as f32;
     // In the aircraft's place, once the view has come there
     let inside = fpv && view.outside <= 0.0;
-    view.shown_pitch = Some(camera.pitch);
+    if fpv {
+        view.shown_pitch = Some(camera.pitch);
+    }
     // Near the top the scene flattens into a 2D map
     let stands = if inside {
         1.0

@@ -18,12 +18,45 @@ use crate::math::{self, DVec3, Vec3};
 /// MapLibre's globe does
 pub const ZOOMS: (f64, f64) = (11.0, 12.0);
 
+/// The zoom of a map of tiles of 512 points at the scale of a camera whose target is seen at
+/// `meters_per_point` in `local`, the frame around it
+pub fn zoom(local: &Local, meters_per_point: f32) -> f64 {
+    (local.meters() / (512.0 * f64::from(meters_per_point).max(1e-6))).log2()
+}
+
+/// The farthest a camera looking at the land goes from it, on a view `size` points wide and
+/// high: the whole globe across its shorter side, with a margin of a fifth of it, as far as
+/// zooming out is of use
+pub fn farthest(size: [f32; 2]) -> f32 {
+    let half = (crate::camera::FOV_Y / 2.0).tan();
+    let aspect = size[0] / size[1].max(1.0);
+    // The tangent of half the view's angle across its shorter side, four fifths of it
+    let across = half * aspect.min(1.0) * 0.8;
+    // From the center of the Earth, its edge seen at that angle
+    let from_center = EARTH_RADIUS * (1.0 + 1.0 / f64::from(across).powi(2)).sqrt();
+    (from_center - EARTH_RADIUS) as f32
+}
+
 /// How far the view is from Mercator, at 0, to the sphere, at 1, for a camera whose target is
-/// seen at `meters_per_point` in `local`, the frame around it: from the zoom the same scale has
-/// on a map of tiles of 512 points
+/// seen at `meters_per_point` in `local`
 pub fn transition(local: &Local, meters_per_point: f32) -> f32 {
-    let zoom = (local.meters() / (512.0 * f64::from(meters_per_point).max(1e-6))).log2();
+    let zoom = zoom(local, meters_per_point);
     ((ZOOMS.1 - zoom) / (ZOOMS.1 - ZOOMS.0)).clamp(0.0, 1.0) as f32
+}
+
+/// The share of its tilt a camera `distance` meters from its target in `local` shows on a
+/// view `size` points wide and high, as on Google Maps: all of it from zoom 12, then less and
+/// less, smoothly, as it zooms out, none at all at its farthest, straight down at the globe.
+/// The tilt itself is kept: zooming back in, the camera tilts as it did.
+pub fn tilt_shown(local: &Local, distance: f32, size: [f32; 2]) -> f32 {
+    let height = size[1].max(1.0);
+    let per_point = |distance: f32| 2.0 * distance * (crate::camera::FOV_Y / 2.0).tan() / height;
+    // The distance at zoom 12, and the farthest, on a scale of the logarithm of the distance
+    let near = per_point(1.0) as f64;
+    let zoom_12 = local.meters() / (512.0 * 2f64.powf(ZOOMS.1)) / near;
+    let far = f64::from(farthest(size)).max(zoom_12 * 1.01);
+    let share = ((f64::from(distance) / zoom_12).ln() / (far / zoom_12).ln()).clamp(0.0, 1.0);
+    (1.0 - share * share * (3.0 - 2.0 * share)) as f32
 }
 
 /// The globe of a view: its frame, and how far it is from Mercator to the sphere
@@ -136,6 +169,36 @@ mod tests {
         assert!((transition(&local, at(11.5)) - 0.5).abs() < 1e-3);
         assert_eq!(transition(&local, at(11.0)), 1.0);
         assert_eq!(transition(&local, at(2.0)), 1.0);
+    }
+
+    #[test]
+    fn zooming_out_the_camera_shows_less_and_less_of_its_tilt() {
+        let local = Local::new(45.0, 6.0);
+        let size = [1200.0, 700.0];
+        let shown = |distance: f32| tilt_shown(&local, distance, size);
+        assert_eq!(shown(1_000.0), 1.0);
+        assert_eq!(shown(farthest(size)), 0.0);
+        let (a, b) = (shown(100_000.0), shown(1_000_000.0));
+        assert!(0.0 < b && b < a && a < 1.0, "{a} {b}");
+    }
+
+    #[test]
+    fn zoomed_out_the_most_the_globe_fills_the_shorter_side_of_the_view() {
+        let globe = Globe {
+            local: Local::new(0.0, 0.0),
+            transition: 1.0,
+        };
+        for size in [[1600.0, 900.0], [600.0, 900.0]] {
+            let camera = OrbitCamera::top([0.0; 3], farthest(size));
+            // The edge of the Earth, seen from the camera: in the view, near its side
+            let distance = f64::from(farthest(size));
+            let edge = (EARTH_RADIUS / (EARTH_RADIUS + distance)).acos().to_degrees();
+            let [east, north] = globe.local.to_local(0.0, edge - 0.1);
+            let [x, _] = globe.project(&camera, [east as f32, north as f32, 0.0], size).unwrap();
+            let shorter = size[0].min(size[1]);
+            let from_middle = (x - size[0] / 2.0) / (shorter / 2.0);
+            assert!((0.75..0.85).contains(&from_middle), "{size:?} {from_middle}");
+        }
     }
 
     #[test]
