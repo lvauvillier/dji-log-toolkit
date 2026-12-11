@@ -202,7 +202,11 @@ impl Renderer {
         }
         let mut draw_aircraft = None;
         if let Some(pose) = aircraft {
-            let k = per_pixel(pose.position) * style.model_pixels;
+            let on_screen = per_pixel(pose.position) * style.model_pixels;
+            // The model is about two units wide
+            let k = style
+                .model_meters
+                .map_or(on_screen, |meters| (meters / 2.0).max(on_screen / 6.0));
             let model = Mat4::translation(camera.from_eye(pose.position))
                 .mul(&Mat4::rotation_z(-pose.yaw))
                 .mul(&Mat4::rotation_x(pose.pitch))

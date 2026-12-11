@@ -58,18 +58,28 @@ pub enum MapCamera {
     /// Around the aircraft, wherever it goes, turning with its heading in 3D: the user still
     /// turns, tilts and zooms around it
     Follow,
-    /// In the aircraft's place, looking where its camera looks: nothing the user moves
+    /// In the aircraft's place, looking where its camera looks: a drag looks around, back once
+    /// let go
     Fpv,
+    /// On the ground by the takeoff, where the pilot stands, looking at the aircraft: a drag
+    /// looks around, back to the aircraft once let go
+    Pilot,
 }
 
 impl MapCamera {
-    pub const ALL: [MapCamera; 3] = [MapCamera::Free, MapCamera::Follow, MapCamera::Fpv];
+    pub const ALL: [MapCamera; 4] = [
+        MapCamera::Free,
+        MapCamera::Follow,
+        MapCamera::Fpv,
+        MapCamera::Pilot,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             MapCamera::Free => "Free camera",
             MapCamera::Follow => "Follow",
             MapCamera::Fpv => "FPV",
+            MapCamera::Pilot => "Pilot",
         }
     }
 
@@ -79,7 +89,14 @@ impl MapCamera {
             MapCamera::Free => "free",
             MapCamera::Follow => "follow",
             MapCamera::Fpv => "fpv",
+            MapCamera::Pilot => "pilot",
         }
+    }
+
+    /// Seen from someone's eyes, the aircraft's or the pilot's: a drag looks around from there,
+    /// and there is no 2D
+    pub fn from_eyes(self) -> bool {
+        matches!(self, MapCamera::Fpv | MapCamera::Pilot)
     }
 
     pub fn from_name(name: &str) -> Option<MapCamera> {

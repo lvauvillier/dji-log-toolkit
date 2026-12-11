@@ -132,7 +132,7 @@ pub(crate) static COMMANDS: [CommandSpec; 7] = [
             properties.insert("three_d".into(), json!({ "type": "boolean" }));
             properties.insert(
                 "camera".into(),
-                json!({ "type": "string", "enum": ["free", "follow", "fpv"] }),
+                json!({ "type": "string", "enum": ["free", "follow", "fpv", "pilot"] }),
             );
             for overlay in MAP_OVERLAYS {
                 properties.insert(overlay.into(), json!({ "type": "boolean" }));

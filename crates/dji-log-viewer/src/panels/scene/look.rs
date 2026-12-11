@@ -63,6 +63,7 @@ pub(super) fn style(pixels_per_point: f32) -> Style {
         curtain_shown: 1.0,
         track_shown: 1.0,
         model_pixels: 24.0 * pixels_per_point,
+        model_meters: None,
     }
 }
 

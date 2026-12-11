@@ -77,6 +77,13 @@ const FPV_STEEPEST: f32 = TOP - 2.0 * FLAT;
 const FPV_CLEARANCE: f32 = 1.5;
 /// Seconds the FPV view takes to turn most of the way back to the aircraft's camera once let go
 const FPV_BACK: f32 = 0.12;
+/// Meters the pilot stands behind the takeoff, against the aircraft's heading there, and the
+/// height of their eyes above the land
+const PILOT_BACK: f32 = 8.0;
+const PILOT_EYES: f32 = 1.7;
+/// The aircraft's width from the pilot's eyes, in meters: as wide as a folding DJI aircraft
+/// with its propellers, seen at its size
+const AIRCRAFT_WIDTH: f32 = 0.45;
 /// Meters the camera keeps above the ground under it
 const CLEARANCE: f32 = 4.0;
 /// The tilt the camera takes from a 2D map
@@ -363,19 +370,20 @@ impl SceneView {
                 camera.pitch = TILT;
             }
         }
-        if flat && self.mode == MapCamera::Fpv {
+        if flat && self.mode.from_eyes() {
             self.mode = MapCamera::Free;
         }
     }
 
     /// To 2D or to 3D, the camera tilting from where it is: to the top and north up, or down
-    /// from the top. The FPV camera is the aircraft's: 2D leaves it for the free one.
+    /// from the top. The FPV and pilot cameras are someone's eyes: 2D leaves them for the free
+    /// one.
     pub(super) fn glide_flat(&mut self, flat: bool) {
         let Some(camera) = self.camera else {
             return self.set_flat(flat);
         };
         self.flat = flat;
-        if flat && self.mode == MapCamera::Fpv {
+        if flat && self.mode.from_eyes() {
             self.mode = MapCamera::Free;
         }
         self.fly = None;
@@ -648,8 +656,9 @@ fn draw(
     // the top where the map is in 2D. Locked on the aircraft, the camera doesn't pan: every
     // drag turns it around the aircraft.
     let free = view.mode == MapCamera::Free;
-    // In the aircraft's place: nothing the user moves
+    // In the aircraft's place, or the pilot's: a drag looks around from there
     let fpv = view.mode == MapCamera::Fpv;
+    let eyes = view.mode.from_eyes();
     let modifier = ui.input(|i| i.modifiers.shift || i.modifiers.ctrl || i.modifiers.command);
     let still = view.glide.is_some();
     // A move of the user's stops the camera's flight where it is
@@ -661,12 +670,12 @@ fn draw(
         view.coast = None;
         view.moved = true;
     }
-    if !fpv {
+    if !eyes {
         view.look = [0.0; 2];
     }
-    if fpv {
+    if eyes {
         if response.dragged() && !still {
-            // Looking around from the aircraft's place: the land follows the pointer
+            // Looking around from where the eyes are: the land follows the pointer
             let delta = response.drag_delta();
             let per_point = FOV_PER_POINT / size.y.max(1.0);
             view.look[0] = (view.look[0] - delta.x * per_point)
@@ -674,7 +683,7 @@ fn draw(
             view.look[1] = (view.look[1] - delta.y * per_point).clamp(-TOP, TOP);
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         } else if view.look != [0.0; 2] {
-            // Let go: back to where its camera looks
+            // Let go: back to where its camera looks, or to the aircraft
             let dt = ui.input(|i| i.stable_dt).min(0.1);
             let keep = (-dt / FPV_BACK).exp();
             view.look = view
@@ -718,7 +727,7 @@ fn draw(
             camera.pitch = TOP;
         }
     }
-    if let (Some(coast), false) = (&mut view.coast, still || fpv) {
+    if let (Some(coast), false) = (&mut view.coast, still || eyes) {
         let (step, over) = coast.step(ui.input(|i| i.time));
         camera.pan(step[0], step[1], size.y);
         if over {
@@ -729,7 +738,7 @@ fn draw(
         }
     }
     let limits = (NEAREST, farthest);
-    if response.hovered() && !still && !fpv {
+    if response.hovered() && !still && !eyes {
         let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
         let factor = (-scroll * 0.002).exp() / pinch;
         if factor != 1.0 {
@@ -852,7 +861,7 @@ fn draw(
                     }
                 }
             }
-            MapCamera::Fpv => {}
+            MapCamera::Fpv | MapCamera::Pilot => {}
             MapCamera::Follow => {
                 // Turning from where it looks: at the angle it is from the aircraft's heading
                 camera.distance = camera.distance.min(FOLLOW_DISTANCE);
@@ -900,12 +909,38 @@ fn draw(
             FPV_AHEAD,
         );
     }
+    // Where the pilot stands: behind the takeoff, against the aircraft's heading there, on the
+    // land, or on the takeoff's height until the land there came
+    let pilot = flown
+        .filter(|_| view.mode == MapCamera::Pilot)
+        .and_then(|(flight, track)| {
+            let first = track.points.first()?;
+            let start = flight.pose(&view.store, track, first.t)?;
+            let (east, north) = start.yaw.sin_cos();
+            let [x, y, z] = first.position;
+            let at = [x - east * PILOT_BACK, y - north * PILOT_BACK, z];
+            let at = local.place(&track.origin).apply(at);
+            let ground = Some(land_at(at)).filter(|h| h.is_finite());
+            Some([at[0], at[1], ground.unwrap_or(start.floor) + PILOT_EYES])
+        });
+    // From the pilot's eyes, looking at the aircraft
+    if let (Some(pose), Some(eye)) = (aircraft, pilot) {
+        let to = math::between(math::wide(eye), math::wide(pose.position));
+        let yaw = to[0].atan2(to[1]);
+        let pitch = (-to[2]).atan2(to[0].hypot(to[1]));
+        *camera = OrbitCamera::looking_from(
+            math::wide(eye),
+            (yaw + view.look[0]).rem_euclid(std::f32::consts::TAU),
+            (pitch + view.look[1]).clamp(-FPV_STEEPEST, FPV_STEEPEST),
+            math::length(to).max(NEAREST),
+        );
+    }
     // Never under the land: against it, as MapLibre's camera stops on the terrain. Only the
     // view is tilted: zooming into a slope and out again, the camera is tilted as it was. The
     // aircraft's own camera is where the aircraft was, only raised onto the land.
     let camera = {
         let mut shown = *camera;
-        if !fpv {
+        if !eyes {
             shown.keep_above(land_at, CLEARANCE);
             view.shown_pitch = Some(shown.pitch);
             // Zoomed out, less and less of the tilt, as on Google Maps: straight down at the
@@ -939,7 +974,7 @@ fn draw(
     let outside = ease_in_out(f64::from(view.outside)) as f32;
     // In the aircraft's place, once the view has come there
     let inside = fpv && view.outside <= 0.0;
-    if fpv {
+    if eyes {
         view.shown_pitch = Some(camera.pitch);
     }
     // Near the top the scene flattens into a 2D map
@@ -1044,6 +1079,9 @@ fn draw(
             let mut style = look::style(pixels_per_point);
             style.curtain_shown = if inside { 0.0 } else { stands * outside };
             style.track_shown = outside;
+            if view.mode == MapCamera::Pilot {
+                style.model_meters = Some(AIRCRAFT_WIDTH);
+            }
             // Over the imagery, the land seen from the air under its sky; from far, the globe
             // in black space, its air a band around it
             if map.is_none() {

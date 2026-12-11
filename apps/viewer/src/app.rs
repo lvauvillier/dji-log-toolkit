@@ -136,11 +136,12 @@ fn launch_state(mut state: ViewerState) -> ViewerState {
             dji_log_viewer::panels::map::Basemap::Satellite
         };
     }
-    // The 3D camera: free, follow or fpv
+    // The 3D camera: free, follow, fpv or pilot
     if let Some(camera) = var_os("VIEWER_CAMERA").and_then(|c| c.into_string().ok()) {
         state.map_camera = match camera.as_str() {
             "follow" => dji_log_viewer::panels::map::MapCamera::Follow,
             "fpv" => dji_log_viewer::panels::map::MapCamera::Fpv,
+            "pilot" => dji_log_viewer::panels::map::MapCamera::Pilot,
             _ => dji_log_viewer::panels::map::MapCamera::Free,
         };
     }

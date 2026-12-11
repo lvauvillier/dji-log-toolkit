@@ -68,6 +68,9 @@ pub struct Style {
     /// Pixels on the screen for a unit of the models, whatever their distance: the aircraft is
     /// about two units wide
     pub model_pixels: f32,
+    /// The aircraft's real width in meters, to draw it at its size, small far away and large
+    /// near, in place of `model_pixels`: never smaller than a sixth of them, not to be lost
+    pub model_meters: Option<f32>,
 }
 
 /// The colors of a sky, in sRGB: pale and hazy at the horizon, bluer up toward the zenith
