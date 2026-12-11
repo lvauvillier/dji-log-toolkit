@@ -207,13 +207,17 @@ pub fn choose(
         .floor()
         .clamp(0.0, f64::from(max_zoom)) as u8;
     let n = f64::from(1u32 << base_zoom);
-    let index = |v: f64| ((v * n).floor().max(0.0) as u32).min((1u32 << base_zoom) - 1);
+    let count = 1i64 << base_zoom;
+    let row = |v: f64| ((v * n).floor() as i64).clamp(0, count - 1) as u32;
+    // Across the antimeridian, the columns on the other side of the world
+    let column = |v: f64| (v * n).floor() as i64;
     let mut base = Vec::new();
-    for ty in index(y - reach)..=index(y + reach) {
-        for tx in index(x - reach)..=index(x + reach) {
+    for ty in row(y - reach)..=row(y + reach) {
+        let (first, last) = (column(x - reach), column(x + reach));
+        for tx in first..=last.min(first + count - 1) {
             base.push(TileId {
                 z: base_zoom,
-                x: tx,
+                x: tx.rem_euclid(count) as u32,
                 y: ty,
             });
         }
@@ -237,13 +241,7 @@ pub fn choose(
     // How a tile looks: none out of the view or beyond the land's reach, else the pixels of
     // the screen one of its pixels covers, and its distance
     let measure = |id: TileId| -> Option<Measured> {
-        let n = f64::from(1u32 << id.z);
-        let [west, north] = sight
-            .local
-            .from_world([f64::from(id.x) / n, f64::from(id.y) / n]);
-        let [east, south] = sight
-            .local
-            .from_world([f64::from(id.x + 1) / n, f64::from(id.y + 1) / n]);
+        let [west, north, east, south] = sight.local.tile_edges(id);
         let near = [
             target[0].clamp(west, east) - target[0],
             target[1].clamp(south, north) - target[1],

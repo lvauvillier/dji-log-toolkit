@@ -702,7 +702,7 @@ fn draw_scene(
         hasher.finish()
     };
     let input = scene::Input {
-        flight,
+        flight: Some(flight),
         path: &path,
         path_key,
         playhead,

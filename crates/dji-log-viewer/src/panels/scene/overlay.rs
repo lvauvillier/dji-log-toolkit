@@ -2,7 +2,7 @@
 //! distances of the nearby obstacles by their arcs; and which point of the track a click picks.
 //! The names of the map are in `labels`.
 
-use egui::{vec2, Align2, CornerRadius, Pos2, Rect, Stroke};
+use egui::{vec2, CornerRadius, Pos2, Rect, Stroke};
 use flight_model::Quantity;
 use flight_scene::camera::FOV_Y;
 use flight_scene::geo::Local;
@@ -20,17 +20,6 @@ const MODEL_POINTS: f32 = 24.0;
 
 /// How far from the track a click still picks it, in points
 const PICK_DISTANCE: f32 = 10.0;
-
-/// A line of text in the middle of the view
-pub(super) fn note(painter: &egui::Painter, rect: Rect, text: &str) {
-    painter.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        text,
-        egui::FontId::proportional(13.0),
-        theme::ink_3(),
-    );
-}
 
 pub(super) fn pick(
     camera: &OrbitCamera,

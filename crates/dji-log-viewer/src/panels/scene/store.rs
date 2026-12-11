@@ -603,10 +603,7 @@ impl Store {
             .tiles(z)
             .into_iter()
             .filter_map(|id| {
-                let tiles = f64::from(1u32 << id.z);
-                let [w, n] = local.from_world([f64::from(id.x) / tiles, f64::from(id.y) / tiles]);
-                let [e, s] =
-                    local.from_world([f64::from(id.x + 1) / tiles, f64::from(id.y + 1) / tiles]);
+                let [w, n, e, s] = local.tile_edges(id);
                 let dx = target[0] - target[0].clamp(w, e);
                 let dy = target[1] - target[1].clamp(s, n);
                 let away = dx.hypot(dy) as f32;
@@ -829,6 +826,8 @@ fn surface(terrains: &HashMap<TileId, Arc<TileTerrain>>, zoom: u8, world: [f64; 
     if terrains.is_empty() {
         return None;
     }
+    // Across the antimeridian, on the world's square
+    let world = [world[0].rem_euclid(1.0), world[1]];
     (0..=zoom).rev().find_map(|z| {
         let n = f64::from(1u32 << z);
         let last = (1u32 << z) - 1;

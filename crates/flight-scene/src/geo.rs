@@ -225,10 +225,28 @@ impl Local {
         ]
     }
 
-    /// Meters east and north of the place
+    /// The copy of a place of the world's square nearest this place, east or west across the
+    /// antimeridian: the world shows once, around where the view is
+    pub fn nearest(&self, world: [f64; 2]) -> [f64; 2] {
+        [world[0] + (self.at[0] - world[0]).round(), world[1]]
+    }
+
+    /// The west, north, east and south edges of a tile, in meters east and north of the place,
+    /// on its copy nearest the place
+    pub fn tile_edges(&self, id: TileId) -> [f64; 4] {
+        let n = f64::from(1u32 << id.z);
+        let center = (f64::from(id.x) + 0.5) / n;
+        let shift = (self.at[0] - center).round();
+        let [west, north] = self.from_world([f64::from(id.x) / n + shift, f64::from(id.y) / n]);
+        let [east, south] =
+            self.from_world([f64::from(id.x + 1) / n + shift, f64::from(id.y + 1) / n]);
+        [west, north, east, south]
+    }
+
+    /// Meters east and north of the place, on the copy of the world nearest it
     pub fn to_local(&self, lat: f64, lon: f64) -> [f64; 2] {
         let (x, y) = mercator(lat, lon);
-        self.from_world([x, y])
+        self.from_world(self.nearest([x, y]))
     }
 
     /// Latitude and longitude of a point east and north of the place
@@ -243,10 +261,10 @@ impl Local {
         [east as f32, north as f32, height]
     }
 
-    /// Where the points of another frame are in this one
+    /// Where the points of another frame are in this one, on the copy of the world nearest it
     pub fn place(&self, other: &Local) -> Placement {
         Placement {
-            offset: self.from_world(other.at),
+            offset: self.from_world(self.nearest(other.at)),
             scale: self.meters / other.meters,
         }
     }
@@ -294,6 +312,22 @@ impl Placement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn across_the_antimeridian_the_world_is_on_its_nearest_copy() {
+        // Just west of it, a place just east of it is a little east, not a world away
+        let view = Local::new(0.0, 179.9);
+        let [east, _] = view.to_local(0.0, -179.9);
+        assert!((east - 22_264.0).abs() < 10.0, "{east}");
+        let other = Local::new(0.0, -179.9);
+        assert!((view.place(&other).offset[0] - east).abs() < 1e-6);
+        // A tile across the view's side of the world: its copy there, whole
+        let [west, _, east, _] = view.tile_edges(TileId { z: 1, x: 0, y: 0 });
+        assert!(west > 0.0 && (east - west - view.meters() / 2.0).abs() < 1e-3);
+        // The whole world: as it is, from wherever the view is
+        let [west, _, east, _] = Local::new(10.0, 120.0).tile_edges(TileId { z: 0, x: 0, y: 0 });
+        assert!(west < 0.0 && east > 0.0);
+    }
 
     #[test]
     fn mercator_goes_both_ways() {

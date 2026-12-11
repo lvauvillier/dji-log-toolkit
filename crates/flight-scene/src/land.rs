@@ -38,8 +38,8 @@ pub struct TileTerrain {
     pub id: TileId,
     /// The elevation tile its heights are from; none, at sea level
     pub dem: Option<TileId>,
-    /// Its frame, around its north-west corner: its vertices are meters from there, small
-    /// enough to draw anywhere
+    /// Its frame, around its middle: its vertices are meters from there, small enough to draw
+    /// anywhere
     pub origin: Local,
     /// Cells of its grid on a side
     pub cells: usize,
@@ -54,7 +54,9 @@ impl TileTerrain {
         let n = f64::from(1u32 << id.z);
         let size = cells;
         let cells = size as i64;
-        let origin = Local::at_world([f64::from(id.x) / n, f64::from(id.y) / n]);
+        // Around its middle: placed on the copy of the world nearest the view by its middle,
+        // whole, even the tile of the whole world
+        let origin = Local::at_world([(f64::from(id.x) + 0.5) / n, (f64::from(id.y) + 0.5) / n]);
         // The grid with a cell more on each side, for the normals at its edges
         let side = size + 3;
         let mut grid: Vec<Vec3> = Vec::with_capacity(side * side);
@@ -262,7 +264,14 @@ pub(crate) mod tests {
         let local = local();
         let at = |v: TerrainVertex| local.place(&flat.origin).apply(v.position);
         let first = flat.mesh.vertices[0];
-        assert_eq!(first.position[..2], [0.0, 0.0]);
+        // Its frame around its middle: its corners as far west as east, north as south
+        assert_eq!(
+            first.position[..2],
+            [
+                -flat.mesh.vertices[grid - 1].position[0],
+                -flat.mesh.vertices[grid - 1].position[1]
+            ]
+        );
         let north_west = local.position(area.north, area.west, 0.0);
         assert!(math::length(math::sub(at(first), north_west)) < 1e-2);
         assert_eq!(first.uv, [0.0, 0.0]);

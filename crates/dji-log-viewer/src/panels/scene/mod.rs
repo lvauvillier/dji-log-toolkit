@@ -52,10 +52,12 @@ mod traffic;
 /// times the camera's distance, and in meters at the least and at the most; and where it
 /// starts to fade, in shares of that and in times the distance at the least: never in view from
 /// the top
-const HORIZON: (f32, f32, f32) = (14.0, 4000.0, 4_000_000.0);
+const HORIZON: (f32, f32, f32) = (14.0, 4000.0, 100_000_000.0);
 const FADE: (f32, f32) = (0.3, 1.2);
-/// The nearest and farthest the camera goes from its target, in meters
-const ZOOM: (f32, f32) = (5.0, 2_000_000.0);
+/// The nearest and farthest the camera goes from its target, in meters: out to the whole world
+const ZOOM: (f32, f32) = (5.0, 60_000_000.0);
+/// Meters around 0° north and 0° east the camera shows without a flight: the whole world
+const WORLD: f32 = 20_037_508.0;
 /// Seconds the follow camera takes to turn most of the way to the aircraft's heading: it
 /// follows the turns without the jitter of the heading
 const TURN_LAG: f32 = 0.5;
@@ -245,12 +247,17 @@ impl SceneView {
         };
         let from = self.local;
         let at = from.to_world(camera.target[0], camera.target[1]);
+        // Back into the world: across the antimeridian, and short of the poles, where
+        // Mercator stops at 85.05°
+        let at = [at[0].rem_euclid(1.0), at[1].clamp(0.0, 1.0)];
         if at == from.world() {
             return;
         }
         let to = Local::at_world(at);
+        // Each camera on its copy of the world nearest the new frame: the short way round
         let moved = |camera: &mut OrbitCamera| {
-            let [x, y] = to.from_world(from.to_world(camera.target[0], camera.target[1]));
+            let world = from.to_world(camera.target[0], camera.target[1]);
+            let [x, y] = to.from_world(to.nearest([world[0], world[1].clamp(0.0, 1.0)]));
             camera.target[0] = x;
             camera.target[1] = y;
         };
@@ -437,7 +444,8 @@ pub fn install_renderer(render_state: &egui_wgpu::RenderState) {
 
 /// What the 3D view is given each frame
 pub struct Input<'a> {
-    pub flight: &'a Arc<FlightLog>,
+    /// The flight over the map; none: the map alone
+    pub flight: Option<&'a Arc<FlightLog>>,
     /// The track's points, and a key that changes with them
     pub path: &'a dyn Fn() -> Vec<PathPoint>,
     pub path_key: u64,
@@ -450,29 +458,27 @@ pub struct Input<'a> {
     pub traffic: Option<crate::units::Units>,
 }
 
-/// Draws the scene in `rect`; gives the time of the track's point the user clicked
+/// Draws the scene in `rect`: the map, and the flight over it when there is one; gives the time
+/// of the track's point the user clicked
 pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Option<f64> {
-    if !view
-        .opened
-        .as_ref()
-        .is_some_and(|f| Arc::ptr_eq(f, input.flight))
-    {
-        view.opened = Some(input.flight.clone());
-        view.flight = Flown::of(input.flight);
+    let same = match (&view.opened, input.flight) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    };
+    if !same {
+        // Another flight: the camera flies to it once it is placed; closed, the map stays
+        view.opened = input.flight.cloned();
+        view.flight = input.flight.and_then(Flown::of);
         view.moved = false;
-        view.camera = None;
         view.store.forget_along();
     }
     let response = ui.allocate_rect(rect, Sense::click_and_drag());
     let painter = ui.painter().with_clip_rect(rect);
     // The flight out of the view while it is drawn, back after
-    let Some(mut flight) = view.flight.take() else {
-        painter.rect_filled(rect, 0.0, theme::bg());
-        overlay::note(&painter, rect, "No 3D view: the log has no position");
-        return None;
-    };
-    let picked = draw(ui, view, &mut flight, rect, input, &response, &painter);
-    view.flight = Some(flight);
+    let mut flight = view.flight.take();
+    let picked = draw(ui, view, flight.as_mut(), rect, input, &response, &painter);
+    view.flight = flight;
     picked
 }
 
@@ -480,7 +486,7 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
 fn draw(
     ui: &mut Ui,
     view: &mut SceneView,
-    flight: &mut Flown,
+    mut flight: Option<&mut Flown>,
     rect: Rect,
     input: &Input,
     response: &egui::Response,
@@ -488,20 +494,25 @@ fn draw(
 ) -> Option<f64> {
     // The land along the track, whatever the view; once the takeoff's came, the flight is
     // drawn, and the camera flies to it, unless the user moved it
-    let placed = flight.keep_land(
-        &mut view.store,
-        view.elevation.as_ref(),
-        input.path_key,
-        input.path,
-    );
+    let placed = flight.as_mut().is_some_and(|flight| {
+        flight.keep_land(
+            &mut view.store,
+            view.elevation.as_ref(),
+            input.path_key,
+            input.path,
+        )
+    });
     if placed && view.camera.is_some() && !view.moved {
         view.fit = true;
     }
-    let track = flight.track(&view.store, input.path_key, input.path);
-    let flight = &*flight;
-    // A new camera in the flight's frame; else the frame where the camera looks
+    let track = flight
+        .as_mut()
+        .map(|flight| flight.track(&view.store, input.path_key, input.path));
+    let flight = flight.map(|flight| &*flight);
+    // A new camera in the flight's frame, or around 0° north and 0° east without one; else the
+    // frame where the camera looks
     if view.camera.is_none() {
-        view.local = flight.local();
+        view.local = flight.map_or_else(Local::default, Flown::local);
     }
     view.follow_camera();
     let local = view.local;
@@ -509,10 +520,16 @@ fn draw(
     // The land under a point of the view: none where it isn't there yet
     let land_under = |east: f64, north: f64| store.land_at(local.to_world(east, north));
     // The whole track, or the flight's area until it is drawn: tilted, or straight down as a
-    // 2D map
+    // 2D map. Without a flight, the whole world straight down.
     let whole = |flat: bool| {
-        let mut camera = fit(&local, flight, &track, &land_under);
-        if flat {
+        let mut camera = match (flight, &track) {
+            (Some(flight), Some(track)) => fit(&local, flight, track, &land_under),
+            _ => {
+                let [east, north] = local.to_local(0.0, 0.0);
+                OrbitCamera::fit([east, north, 0.0], WORLD)
+            }
+        };
+        if flat || flight.is_none() {
             camera.pitch = TOP;
         }
         camera
@@ -678,19 +695,21 @@ fn draw(
 
     // The flight at the playhead, once it is placed on the land: in its track's frame for
     // its layer, in the view's for the camera
-    let mut pose = flight.pose(&view.store, &track, input.playhead);
-    let home = flight.home(&view.store, &track, input.playhead);
+    let flown = flight.zip(track.as_ref());
+    let mut pose =
+        flown.and_then(|(flight, track)| flight.pose(&view.store, track, input.playhead));
+    let home = flown.and_then(|(flight, track)| flight.home(&view.store, track, input.playhead));
     // The nearby obstacles as arcs of the aircraft, but from its own camera
     let obstacles = input
         .obstacles
         .filter(|_| view.mode != MapCamera::Fpv)
-        .map(|units| (units, look::obstacles_at(&flight.log, input.playhead)));
+        .zip(flight)
+        .map(|(units, flight)| (units, look::obstacles_at(&flight.log, input.playhead)));
     if let (Some(pose), Some((_, sides))) = (&mut pose, &obstacles) {
         pose.obstacles = sides.map(|side| side.map(|(_, color)| color.to_srgba_unmultiplied()));
     }
-    let into_view = local.place(&track.origin);
-    let aircraft = pose.map(|mut pose| {
-        pose.position = into_view.apply(pose.position);
+    let aircraft = pose.zip(track.as_ref()).map(|(mut pose, track)| {
+        pose.position = local.place(&track.origin).apply(pose.position);
         pose
     });
     if view.applied != view.mode {
@@ -864,8 +883,8 @@ fn draw(
         input.shown
     };
     let frame = Frame {
-        flight: Some(FlightLayer {
-            track: track.clone(),
+        flight: track.clone().map(|track| FlightLayer {
+            track,
             shown,
             // Not in its own camera's view
             aircraft: pose.filter(|_| !inside),
@@ -928,7 +947,8 @@ fn draw(
     }
 
     // The manned aircraft around
-    if let (Some(units), Some(height)) = (input.traffic, flight.takeoff()) {
+    let placed = flight.and_then(|flight| Some((flight, flight.takeoff()?)));
+    if let (Some(units), Some((flight, height))) = (input.traffic, placed) {
         let planes = traffic::planes(&flight.log, input.playhead);
         traffic::draw(ui, painter, rect, &camera, &local, height, &planes, units);
     }
@@ -937,6 +957,7 @@ fn draw(
         .interact_pointer_pos()
         .filter(|_| response.clicked());
     let hover = response.hover_pos().filter(|_| !response.dragged());
+    let track = track?;
     let picked = |at: Pos2| overlay::pick(&camera, &local, &track, rect, at, shown);
     if let Some(at) = pointer {
         return picked(at);
