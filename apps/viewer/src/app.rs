@@ -404,7 +404,7 @@ impl ViewerApp {
                 let unchecked = match checked {
                     key::Check::Accepted => None,
                     key::Check::Refused => {
-                        self.settings.key_problem = Some("DJI refused this key.".to_owned());
+                        self.settings.key_problem = Some("Invalid App Key".to_owned());
                         return;
                     }
                     // Kept all the same: offline, the key can't be checked, but may be right
@@ -428,7 +428,10 @@ impl ViewerApp {
                             .toast(format!("The key is kept in {}.", key.stored), Tone::Neutral),
                     }
                     self.settings.draft.clear();
-                    self.settings.open = false;
+                    // Out of the way of the log that waited for the key, else left open
+                    if self.waiting.is_some() {
+                        self.settings.open = false;
+                    }
                     self.settings.note = None;
                     self.use_key(key);
                 }

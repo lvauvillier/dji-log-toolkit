@@ -114,7 +114,7 @@ pub async fn check(token: &str) -> Result<(), String> {
         .await
         .map_err(|error| format!("Mapbox can't be reached: {error}."))?;
     match response.status {
-        401 | 403 => Err("Mapbox refused this token.".to_owned()),
+        401 | 403 => Err("Invalid token".to_owned()),
         _ if !response.ok => Err(format!(
             "Mapbox answered {} {}.",
             response.status, response.status_text
@@ -346,7 +346,7 @@ fn general(ui: &mut Ui, units: &mut Units, choice: &mut theme::Choice) -> Option
 }
 
 /// The hints, and the Mapbox token: with it, the map is Mapbox's; without, the viewer's own. A
-/// token typed is kept once a tile came with it, and stays in its field: it is public.
+/// token typed is kept once a tile came with it; once kept, only its removal shows the field again.
 fn map(ui: &mut Ui, settings: &mut Settings, hints: &mut bool) -> Option<Action> {
     let mut action = None;
     group(ui, "Overlays", |ui| {
@@ -369,49 +369,29 @@ fn map(ui: &mut Ui, settings: &mut Settings, hints: &mut bool) -> Option<Action>
             .color(theme::ink_2()),
         );
         ui.add_space(12.0);
-        let input = ui.add(
-            egui::TextEdit::singleline(&mut settings.token_draft)
-                .hint_text("pk.…")
-                .font(theme::mono(13.0))
-                .margin(Margin::symmetric(10, 7))
-                .desired_width(f32::INFINITY),
-        );
-        if input.changed() {
-            settings.problem = None;
-        }
-        let typed = clean_token(&settings.token_draft);
-        let submitted = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        ui.add_space(6.0);
-        let (text, color) = match (&settings.problem, &settings.mapbox) {
-            (Some(problem), _) => (problem.clone(), theme::error()),
-            (None, Some(_)) => ("The map is Mapbox's.".to_owned(), theme::success()),
-            (None, None) => ("No token is set.".to_owned(), theme::ink_3()),
-        };
-        ui.label(
-            egui::RichText::new(text)
-                .font(theme::body(12.0))
-                .color(color),
-        );
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            // A token typed, other than the one kept
-            let ready = typed.is_some() && typed != settings.mapbox && !settings.checking;
-            let label = if settings.checking {
-                "Checking…"
-            } else {
-                "Save the token"
-            };
-            ui.add_enabled_ui(ready, |ui| {
-                if widgets::button(ui, Kind::Primary, None, label).clicked() || submitted {
-                    action = typed.clone().filter(|_| ready).map(Action::CheckToken);
-                }
-            });
-            if settings.mapbox.is_some()
-                && widgets::button(ui, Kind::Quiet, None, "Remove the token").clicked()
-            {
+        if settings.mapbox.is_some() {
+            if set_line(ui, "Mapbox token set", Some("Remove")) {
                 action = Some(Action::RemoveToken);
             }
-        });
+            return;
+        }
+        let label = if settings.checking {
+            "Checking…"
+        } else {
+            "Save"
+        };
+        let typed = clean_token(&settings.token_draft);
+        let ready = typed.is_some() && !settings.checking;
+        let (changed, save) = entry(ui, &mut settings.token_draft, false, "pk.…", label, ready);
+        if changed {
+            settings.problem = None;
+        }
+        if save {
+            action = typed.map(Action::CheckToken);
+        }
+        if let Some(problem) = &settings.problem {
+            below(ui, problem, theme::error());
+        }
     });
     action
 }
@@ -438,53 +418,39 @@ fn key_page(ui: &mut Ui, settings: &mut Settings, key: &KeyState, busy: bool) ->
         );
     });
     group(ui, "App Key", |ui| {
-        let input = ui.add(
-            egui::TextEdit::singleline(&mut settings.draft)
-                .password(true)
-                .hint_text("App Key")
-                .font(theme::mono(13.0))
-                .margin(Margin::symmetric(10, 7))
-                .desired_width(f32::INFINITY),
-        );
-        if input.changed() {
-            settings.key_problem = None;
-        }
-        let typed = key::clean(&settings.draft);
-        let submitted = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        ui.add_space(6.0);
-        match &settings.key_problem {
-            Some(problem) => {
-                ui.label(
-                    egui::RichText::new(problem)
-                        .font(theme::body(12.0))
-                        .color(theme::error()),
-                );
-            }
-            None => status(ui, key),
-        }
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            let ready = typed.is_some() && !busy && !settings.key_checking;
-            let label = if settings.key_checking {
-                "Checking…"
-            } else {
-                "Save the key"
-            };
-            ui.add_enabled_ui(ready, |ui| {
-                if widgets::button(ui, Kind::Primary, None, label).clicked() || submitted {
-                    action = typed.clone().filter(|_| ready).map(Action::Save);
-                }
-            });
-            let removable = matches!(key, KeyState::Set(Stored::Keychain | Stored::Browser));
-            if removable && widgets::button(ui, Kind::Quiet, None, "Remove the key").clicked() {
+        if let KeyState::Set(stored) = key {
+            // Only a key the viewer kept is the viewer's to remove
+            let removable = matches!(stored, Stored::Keychain | Stored::Browser);
+            if set_line(ui, "App Key set", removable.then_some("Remove")) {
                 action = Some(Action::Remove);
             }
-        });
+            return;
+        }
+        let label = if settings.key_checking {
+            "Checking…"
+        } else {
+            "Save"
+        };
+        let typed = key::clean(&settings.draft);
+        let ready = typed.is_some() && !busy && !settings.key_checking;
+        let (changed, save) = entry(ui, &mut settings.draft, true, "App Key", label, ready);
+        if changed {
+            settings.key_problem = None;
+        }
+        if save {
+            action = typed.map(Action::Save);
+        }
+        match (&settings.key_problem, key) {
+            (Some(problem), _) => below(ui, problem, theme::error()),
+            (None, KeyState::Loading) => below(ui, "Reading the key…", theme::ink_3()),
+            (None, KeyState::Failed(error)) => below(
+                ui,
+                &format!("The key could not be read: {error}."),
+                theme::error(),
+            ),
+            (None, _) => {}
+        }
     });
-    footnote(
-        ui,
-        "The key is personal: it stays on this device and goes to DJI only.",
-    );
     action
 }
 
@@ -548,37 +514,72 @@ fn row(ui: &mut Ui, name: &str, detail: &str, control: impl FnOnce(&mut Ui)) {
     ui.advance_cursor_after_rect(line);
 }
 
-/// A remark under a card, about its settings
-fn footnote(ui: &mut Ui, text: &str) {
-    ui.add_space(-16.0);
-    ui.label(
-        egui::RichText::new(text)
-            .font(theme::body(12.0))
-            .color(theme::ink_3()),
-    );
-}
-
 /// The host of a URL, the credit of a server given none
 pub fn host_of(url: &str) -> String {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     rest.split('/').next().unwrap_or(rest).to_owned()
 }
 
-fn status(ui: &mut Ui, key: &KeyState) {
-    let (text, color) = match key {
-        KeyState::Loading => ("Reading the key…".to_owned(), theme::ink_3()),
-        KeyState::Missing => ("No key is set.".to_owned(), theme::ink_3()),
-        KeyState::Set(stored) => (format!("A key is set, kept in {stored}."), theme::success()),
-        KeyState::Failed(error) => (
-            format!("The key could not be read: {error}."),
-            theme::error(),
-        ),
-    };
+/// A field and, on its line, the button that saves it: whether it changed, and whether to save
+/// what it holds, by the button or by Enter
+fn entry(
+    ui: &mut Ui,
+    text: &mut String,
+    password: bool,
+    hint: &str,
+    label: &str,
+    ready: bool,
+) -> (bool, bool) {
+    let size = Vec2::new(ui.available_width(), theme::CONTROL_HEIGHT);
+    ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+        let clicked = ui
+            .add_enabled_ui(ready, |ui| widgets::button(ui, Kind::Primary, None, label))
+            .inner
+            .clicked();
+        let input = ui.add(
+            egui::TextEdit::singleline(text)
+                .password(password)
+                .hint_text(hint)
+                .font(theme::mono(13.0))
+                .margin(Margin::symmetric(10, 7))
+                .desired_width(f32::INFINITY),
+        );
+        let entered = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        (input.changed(), ready && (clicked || entered))
+    })
+    .inner
+}
+
+/// A line under a field: why its value wasn't kept, or what is under way
+fn below(ui: &mut Ui, text: &str, color: egui::Color32) {
+    ui.add_space(6.0);
     ui.label(
         egui::RichText::new(text)
             .font(theme::body(12.0))
             .color(color),
     );
+}
+
+/// A secret kept, said in green after a tick, with the button that removes it on the right:
+/// whether it was clicked
+fn set_line(ui: &mut Ui, text: &str, remove: Option<&str>) -> bool {
+    let size = Vec2::new(ui.available_width(), theme::CONTROL_HEIGHT);
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+        icons::paint(ui.painter(), rect, Icon::Check, theme::success());
+        ui.label(
+            egui::RichText::new(text)
+                .font(theme::body(12.0))
+                .color(theme::success()),
+        );
+        remove.is_some_and(|label| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                widgets::button(ui, Kind::Secondary, None, label).clicked()
+            })
+            .inner
+        })
+    })
+    .inner
 }
 
 fn notice(ui: &mut Ui, text: &str) {

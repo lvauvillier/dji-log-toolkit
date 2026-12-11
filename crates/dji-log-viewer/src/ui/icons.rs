@@ -51,6 +51,8 @@ pub enum Icon {
     Proximity,
     /// A grid of cells, for the frames
     Table,
+    /// A tick, for what is done or set
+    Check,
 }
 
 /// Paints `icon` in the square `rect`. A translucent color is first made opaque over the panel
@@ -180,6 +182,7 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(8.0, 8.0), (12.0, 4.0), (16.0, 8.0)]),
             line(&[(4.0, 13.0), (4.0, 20.0), (20.0, 20.0), (20.0, 13.0)]),
         ],
+        Icon::Check => vec![line(&[(5.0, 12.5), (10.0, 17.5), (19.0, 7.0)])],
         Icon::Table => vec![
             closed(&[(3.5, 4.5), (20.5, 4.5), (20.5, 19.5), (3.5, 19.5)]),
             line(&[(3.5, 9.5), (20.5, 9.5)]),
