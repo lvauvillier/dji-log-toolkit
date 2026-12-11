@@ -7,8 +7,9 @@
 //! by the fans of a paint, turning one way minus the other, and fills those covered. Holes and
 //! polygons that aren't simple cost nothing.
 
-use super::mvt::{Kind, Tile};
-use super::style::{self, Keys, Paint};
+use super::mvt::{Kind, Layer, Tile};
+use super::schema::{Labels, TileSchema};
+use super::style::Paint;
 
 /// A vertex of a polygon, in the tile: 0 to 1 from its north-west corner
 #[repr(C)]
@@ -75,9 +76,8 @@ pub struct Drawing {
 }
 
 impl Drawing {
-    /// The drawing of a tile in OpenMapTiles' schema, from its bytes; none if they aren't a
-    /// tile's
-    pub fn new(bytes: &[u8]) -> Option<Drawing> {
+    /// The drawing of a tile in a schema, from its bytes; none if they aren't a tile's
+    pub fn new<S: TileSchema>(bytes: &[u8]) -> Option<Drawing> {
         let tile = Tile::parse(bytes)?;
         // The paths of each paint, in the tile's units
         let mut paths: Vec<Vec<Vec<[f32; 2]>>> = vec![Vec::new(); Paint::COUNT];
@@ -89,20 +89,24 @@ impl Drawing {
                     .map(|p| [p[0] * scale, p[1] * scale])
                     .collect()
             };
-            if layer.name == "transportation_name" {
-                labels.extend(roads(layer, scale));
+            let role = S::role(layer.name);
+            if role == Default::default() {
                 continue;
             }
-            if let Some(kind) = label_layer(layer.name) {
-                labels.extend(names(layer, kind, scale));
+            let keys = S::keys(layer);
+            match role.labels {
+                Labels::Places => labels.extend(names::<S>(layer, &keys, scale)),
+                Labels::Roads => labels.extend(roads::<S>(layer, &keys, scale)),
+                Labels::None => {}
+            }
+            if !role.painted {
                 continue;
             }
-            let keys = Keys::of(layer);
             for feature in &layer.features {
-                let (paint, casing) = style::paints(layer, &keys, feature);
-                let Some(paint) = paint else {
+                let Some(paint) = S::paint(layer, &keys, feature) else {
                     continue;
                 };
+                let casing = paint.casing();
                 if paint.fills() != (feature.kind == Kind::Polygon) {
                     continue;
                 }
@@ -194,45 +198,19 @@ impl Drawing {
     }
 }
 
-/// The kind of the names of a layer, for the layers that are names
-fn label_layer(name: &str) -> Option<LabelKind> {
-    match name {
-        "place" => Some(LabelKind::Village),
-        "water_name" => Some(LabelKind::Water),
-        "mountain_peak" => Some(LabelKind::Peak),
-        _ => None,
-    }
-}
-
 /// The names of a layer of names, in the tile only: a name in the margin around it is its
 /// neighbor's
-fn names(layer: &super::mvt::Layer, kind: LabelKind, scale: f32) -> Vec<Label> {
-    let (latin, name, class, rank) = (
-        layer.key("name:latin"),
-        layer.key("name"),
-        layer.key("class"),
-        layer.key("rank"),
-    );
+fn names<S: TileSchema>(layer: &Layer, keys: &S::Keys, scale: f32) -> Vec<Label> {
     let mut labels = Vec::new();
     for feature in &layer.features {
         if feature.kind != Kind::Point {
             continue;
         }
-        let Some(text) = feature
-            .text(layer, latin)
-            .or_else(|| feature.text(layer, name))
-            .filter(|text| !text.is_empty())
-        else {
+        let Some(text) = S::name(layer, keys, feature).filter(|text| !text.is_empty()) else {
             continue;
         };
-        let kind = match (kind, feature.text(layer, class).unwrap_or("")) {
-            (LabelKind::Village, "city") => LabelKind::City,
-            (LabelKind::Village, "town") => LabelKind::Town,
-            (LabelKind::Village, "village" | "hamlet" | "isolated_dwelling") => LabelKind::Village,
-            (LabelKind::Village, "suburb" | "quarter" | "neighbourhood") => LabelKind::Suburb,
-            // Countries, states and continents: wider than any flight
-            (LabelKind::Village, _) => continue,
-            (kind, _) => kind,
+        let Some((kind, rank)) = S::place(layer, keys, feature) else {
+            continue;
         };
         let Some(at) = feature
             .paths()
@@ -249,9 +227,7 @@ fn names(layer: &super::mvt::Layer, kind: LabelKind, scale: f32) -> Vec<Label> {
             at,
             text: text.to_owned(),
             kind,
-            rank: feature
-                .number(layer, rank)
-                .map_or(u32::MAX, |rank| rank.max(0.0) as u32),
+            rank,
             path: Vec::new(),
         });
     }
@@ -264,35 +240,18 @@ type Path = Vec<[f32; 2]>;
 /// The names of the roads of a layer, each with the line it is written along: the pieces of a
 /// road that follow one another are joined, as a name needs room and a road is often cut at
 /// each crossing
-fn roads(layer: &super::mvt::Layer, scale: f32) -> Vec<Label> {
-    let (latin, name, class) = (
-        layer.key("name:latin"),
-        layer.key("name"),
-        layer.key("class"),
-    );
+fn roads<S: TileSchema>(layer: &Layer, keys: &S::Keys, scale: f32) -> Vec<Label> {
     // The pieces of each road, by its name and how much it matters
     let mut named: Vec<(&str, u32, Vec<Path>)> = Vec::new();
     for feature in &layer.features {
         if feature.kind != Kind::Line {
             continue;
         }
-        let Some(text) = feature
-            .text(layer, latin)
-            .or_else(|| feature.text(layer, name))
-            .filter(|text| !text.is_empty())
-        else {
+        let Some(text) = S::name(layer, keys, feature).filter(|text| !text.is_empty()) else {
             continue;
         };
-        let rank = match feature.text(layer, class).unwrap_or("") {
-            "motorway" | "trunk" => 0,
-            "primary" => 1,
-            "secondary" => 2,
-            "tertiary" => 3,
-            "minor" | "service" => 4,
-            "path" | "track" => 5,
-            // Rails, ferries, runways: their names aren't the roads'
-            "rail" | "transit" | "ferry" | "aerialway" | "aeroway" => continue,
-            _ => 4,
+        let Some(rank) = S::road(layer, keys, feature) else {
+            continue;
         };
         let pieces = feature.paths().into_iter().map(|path| {
             path.into_iter()
@@ -371,6 +330,7 @@ fn middle(path: &[[f32; 2]]) -> Option<[f32; 2]> {
 mod tests {
     use super::*;
     use crate::vector::mvt::testing::{tile, Tag, Written};
+    use crate::vector::schema::{MapboxStreets, OpenMapTiles};
 
     fn square(x: i64, y: i64, side: i64) -> Vec<[i64; 2]> {
         vec![[x, y], [x + side, y], [x + side, y + side], [x, y + side]]
@@ -419,7 +379,7 @@ mod tests {
                 }],
             ),
         ]);
-        let drawing = Drawing::new(&bytes).unwrap();
+        let drawing = Drawing::new::<OpenMapTiles>(&bytes).unwrap();
         // The water, the buildings over it, then the road: its casing and itself, in one step
         assert_eq!(
             drawing.steps,
@@ -436,7 +396,7 @@ mod tests {
         assert_eq!(drawing.strokes[0].corner[2], Paint::MinorCasing as u8);
         assert_eq!(drawing.strokes[8].corner[2], Paint::Minor as u8);
         assert_eq!(drawing.strokes[4].along, 0.5);
-        assert!(Drawing::new(b"junk").is_none());
+        assert!(Drawing::new::<OpenMapTiles>(b"junk").is_none());
     }
 
     #[test]
@@ -484,7 +444,7 @@ mod tests {
                 }],
             ),
         ]);
-        let drawing = Drawing::new(&bytes).unwrap();
+        let drawing = Drawing::new::<OpenMapTiles>(&bytes).unwrap();
         assert_eq!(drawing.labels.len(), 2);
         let town = &drawing.labels[0];
         assert_eq!(
@@ -493,6 +453,174 @@ mod tests {
         );
         assert_eq!(town.at, [0.5, 0.25]);
         assert_eq!(drawing.labels[1].kind, LabelKind::Peak);
+    }
+
+    #[test]
+    fn a_tile_of_mapbox_streets_is_drawn_and_named_as_one_of_openmaptiles() {
+        let road =
+            |path: Vec<[i64; 2]>, tags: Vec<(&'static str, Tag<'static>)>| -> Written<'static> {
+                Written {
+                    kind: 2,
+                    paths: vec![path],
+                    tags,
+                }
+            };
+        let point = |at: [i64; 2], tags: Vec<(&'static str, Tag<'static>)>| -> Written<'static> {
+            Written {
+                kind: 1,
+                paths: vec![vec![at]],
+                tags,
+            }
+        };
+        let bytes = layers(&[
+            tile(
+                "road",
+                4096,
+                &[
+                    road(
+                        vec![[0, 2048], [4096, 2048]],
+                        vec![
+                            ("class", Tag::Text("street")),
+                            ("name", Tag::Text("Rue Haute")),
+                            ("name_script", Tag::Text("Latin")),
+                        ],
+                    ),
+                    // In a tunnel, a ramp, and a rail that isn't a road
+                    road(
+                        vec![[0, 100], [4096, 100]],
+                        vec![
+                            ("class", Tag::Text("motorway")),
+                            ("structure", Tag::Text("tunnel")),
+                        ],
+                    ),
+                    road(
+                        vec![[0, 300], [4096, 300]],
+                        vec![("class", Tag::Text("motorway_link"))],
+                    ),
+                    road(
+                        vec![[0, 500], [4096, 500]],
+                        vec![
+                            ("class", Tag::Text("major_rail")),
+                            ("name", Tag::Text("Ligne 3")),
+                        ],
+                    ),
+                ],
+            ),
+            tile(
+                "building",
+                4096,
+                &[
+                    Written {
+                        kind: 3,
+                        paths: vec![square(10, 10, 10)],
+                        tags: vec![("extrude", Tag::Text("true"))],
+                    },
+                    Written {
+                        kind: 3,
+                        paths: vec![square(100, 100, 10)],
+                        tags: vec![("underground", Tag::Text("true"))],
+                    },
+                ],
+            ),
+            tile(
+                "place_label",
+                4096,
+                &[
+                    point(
+                        [2048, 1024],
+                        vec![
+                            ("name", Tag::Text("Annecy")),
+                            ("name_script", Tag::Text("Latin")),
+                            ("class", Tag::Text("settlement")),
+                            ("type", Tag::Text("town")),
+                            ("symbolrank", Tag::Double(9.0)),
+                        ],
+                    ),
+                    point(
+                        [100, 100],
+                        vec![
+                            ("name", Tag::Text("France")),
+                            ("class", Tag::Text("country")),
+                        ],
+                    ),
+                    // The number of a block of Japan: not a place
+                    point(
+                        [200, 200],
+                        vec![
+                            ("name", Tag::Text("7")),
+                            ("class", Tag::Text("settlement_subdivision")),
+                            ("type", Tag::Text("block")),
+                        ],
+                    ),
+                    // Written in another script: its English name
+                    point(
+                        [1000, 1000],
+                        vec![
+                            ("name", Tag::Text("Αθήνα")),
+                            ("name_en", Tag::Text("Athens")),
+                            ("name_script", Tag::Text("Greek")),
+                            ("class", Tag::Text("settlement")),
+                            ("type", Tag::Text("city")),
+                        ],
+                    ),
+                ],
+            ),
+            tile(
+                "natural_label",
+                4096,
+                &[
+                    point(
+                        [4000, 4000],
+                        vec![
+                            ("name", Tag::Text("Semnoz")),
+                            ("class", Tag::Text("landform")),
+                            ("maki", Tag::Text("mountain")),
+                        ],
+                    ),
+                    point(
+                        [3000, 3000],
+                        vec![
+                            ("name", Tag::Text("Lac d'Annecy")),
+                            ("class", Tag::Text("water")),
+                        ],
+                    ),
+                ],
+            ),
+        ]);
+        let drawing = Drawing::new::<MapboxStreets>(&bytes).unwrap();
+        // The building above the ground only, then the roads: the street and the ramp cased,
+        // the motorway faint in its tunnel, the rail cased
+        assert_eq!(drawing.steps[0], Step::Fill(Paint::Building, 0..6));
+        let paints: std::collections::BTreeSet<u8> = drawing
+            .strokes
+            .iter()
+            .map(|vertex| vertex.corner[2])
+            .collect();
+        let expected: std::collections::BTreeSet<u8> = [
+            Paint::TunnelMajor,
+            Paint::MinorCasing,
+            Paint::Minor,
+            Paint::RailCasing,
+            Paint::Rail,
+        ]
+        .map(|paint| paint as u8)
+        .into();
+        assert_eq!(paints, expected);
+        let named: Vec<(&str, LabelKind, u32)> = drawing
+            .labels
+            .iter()
+            .map(|label| (label.text.as_str(), label.kind, label.rank))
+            .collect();
+        assert_eq!(
+            named,
+            vec![
+                ("Rue Haute", LabelKind::Road, 4),
+                ("Annecy", LabelKind::Town, 9),
+                ("Athens", LabelKind::City, u32::MAX),
+                ("Semnoz", LabelKind::Peak, u32::MAX),
+                ("Lac d'Annecy", LabelKind::Water, u32::MAX),
+            ]
+        );
     }
 
     #[test]
@@ -513,7 +641,7 @@ mod tests {
                 piece(vec![[0, 0], [4096, 0]], "Ligne 3", "rail"),
             ],
         )]);
-        let drawing = Drawing::new(&bytes).unwrap();
+        let drawing = Drawing::new::<OpenMapTiles>(&bytes).unwrap();
         assert_eq!(drawing.labels.len(), 2);
         let road = &drawing.labels[0];
         assert_eq!(

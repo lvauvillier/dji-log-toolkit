@@ -1,38 +1,35 @@
 //! The buildings of a vector tile, as footprints to raise from the ground.
 
-use super::mvt::{Tile, Value};
+use super::mvt::Tile;
+use super::schema::TileSchema;
 use crate::buildings::Footprint;
 use crate::geo::{mercator_inverse, TileId};
 
 /// Meters high of a building whose tile doesn't tell
 const HEIGHT: f32 = 8.0;
 
-/// The buildings of a vector tile in the OpenMapTiles schema at least `lowest` meters high, with
-/// their courtyards: each part cut at the tile's edge, where the next tile takes it on
-pub fn footprints(id: TileId, bytes: &[u8], lowest: f32) -> Vec<Footprint> {
+/// The buildings of a vector tile in a schema at least `lowest` meters high, with their
+/// courtyards: each part cut at the tile's edge, where the next tile takes it on
+pub fn footprints<S: TileSchema>(id: TileId, bytes: &[u8], lowest: f32) -> Vec<Footprint> {
     let Some(tile) = Tile::parse(bytes) else {
         return Vec::new();
     };
-    let Some(layer) = tile.layer("building") else {
+    let Some(layer) = tile.layer(S::BUILDINGS) else {
         return Vec::new();
     };
     let extent = f64::from(layer.extent);
     let tiles = f64::from(1u32 << id.z);
-    let (hide, top, bottom) = (
-        layer.key("hide_3d"),
-        layer.key("render_height"),
-        layer.key("render_min_height"),
-    );
+    let keys = S::keys(layer);
     let mut footprints = Vec::new();
     for feature in &layer.features {
-        if feature.get(layer, hide) == Some(Value::Bool(true)) {
+        let Some(storeys) = S::building(layer, &keys, feature) else {
             continue;
-        }
-        let height = feature.number(layer, top).map_or(HEIGHT, |h| h as f32);
+        };
+        let height = storeys.height.unwrap_or(HEIGHT);
         if height < lowest {
             continue;
         }
-        let min_height = feature.number(layer, bottom).map_or(0.0, |h| h as f32);
+        let min_height = storeys.min_height;
         // A ring of the tile cut at its edge, in latitudes and longitudes
         let place = |ring: &[super::mvt::Point]| -> Vec<(f64, f64)> {
             let ring: Vec<[f64; 2]> = ring
@@ -120,6 +117,7 @@ fn clip_to_square(polygon: &[[f64; 2]], side: f64) -> Vec<[f64; 2]> {
 mod tests {
     use super::*;
     use crate::vector::mvt::testing::{tile, Tag, Written};
+    use crate::vector::schema::{MapboxStreets, OpenMapTiles};
 
     #[test]
     fn the_buildings_of_a_tile_are_footprints_in_the_area() {
@@ -152,7 +150,7 @@ mod tests {
                 },
             ],
         );
-        let all = footprints(id, &bytes, 0.0);
+        let all = footprints::<OpenMapTiles>(id, &bytes, 0.0);
         assert_eq!(all.len(), 2);
         assert_eq!((all[0].height, all[1].height), (20.0, HEIGHT));
         assert!(all[1]
@@ -165,8 +163,62 @@ mod tests {
             .all(|&(lat, lon)| (area.south..area.north).contains(&lat)
                 && (area.west..area.east).contains(&lon)));
         // The tall ones only
-        assert_eq!(footprints(id, &bytes, 15.0).len(), 1);
-        assert!(footprints(id, b"junk", 0.0).is_empty());
+        assert_eq!(footprints::<OpenMapTiles>(id, &bytes, 15.0).len(), 1);
+        assert!(footprints::<OpenMapTiles>(id, b"junk", 0.0).is_empty());
+    }
+
+    #[test]
+    fn the_buildings_of_mapbox_streets_stand_on_their_parts() {
+        let id = TileId {
+            z: 16,
+            x: 33824,
+            y: 23548,
+        };
+        let square = |x: i64, y: i64| vec![[x, y], [x + 100, y], [x + 100, y + 100], [x, y + 100]];
+        let building = |x: i64, tags: Vec<(&'static str, Tag<'static>)>| -> Written<'static> {
+            Written {
+                kind: 3,
+                paths: vec![square(x, 1000)],
+                tags,
+            }
+        };
+        let bytes = tile(
+            "building",
+            4096,
+            &[
+                // The outline of a building of parts, and its part
+                building(
+                    100,
+                    vec![
+                        ("extrude", Tag::Text("false")),
+                        ("height", Tag::Double(30.0)),
+                    ],
+                ),
+                building(
+                    100,
+                    vec![
+                        ("extrude", Tag::Text("true")),
+                        ("height", Tag::Double(30.0)),
+                        ("min_height", Tag::Double(10.0)),
+                    ],
+                ),
+                building(
+                    1000,
+                    vec![("extrude", Tag::Text("true")), ("height", Tag::Double(6.0))],
+                ),
+                building(
+                    2000,
+                    vec![
+                        ("extrude", Tag::Text("true")),
+                        ("underground", Tag::Text("true")),
+                    ],
+                ),
+            ],
+        );
+        let all = footprints::<MapboxStreets>(id, &bytes, 0.0);
+        let heights: Vec<(f32, f32)> = all.iter().map(|f| (f.height, f.min_height)).collect();
+        assert_eq!(heights, vec![(30.0, 10.0), (6.0, 0.0)]);
+        assert_eq!(footprints::<MapboxStreets>(id, &bytes, 12.0).len(), 1);
     }
 
     #[test]

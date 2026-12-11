@@ -1,9 +1,7 @@
-//! How the map is painted: what each feature of a tile in OpenMapTiles' schema is drawn as, in
-//! which order, in which color and how wide. A quiet map, in a light and a dark palette, so that
+//! How the map is painted: what the features of a tile are drawn as (each schema says which of
+//! its features is which, in `schema`), in which order, in which color and how wide. A quiet map, in a light and a dark palette, so that
 //! the track stands out on it; written here rather than read from a style sheet, as the scene
 //! draws one map only.
-
-use super::mvt::{Feature, Kind, Layer};
 
 /// What a feature is painted as. Their order is the order they are drawn in, the first under
 /// the others.
@@ -112,8 +110,19 @@ impl Paint {
         )
     }
 
+    /// A road in a tunnel: drawn faintly, the smaller ones as one; none for what isn't drawn
+    /// there
+    pub fn in_tunnel(self, tunnel: bool) -> Option<Paint> {
+        match (tunnel, self) {
+            (false, road) => Some(road),
+            (true, Paint::Motorway | Paint::Major) => Some(Paint::TunnelMajor),
+            (true, Paint::Minor | Paint::Service) => Some(Paint::TunnelMinor),
+            (true, _) => None,
+        }
+    }
+
     /// The edge drawn under a road, wider than it, so that roads read on any land
-    fn casing(self) -> Option<Paint> {
+    pub fn casing(self) -> Option<Paint> {
         match self {
             Paint::Service => Some(Paint::ServiceCasing),
             Paint::Minor => Some(Paint::MinorCasing),
@@ -122,120 +131,6 @@ impl Paint {
             Paint::Rail => Some(Paint::RailCasing),
             _ => None,
         }
-    }
-}
-
-/// The paints of a feature of a layer: its own, and its casing under it when it has one. None
-/// for what the map leaves out.
-pub fn paints(layer: &Layer, keys: &Keys, feature: &Feature) -> (Option<Paint>, Option<Paint>) {
-    let paint = paint(layer, keys, feature);
-    (paint, paint.and_then(Paint::casing))
-}
-
-/// The properties the map reads in a layer, found once per layer
-#[derive(Debug, Clone, Copy)]
-pub struct Keys {
-    class: Option<u32>,
-    brunnel: Option<u32>,
-    ramp: Option<u32>,
-    admin_level: Option<u32>,
-    maritime: Option<u32>,
-}
-
-impl Keys {
-    pub fn of(layer: &Layer) -> Keys {
-        Keys {
-            class: layer.key("class"),
-            brunnel: layer.key("brunnel"),
-            ramp: layer.key("ramp"),
-            admin_level: layer.key("admin_level"),
-            maritime: layer.key("maritime"),
-        }
-    }
-}
-
-fn paint(layer: &Layer, keys: &Keys, feature: &Feature) -> Option<Paint> {
-    let class = feature.text(layer, keys.class).unwrap_or("");
-    let polygon = feature.kind == Kind::Polygon;
-    let line = feature.kind == Kind::Line;
-    match layer.name {
-        "water" if polygon => Some(Paint::Water),
-        "waterway" if line => {
-            if feature.text(layer, keys.brunnel) == Some("tunnel") {
-                return None;
-            }
-            match class {
-                "river" | "canal" => Some(Paint::River),
-                _ => Some(Paint::Stream),
-            }
-        }
-        "landcover" if polygon => match class {
-            "wood" => Some(Paint::Wood),
-            "grass" => Some(Paint::Park),
-            "farmland" => Some(Paint::Farmland),
-            "sand" => Some(Paint::Sand),
-            "ice" => Some(Paint::Ice),
-            "wetland" => Some(Paint::Wetland),
-            _ => None,
-        },
-        "landuse" if polygon => match class {
-            "residential" | "suburb" | "neighbourhood" => Some(Paint::Residential),
-            "industrial" | "commercial" | "retail" | "railway" | "quarry" | "military"
-            | "garages" => Some(Paint::Industrial),
-            "school" | "university" | "college" | "kindergarten" | "hospital" => {
-                Some(Paint::Institution)
-            }
-            "cemetery" | "pitch" | "playground" | "stadium" | "track" | "zoo" | "theme_park" => {
-                Some(Paint::Park)
-            }
-            _ => None,
-        },
-        "park" if polygon => Some(Paint::Park),
-        "aeroway" => match (class, polygon) {
-            ("runway" | "taxiway" | "helipad", true) => Some(Paint::RunwayArea),
-            (_, true) => Some(Paint::Apron),
-            ("runway", false) if line => Some(Paint::Runway),
-            ("taxiway", false) if line => Some(Paint::Taxiway),
-            _ => None,
-        },
-        "transportation" if polygon => match class {
-            "pier" => Some(Paint::Pier),
-            _ => Some(Paint::Pedestrian),
-        },
-        "transportation" if line => {
-            let tunnel = feature.text(layer, keys.brunnel) == Some("tunnel");
-            let ramp = feature.number(layer, keys.ramp) == Some(1.0);
-            let road = match class {
-                "motorway" | "trunk" if ramp => Paint::Minor,
-                "motorway" | "trunk" => Paint::Motorway,
-                "primary" | "secondary" => Paint::Major,
-                "tertiary" | "minor" | "busway" | "raceway" => Paint::Minor,
-                "service" => Paint::Service,
-                "track" => Paint::Track,
-                "path" => Paint::Path,
-                "pier" => Paint::PierLine,
-                "rail" | "transit" => Paint::Rail,
-                _ => return None,
-            };
-            match (tunnel, road) {
-                (false, road) => Some(road),
-                (true, Paint::Motorway | Paint::Major) => Some(Paint::TunnelMajor),
-                (true, Paint::Minor | Paint::Service) => Some(Paint::TunnelMinor),
-                (true, _) => None,
-            }
-        }
-        "boundary" if line => {
-            if feature.number(layer, keys.maritime) == Some(1.0) {
-                return None;
-            }
-            match feature.number(layer, keys.admin_level)? as i64 {
-                ..=2 => Some(Paint::Country),
-                3..=4 => Some(Paint::Region),
-                _ => None,
-            }
-        }
-        "building" if polygon => Some(Paint::Building),
-        _ => None,
     }
 }
 

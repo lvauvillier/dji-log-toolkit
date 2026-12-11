@@ -433,6 +433,19 @@ impl SceneView {
         }
     }
 
+    /// Other vector tiles, or none: the map and the buildings made of them again as they come
+    pub(super) fn set_vector(&mut self, vector: Option<TileServer>) {
+        if vector != self.vector {
+            self.vector = vector;
+            self.store.clear_vectors();
+        }
+    }
+
+    /// The vector tiles of the map and the buildings
+    pub(super) fn vector(&self) -> Option<&TileServer> {
+        self.vector.as_ref()
+    }
+
     /// Whether the ground of the flight, tiles or buildings are on their way
     pub fn is_loading(&self) -> bool {
         self.flight
@@ -455,7 +468,7 @@ impl SceneView {
     fn is_moving(&self) -> bool {
         let up = self.buildings_up();
         let target = if up { 1.0 } else { 0.0 };
-        self.risen != target || up && self.store.buildings.values().any(|built| built.risen < 1.0)
+        self.risen != target || up && self.store.standing().any(|built| built.risen < 1.0)
     }
 
     /// Back to the view of the whole track, in 2D or tilted as it was, the camera free again:
@@ -925,7 +938,7 @@ fn draw(
         let step = ui.input(|i| i.stable_dt).min(0.1) / RISE;
         let target = if view.buildings_up() { 1.0 } else { 0.0 };
         view.risen += (target - view.risen).clamp(-step, step);
-        for built in view.store.buildings.values_mut() {
+        for built in view.store.standing_mut() {
             built.risen = (built.risen + step).min(1.0);
         }
         ui.ctx().request_repaint();
@@ -996,8 +1009,7 @@ fn draw(
         land,
         buildings: view
             .store
-            .buildings
-            .values()
+            .standing()
             .filter(|built| !built.buildings.mesh.indices.is_empty())
             .map(|built| {
                 let risen = rise(built.risen.min(view.risen));

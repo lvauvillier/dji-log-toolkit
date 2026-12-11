@@ -367,6 +367,17 @@ impl Viewer {
         self.map.imagery()
     }
 
+    /// The vector tiles the map and its buildings are made of, none to leave them out: what was
+    /// made of the others is made again
+    pub fn set_map_vector(&mut self, vector: Option<TileServer>) {
+        self.map.set_vector(vector);
+    }
+
+    /// The vector tiles the map and its buildings are made of
+    pub fn map_vector(&self) -> Option<&TileServer> {
+        self.map.vector()
+    }
+
     pub fn set_units(&mut self, units: Units) {
         if self.fixed.units.is_none() && units != self.units {
             self.units = units;

@@ -73,13 +73,16 @@ export interface TileServer {
   tile_size?: number;
   /** 19 by default */
   max_zoom?: number;
+  /** For vector tiles, the schema of their layers: "openmaptiles" by default */
+  schema?: "openmaptiles" | "mapbox_streets";
 }
 
 /** Where the map's tiles come from. A source set to null leaves it out: no imagery draws the land
  * in a plain color, no elevation leaves it flat, no vector tiles leave out the buildings; all three
  * null, the map makes no request. A source left out is the viewer's own. */
 export interface MapSources {
-  /** Vector tiles of OpenMapTiles' schema */
+  /** Vector tiles, for the map and the buildings: of OpenMapTiles' schema, OpenFreeMap's by
+   * default, or of Mapbox Streets v8's */
   vector?: TileServer | null;
   /** Elevation in Terrarium's encoding */
   elevation?: TileServer | null;

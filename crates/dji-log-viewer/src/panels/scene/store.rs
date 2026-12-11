@@ -12,7 +12,7 @@ use flight_scene::land::cells_for;
 use flight_scene::terrain::Dem;
 use flight_scene::tiles::{self, Piece, Sight};
 use flight_scene::vector::drawing::{Drawing, Label};
-use flight_scene::vector::footprints::footprints as footprints_of;
+use flight_scene::vector::schema::BuildingZooms;
 use flight_scene::vector::style::Palette;
 use flight_scene::{
     Buildings, Draped, Footprint, ImageTile, LandPiece, MapTile, OrbitCamera, Site, TileTerrain,
@@ -31,19 +31,17 @@ const MAP_TILES_KEPT: usize = 512;
 const DEMS_KEPT: usize = 128;
 const TERRAINS_KEPT: usize = 384;
 const STITCHED_KEPT: usize = 384;
-const BUILDINGS_KEPT: usize = 64;
+const BUILDINGS_KEPT: usize = 128;
 /// Zooms the map goes past the last of its vector tiles: drawn from them, it stays sharp
 const PAST: u8 = 5;
 /// The size and last zoom of the tiles of a land with nothing on it
 const BARE: (u32, u8) = (256, 16);
-/// The zoom of the vector tiles whose buildings are raised, and the walls' color: a light stone,
-/// that reads on the imagery in both themes
-const BUILDINGS_ZOOM: u8 = 14;
+/// The walls' color: a light stone, that reads on the imagery in both themes
 const WALLS: [u8; 4] = [0xe2, 0xde, 0xd6, 0xff];
 /// The meters around the camera's target the buildings stand in, from the camera's distance,
 /// the most tiles of them, and those built at once
 const BUILDINGS_REACH: (f32, f32, f32) = (3.0, 800.0, 5000.0);
-const BUILDING_TILES: usize = 48;
+const BUILDING_TILES: usize = 96;
 const BUILDING_JOBS: usize = 4;
 /// The zoom of the tiles of land kept along the track, whatever the view, and the cells of their
 /// terrain on a side, as a tile of 512 pixels: they hold the track's heights where the view
@@ -91,6 +89,8 @@ struct Arrived {
     kind: Kind,
     id: TileId,
     tile: Result<Decoded, Failure>,
+    /// The servers it was asked for from: a tile of a server since changed is dropped
+    sources: u64,
 }
 
 /// A tile that failed: how many times, and when to ask again
@@ -132,8 +132,9 @@ pub(super) struct Built {
     used: u64,
 }
 
-/// Buildings made off the UI thread, for a tile and the lowest of them
-type Raised = (TileId, f32, Buildings);
+/// Buildings made off the UI thread, for a tile and the lowest of them, from the tiles of the
+/// servers of then
+type Raised = (TileId, f32, Buildings, u64);
 
 /// The tiles of the land
 pub(super) struct Store {
@@ -164,10 +165,15 @@ pub(super) struct Store {
     /// Counts the changes of the land drawn or kept along the track: what stands on the land
     /// is placed again when it changes
     revision: u64,
-    /// The buildings near the camera, and those being built
-    pub(super) buildings: HashMap<TileId, Built>,
+    /// The buildings near the camera, and those being built; the tiles of them wanted in the
+    /// last frame
+    buildings: HashMap<TileId, Built>,
+    wanted: HashSet<TileId>,
     raising: Jobs<Raised>,
     being_raised: HashSet<TileId>,
+    /// Counts the changes of the server of each kind of tile: what comes from those of before
+    /// is dropped
+    sources: [u64; 3],
 }
 
 impl Store {
@@ -192,17 +198,36 @@ impl Store {
             along: HashMap::new(),
             revision: 0,
             buildings: HashMap::new(),
+            wanted: HashSet::new(),
             raising: Jobs::new(ctx),
             being_raised: HashSet::new(),
+            sources: [0; 3],
         }
     }
 
     /// Forgets the imagery: another server
     pub(super) fn clear_imagery(&mut self) {
         self.images.clear();
-        self.pending.retain(|(kind, _)| *kind != Kind::Imagery);
-        self.missing.retain(|(kind, _)| *kind != Kind::Imagery);
-        self.failed.retain(|(kind, _), _| *kind != Kind::Imagery);
+        self.forget_kind(Kind::Imagery);
+    }
+
+    /// Forgets the vector tiles, the map painted from them and the buildings: another server
+    pub(super) fn clear_vectors(&mut self) {
+        self.vectors.clear();
+        self.map.clear();
+        self.buildings.clear();
+        self.wanted.clear();
+        self.being_raised.clear();
+        self.forget_kind(Kind::Vector);
+    }
+
+    /// Forgets the tiles of a kind on their way, missing or failed; those that come later are
+    /// dropped
+    fn forget_kind(&mut self, forgotten: Kind) {
+        self.pending.retain(|(kind, _)| *kind != forgotten);
+        self.missing.retain(|(kind, _)| *kind != forgotten);
+        self.failed.retain(|(kind, _), _| *kind != forgotten);
+        self.sources[forgotten as usize] += 1;
     }
 
     /// Whether tiles or buildings are on their way
@@ -554,6 +579,62 @@ impl Store {
         labels
     }
 
+    /// The buildings to draw: each tile's, but on the way from a zoom to another, where the
+    /// tiles of one stand in place of those of the other. A tile wanted in place of others is
+    /// drawn once all those wanted with it are built, and the others are then no longer: the
+    /// same land never has buildings of both zooms, nor none of either.
+    pub(super) fn standing(&self) -> impl Iterator<Item = &Built> {
+        let hidden = self.hidden();
+        self.buildings
+            .iter()
+            .filter(move |(id, _)| !hidden.contains(id))
+            .map(|(_, built)| built)
+    }
+
+    pub(super) fn standing_mut(&mut self) -> impl Iterator<Item = &mut Built> {
+        let hidden = self.hidden();
+        self.buildings
+            .iter_mut()
+            .filter(move |(id, _)| !hidden.contains(id))
+            .map(|(_, built)| built)
+    }
+
+    /// The tiles built but not drawn: those the tiles of another zoom, all built, stand in
+    /// place of, and those wanted that wait for the tiles of another zoom to go
+    fn hidden(&self) -> HashSet<TileId> {
+        let instead = |id: TileId| {
+            self.wanted
+                .iter()
+                .filter(move |wanted| wanted.z != id.z && overlap(**wanted, id))
+        };
+        let replaced: HashSet<TileId> = self
+            .buildings
+            .keys()
+            .filter(|id| !self.wanted.contains(id))
+            .filter(|id| {
+                let mut instead = instead(**id).peekable();
+                instead.peek().is_some()
+                    && instead.all(|wanted| self.buildings.contains_key(wanted))
+            })
+            .copied()
+            .collect();
+        let waiting: Vec<TileId> = self
+            .buildings
+            .keys()
+            .filter(|id| self.wanted.contains(id))
+            .filter(|id| {
+                self.buildings.keys().any(|other| {
+                    other.z != id.z
+                        && !self.wanted.contains(other)
+                        && !replaced.contains(other)
+                        && overlap(*other, **id)
+                })
+            })
+            .copied()
+            .collect();
+        replaced.into_iter().chain(waiting).collect()
+    }
+
     /// Raises the buildings of the vector tiles around the camera's target: all of them near
     /// it, only the higher ones farther, those that stand out from afar. Each tile's buildings
     /// are built off the UI thread once its tile and the heights under it are there.
@@ -566,12 +647,20 @@ impl Store {
     ) {
         let (now, frame) = self.begin();
         for ended in self.raising.poll() {
-            let Ok((id, lowest, buildings)) = ended else {
+            let Ok((id, lowest, buildings, sources)) = ended else {
                 continue;
             };
+            if sources != self.sources[Kind::Vector as usize] {
+                continue;
+            }
             self.being_raised.remove(&id);
-            // Built again for another distance, they are up already
-            let risen = self.buildings.get(&id).map_or(0.0, |built| built.risen);
+            // Built again for another distance, or on another zoom, they are up already
+            let risen = self
+                .buildings
+                .iter()
+                .filter(|(other, _)| overlap(**other, id))
+                .map(|(_, built)| built.risen)
+                .fold(0.0, f32::max);
             self.buildings.insert(
                 id,
                 Built {
@@ -583,7 +672,7 @@ impl Store {
             );
         }
 
-        let z = BUILDINGS_ZOOM.min(vector.max_zoom);
+        let zooms = building_zooms(vector);
         let (per_distance, least, most) = BUILDINGS_REACH;
         let reach = (camera.distance * per_distance).clamp(least, most);
         let target = camera.target;
@@ -598,29 +687,44 @@ impl Store {
             north,
             east,
         };
-        // The tiles nearest the target first, with how far they are
-        let mut near: Vec<(TileId, f32)> = area
-            .tiles(z)
-            .into_iter()
-            .filter_map(|id| {
-                let [w, n, e, s] = local.tile_edges(id);
-                let dx = target[0] - target[0].clamp(w, e);
-                let dy = target[1] - target[1].clamp(s, n);
-                let away = dx.hypot(dy) as f32;
-                (away <= reach).then_some((id, away))
-            })
-            .collect();
-        near.sort_by(|a, b| a.1.total_cmp(&b.1));
-        near.truncate(BUILDING_TILES);
-
-        for &(id, away) in &near {
-            let lowest = if away < reach / 3.0 {
+        let away = |id: TileId| {
+            let [w, n, e, s] = local.tile_edges(id);
+            let dx = target[0] - target[0].clamp(w, e);
+            let dy = target[1] - target[1].clamp(s, n);
+            dx.hypot(dy) as f32
+        };
+        // All of them near the target, only the higher ones farther, those that stand out
+        let lowest = |away: f32| {
+            if away < reach / 3.0 {
                 0.0
             } else if away < reach * 2.0 / 3.0 {
                 12.0
             } else {
                 40.0
-            };
+            }
+        };
+        // The tiles of the tall ones over the area; near the target, those of all of them in
+        // their place, where the schema has them on a higher zoom. The nearest first.
+        let mut near: Vec<(TileId, f32, f32)> = Vec::new();
+        for id in area.tiles(zooms.tall) {
+            let far = away(id);
+            if far > reach {
+                continue;
+            }
+            match lowest(far) {
+                0.0 if zooms.all > zooms.tall => near.extend(
+                    descendants(id, zooms.all)
+                        .map(|child| (child, away(child), 0.0))
+                        .filter(|&(_, away, _)| away <= reach),
+                ),
+                lowest => near.push((id, far, lowest)),
+            }
+        }
+        near.sort_by(|a, b| a.1.total_cmp(&b.1));
+        near.truncate(BUILDING_TILES);
+        self.wanted = near.iter().map(|&(id, ..)| id).collect();
+
+        for &(id, _, lowest) in &near {
             if let Some(built) = self.buildings.get_mut(&id) {
                 built.used = frame;
                 if built.lowest == lowest {
@@ -671,6 +775,7 @@ impl Store {
                 .collect();
             images.sort_by_key(|image| std::cmp::Reverse(image.id.z));
             self.being_raised.insert(id);
+            let sources = self.sources[Kind::Vector as usize];
             self.raising.spawn(async move {
                 let height =
                     |lat: f64, lon: f64| dem.as_ref().map_or(0.0, |dem| dem.height_at(lat, lon));
@@ -686,7 +791,7 @@ impl Store {
                     .filter(|footprint| footprint.height >= lowest)
                     .cloned()
                     .collect();
-                (id, lowest, Buildings::new(&site, &standing, WALLS))
+                (id, lowest, Buildings::new(&site, &standing, WALLS), sources)
             });
         }
         self.retry_later(now);
@@ -719,6 +824,9 @@ impl Store {
     /// they would be asked for again and again.
     fn receive(&mut self, now: f64, frame: u64) {
         for arrived in self.receiver.try_iter() {
+            if arrived.sources != self.sources[arrived.kind as usize] {
+                continue;
+            }
             let key = (arrived.kind, arrived.id);
             self.pending.remove(&key);
             match arrived.tile {
@@ -779,17 +887,20 @@ impl Store {
             return;
         }
         let (sender, ctx) = (self.sender.clone(), self.ctx.clone());
-        let buildings = id.z == BUILDINGS_ZOOM.min(server.max_zoom);
+        let zooms = building_zooms(server);
+        let buildings = id.z == zooms.all || id.z == zooms.tall;
+        let (schema, sources) = (server.schema, self.sources[kind as usize]);
         fetch::get(id.url(&server.url), move |bytes| {
             let undecoded = || Failure::Failed("not a tile".to_owned());
             let tile = bytes.and_then(|bytes| match kind {
                 Kind::Imagery => ImageTile::decode(id, &bytes)
                     .map(Decoded::Image)
                     .ok_or_else(undecoded),
-                Kind::Vector => Drawing::new(&bytes)
+                Kind::Vector => schema
+                    .drawing(&bytes)
                     .map(|drawing| {
                         let footprints =
-                            buildings.then(|| Arc::new(footprints_of(id, &bytes, 0.0)));
+                            buildings.then(|| Arc::new(schema.footprints(id, &bytes, 0.0)));
                         Decoded::Vector(VectorTile {
                             drawing: Arc::new(drawing),
                             footprints,
@@ -801,7 +912,12 @@ impl Store {
                     .ok_or_else(undecoded),
             });
             // The receiver only goes away with the view
-            let _ = sender.send(Arrived { kind, id, tile });
+            let _ = sender.send(Arrived {
+                kind,
+                id,
+                tile,
+                sources,
+            });
             ctx.request_repaint();
         });
     }
@@ -845,6 +961,32 @@ fn surface(terrains: &HashMap<TileId, Arc<TileTerrain>>, zoom: u8, world: [f64; 
 }
 
 /// The tile of a lower zoom that holds a tile; itself at its zoom or higher
+/// The zooms of a server's buildings, up to its last
+fn building_zooms(server: &TileServer) -> BuildingZooms {
+    let zooms = server.schema.building_zooms();
+    BuildingZooms {
+        all: zooms.all.min(server.max_zoom),
+        tall: zooms.tall.min(server.max_zoom),
+    }
+}
+
+/// The tiles of a zoom that a tile holds
+fn descendants(id: TileId, z: u8) -> impl Iterator<Item = TileId> {
+    let down = z.saturating_sub(id.z);
+    let side = 1u32 << down;
+    (0..side * side).map(move |i| TileId {
+        z: id.z + down,
+        x: (id.x << down) + i % side,
+        y: (id.y << down) + i / side,
+    })
+}
+
+/// Whether two tiles cover some of the same land: one holds the other
+fn overlap(a: TileId, b: TileId) -> bool {
+    let (top, low) = if a.z <= b.z { (a, b) } else { (b, a) };
+    ancestor(low, top.z) == top
+}
+
 fn ancestor(id: TileId, z: u8) -> TileId {
     let up = id.z.saturating_sub(z);
     TileId {
@@ -926,14 +1068,59 @@ mod tests {
     }
 
     #[test]
+    fn the_buildings_of_a_tile_give_way_to_those_of_its_children_once_they_are_all_built() {
+        let mut store = Store::new(&egui::Context::default());
+        let parent = TileId {
+            z: 15,
+            x: 16912,
+            y: 11774,
+        };
+        let children: Vec<TileId> = descendants(parent, 16).collect();
+        assert_eq!(children.len(), 4);
+        assert!(children.iter().all(|child| overlap(*child, parent)));
+        let built = |risen: f32| Built {
+            lowest: 0.0,
+            buildings: Arc::new(Buildings::default()),
+            risen,
+            used: 0,
+        };
+        let standing = |store: &Store| {
+            let mut ids: Vec<TileId> = store
+                .buildings
+                .iter()
+                .filter(|(_, b)| store.standing().any(|s| std::ptr::eq(s, *b)))
+                .map(|(id, _)| *id)
+                .collect();
+            ids.sort_by_key(|id| (id.z, id.x, id.y));
+            ids
+        };
+        // The parent stands; its children are wanted in its place, three of them built: the
+        // parent still stands, alone
+        store.buildings.insert(parent, built(1.0));
+        store.wanted = children.iter().copied().collect();
+        for child in &children[..3] {
+            store.buildings.insert(*child, built(1.0));
+        }
+        assert_eq!(standing(&store), vec![parent]);
+        // The fourth built: the children stand, the parent no longer
+        store.buildings.insert(children[3], built(1.0));
+        let mut all = children.clone();
+        all.sort_by_key(|id| (id.z, id.x, id.y));
+        assert_eq!(standing(&store), all);
+        // And back: the parent wanted, built again, in place of its children
+        store.wanted = [parent].into();
+        assert_eq!(standing(&store), vec![parent]);
+        store.buildings.remove(&parent);
+        assert_eq!(standing(&store), all);
+    }
+
+    #[test]
     fn the_land_takes_the_elevation_tile_with_a_pixel_a_cell_or_the_nearest_above() {
         let store = Store::new(&egui::Context::default());
         let server = TileServer {
-            url: String::new(),
-            credit: String::new(),
-            credit_url: String::new(),
             tile_size: 256,
             max_zoom: 15,
+            ..TileServer::new("", "")
         };
         let id = TileId {
             z: 16,
@@ -968,11 +1155,9 @@ mod tests {
     fn a_part_of_the_map_drawn_from_an_ancestor_is_painted_at_its_own_zoom() {
         let mut store = Store::new(&egui::Context::default());
         let server = TileServer {
-            url: String::new(),
-            credit: String::new(),
-            credit_url: String::new(),
             tile_size: 512,
             max_zoom: 14,
+            ..TileServer::new("", "")
         };
         let sources = Sources {
             elevation: None,

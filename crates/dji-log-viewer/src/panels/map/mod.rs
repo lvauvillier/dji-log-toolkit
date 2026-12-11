@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use egui::{Color32, Rect, Ui};
 use flight_model::{Channel, FlightLog};
+pub use flight_scene::vector::schema::Schema;
 use flight_session::{Call, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -122,6 +123,18 @@ pub struct TileServer {
     pub tile_size: u32,
     #[serde(default = "TileServer::default_zoom")]
     pub max_zoom: u8,
+    /// For vector tiles: the schema of their layers
+    #[serde(default, with = "SchemaName")]
+    pub schema: Schema,
+}
+
+/// A schema of vector tiles, by its name: `openmaptiles` or `mapbox_streets`
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Schema", rename_all = "snake_case")]
+enum SchemaName {
+    #[serde(rename = "openmaptiles")]
+    OpenMapTiles,
+    MapboxStreets,
 }
 
 impl TileServer {
@@ -141,6 +154,7 @@ impl TileServer {
             credit_url: String::new(),
             tile_size: Self::default_size(),
             max_zoom: Self::default_zoom(),
+            schema: Schema::default(),
         }
     }
 
@@ -152,6 +166,23 @@ impl TileServer {
             credit_url: "https://openfreemap.org".into(),
             tile_size: 512,
             max_zoom: 14,
+            schema: Schema::OpenMapTiles,
+        }
+    }
+
+    /// Vector tiles of Mapbox Streets v8, with the public token of the user's Mapbox account:
+    /// all the buildings from zoom 16, with those of Microsoft's footprints where OpenStreetMap
+    /// has none
+    pub fn mapbox_streets(token: &str) -> Self {
+        TileServer {
+            url: format!(
+                "https://api.mapbox.com/v4/mapbox.mapbox-streets-v8/{{z}}/{{x}}/{{y}}.mvt?access_token={token}"
+            ),
+            credit: "© Mapbox © OpenStreetMap".into(),
+            credit_url: "https://www.mapbox.com/about/maps/".into(),
+            tile_size: 512,
+            max_zoom: 16,
+            schema: Schema::MapboxStreets,
         }
     }
 
@@ -165,6 +196,7 @@ impl TileServer {
             // Only some places, the Alps for example; where a tile is missing, a lower zoom
             // level's is drawn instead
             max_zoom: 17,
+            schema: Schema::default(),
         }
     }
 
@@ -178,6 +210,7 @@ impl TileServer {
             credit_url: "https://www.esri.com/en-us/legal/terms/full-master-agreement".into(),
             tile_size: 256,
             max_zoom: 19,
+            schema: Schema::default(),
         }
     }
 
@@ -192,6 +225,7 @@ impl TileServer {
             credit_url: "https://www.mapbox.com/about/maps/".into(),
             tile_size: 512,
             max_zoom: 22,
+            schema: Schema::default(),
         }
     }
 
@@ -214,7 +248,7 @@ pub struct MapSources {
     pub imagery: Option<TileServer>,
     /// Elevation in Terrarium's encoding, for the relief
     pub elevation: Option<TileServer>,
-    /// Vector tiles of OpenMapTiles' schema, for the buildings
+    /// Vector tiles, for the map and the buildings: of OpenMapTiles' schema or Mapbox Streets'
     pub vector: Option<TileServer>,
 }
 
@@ -432,6 +466,17 @@ impl MapView {
     /// The imagery draped on the land
     pub fn imagery(&self) -> Option<&TileServer> {
         self.scene.imagery()
+    }
+
+    /// The vector tiles the map and the buildings are made of, from the next frame on; none
+    /// leaves out the buildings and the map
+    pub fn set_vector(&mut self, vector: Option<TileServer>) {
+        self.scene.set_vector(vector);
+    }
+
+    /// The vector tiles the map and the buildings are made of
+    pub fn vector(&self) -> Option<&TileServer> {
+        self.scene.vector()
     }
 
     /// To 3D or back to 2D, the camera going from one to the other
