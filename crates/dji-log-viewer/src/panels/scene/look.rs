@@ -3,8 +3,8 @@
 
 use egui::Color32;
 use flight_model::{Angle, Channel, FlightLog};
-use flight_scene::geo::Local;
-use flight_scene::{Ground, Pose, Sky, Style, Track};
+use flight_scene::geo::{mercator, Local};
+use flight_scene::{Pose, Sky, Style, Track};
 
 use crate::panels::attitude;
 use crate::theme;
@@ -67,11 +67,13 @@ pub(super) fn style(pixels_per_point: f32) -> Style {
 }
 
 /// The aircraft at a time, in the frame of the view: on the track, smoothed as it is; a ghost
-/// where the log lost it, between the points around the break
+/// where the log lost it, between the points around the break. `takeoff` is the height of the
+/// takeoff above the sea, and `land` the land's at a place of the world.
 pub(super) fn pose_at(
     local: &Local,
-    ground: &Ground,
     track: &Track,
+    takeoff: f32,
+    land: &dyn Fn([f64; 2]) -> f32,
     flight: &FlightLog,
     t: f64,
 ) -> Option<Pose> {
@@ -88,17 +90,18 @@ pub(super) fn pose_at(
     };
     let (position, floor) = match located {
         Some((position, _)) => {
-            let (lat, lon) = track
+            let world = track
                 .origin
-                .to_geo(f64::from(position[0]), f64::from(position[1]));
+                .to_world(f64::from(position[0]), f64::from(position[1]));
             let placed = local.place(&track.origin).apply(position);
-            (placed, ground.ground_at(lat, lon))
+            (placed, land(world))
         }
         None => {
             let (lat, lon) = (value(Channel::Latitude)?, value(Channel::Longitude)?);
-            let floor = ground.ground_at(lat, lon);
+            let (x, y) = mercator(lat, lon);
+            let floor = land([x, y]);
             let height = value(Channel::HeightAboveTakeoff)
-                .map_or(floor, |h| ground.base + h as f32);
+                .map_or(floor, |h| takeoff + h as f32);
             (local.position(lat, lon, height), floor)
         }
     };
@@ -147,7 +150,7 @@ const OBSTACLE_CLOSE: f64 = 4.0;
 /// The home point at a time, on the ground, in the frame of the view
 pub(super) fn home_at(
     local: &Local,
-    ground: &Ground,
+    land: &dyn Fn([f64; 2]) -> f32,
     flight: &FlightLog,
     t: f64,
 ) -> Option<[f32; 3]> {
@@ -156,5 +159,6 @@ pub(super) fn home_at(
         value(Channel::HomeLatitude)?,
         value(Channel::HomeLongitude)?,
     );
-    Some(local.position(lat, lon, ground.ground_at(lat, lon)))
+    let (x, y) = mercator(lat, lon);
+    Some(local.position(lat, lon, land([x, y])))
 }

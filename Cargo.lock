@@ -1787,7 +1787,6 @@ dependencies = [
 name = "dji-log-viewer"
 version = "0.1.0"
 dependencies = [
- "async-channel",
  "egui",
  "egui-wgpu",
  "egui_plot",

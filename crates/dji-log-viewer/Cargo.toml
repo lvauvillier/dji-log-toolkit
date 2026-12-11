@@ -9,7 +9,6 @@ edition.workspace = true
 publish = false
 
 [dependencies]
-async-channel.workspace = true
 egui.workspace = true
 egui-wgpu = "0.38"
 # Tiles for the 3D view, natively and in the browser

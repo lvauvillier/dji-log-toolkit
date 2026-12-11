@@ -7,8 +7,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
-use flight_scene::geo::{mercator, Area, Local, TileId};
-use flight_scene::land::CELLS;
+use flight_scene::geo::{Area, Local, TileId};
+use flight_scene::land::cells_for;
 use flight_scene::terrain::Dem;
 use flight_scene::tiles::{self, Piece, Sight};
 use flight_scene::vector::drawing::{Drawing, Label};
@@ -45,6 +45,11 @@ const WALLS: [u8; 4] = [0xe2, 0xde, 0xd6, 0xff];
 const BUILDINGS_REACH: (f32, f32, f32) = (3.0, 800.0, 5000.0);
 const BUILDING_TILES: usize = 48;
 const BUILDING_JOBS: usize = 4;
+/// The zoom of the tiles of land kept along the track, whatever the view, and the cells of their
+/// terrain on a side, as a tile of 512 pixels: they hold the track's heights where the view
+/// doesn't look
+pub(super) const ALONG_ZOOM: u8 = 15;
+const ALONG_CELLS: usize = 128;
 /// Times a tile is asked for again after a failure, and the seconds before the first: twice as
 /// long before each of the next
 const RETRIES: u32 = 4;
@@ -56,6 +61,7 @@ const RETRY_AFTER: f64 = 2.0;
 struct Stitch {
     tile: TileId,
     dem: Option<TileId>,
+    cells: usize,
     to: [Option<(TileId, Option<TileId>)>; 4],
 }
 
@@ -149,8 +155,15 @@ pub(super) struct Store {
     /// Those the server doesn't have
     missing: HashSet<(Kind, TileId)>,
     failed: HashMap<(Kind, TileId), Retry>,
-    /// The last zoom of the elevation tiles, for the heights under the camera
-    dem_zoom: u8,
+    /// The land drawn in the last frame, each part's terrain by the tile it covers, and its
+    /// highest zoom
+    drawn: HashMap<TileId, Arc<TileTerrain>>,
+    drawn_zoom: u8,
+    /// The terrains kept along the track, made once their heights came
+    along: HashMap<TileId, Arc<TileTerrain>>,
+    /// Counts the changes of the land drawn or kept along the track: what stands on the land
+    /// is placed again when it changes
+    revision: u64,
     /// The buildings near the camera, and those being built
     pub(super) buildings: HashMap<TileId, Built>,
     raising: Jobs<Raised>,
@@ -174,7 +187,10 @@ impl Store {
             pending: HashSet::new(),
             missing: HashSet::new(),
             failed: HashMap::new(),
-            dem_zoom: 0,
+            drawn: HashMap::new(),
+            drawn_zoom: 0,
+            along: HashMap::new(),
+            revision: 0,
             buildings: HashMap::new(),
             raising: Jobs::new(ctx),
             being_raised: HashSet::new(),
@@ -214,13 +230,14 @@ impl Store {
             Skin::Map(server, ..) => (MAP_TILE, server.max_zoom.saturating_add(PAST)),
             Skin::Bare => BARE,
         };
+        let cells = cells_for(tile_size);
         let chosen = tiles::choose(
             sight,
             tile_size,
             max_zoom,
             |id| {
                 self.skin_ready(id, sources)
-                    && matches!(self.heights(id, sources.elevation), Heights::Ready(_))
+                    && matches!(self.heights(id, sources.elevation, cells), Heights::Ready(_))
             },
             |id| self.terrains.get(&id).map(|(terrain, _)| terrain.heights),
         );
@@ -230,7 +247,7 @@ impl Store {
             if self.pending.len() >= PARALLEL {
                 break;
             }
-            if let Heights::Want(dem) = self.heights(id, sources.elevation) {
+            if let Heights::Want(dem) = self.heights(id, sources.elevation, cells) {
                 if let Some(server) = sources.elevation {
                     self.request(Kind::Elevation, dem, server, now);
                 }
@@ -248,14 +265,16 @@ impl Store {
         let mut land = Vec::with_capacity(chosen.draw.len());
         let mut drawn = Vec::with_capacity(chosen.draw.len());
         for piece in &chosen.draw {
-            let Heights::Ready(dem) = self.heights(piece.tile, sources.elevation) else {
+            let Heights::Ready(dem) = self.heights(piece.tile, sources.elevation, cells) else {
                 continue;
             };
             let dem_id = dem.as_ref().map(|dem| dem.id);
             let terrain = match self.terrains.get(&piece.tile) {
-                Some((terrain, _)) if terrain.dem == dem_id => terrain.clone(),
+                Some((terrain, _)) if terrain.dem == dem_id && terrain.cells == cells => {
+                    terrain.clone()
+                }
                 _ => {
-                    let terrain = Arc::new(TileTerrain::new(piece.tile, dem.as_deref()));
+                    let terrain = Arc::new(TileTerrain::new(piece.tile, dem.as_deref(), cells));
                     self.terrains.insert(piece.tile, (terrain.clone(), frame));
                     terrain
                 }
@@ -269,6 +288,21 @@ impl Store {
             drawn.push(*piece);
         }
         self.stitch(&mut land, &drawn, frame);
+        let now_drawn: HashMap<TileId, Arc<TileTerrain>> = land
+            .iter()
+            .map(|piece| (piece.clip, piece.terrain.clone()))
+            .collect();
+        let same = now_drawn.len() == self.drawn.len()
+            && now_drawn.iter().all(|(clip, terrain)| {
+                self.drawn
+                    .get(clip)
+                    .is_some_and(|other| Arc::ptr_eq(other, terrain))
+            });
+        if !same {
+            self.drawn_zoom = now_drawn.keys().map(|id| id.z).max().unwrap_or(0);
+            self.drawn = now_drawn;
+            self.revision += 1;
+        }
         // What is drawn, and the tiles above it the view starts from, are kept the longest
         for piece in &chosen.draw {
             let mut at = Some(piece.tile);
@@ -284,7 +318,7 @@ impl Store {
                         *used = frame;
                     }
                 }
-                if let Heights::Ready(Some(dem)) = self.heights(id, sources.elevation) {
+                if let Heights::Ready(Some(dem)) = self.heights(id, sources.elevation, cells) {
                     if let Some((_, used)) = self.dems.get_mut(&dem.id) {
                         *used = frame;
                     }
@@ -328,6 +362,7 @@ impl Store {
             let key = Stitch {
                 tile: terrain.id,
                 dem: terrain.dem,
+                cells: terrain.cells,
                 to: to.map(|other| other.map(|other| (other.id, other.dem))),
             };
             if let Some((done, used)) = self.stitched.get_mut(&key) {
@@ -416,13 +451,13 @@ impl Store {
         }
     }
 
-    /// The heights a tile's terrain is made from: the elevation tile with about a pixel for
-    /// each cell of its grid, or the nearest above it the server has
-    fn heights(&self, id: TileId, elevation: Option<&TileServer>) -> Heights {
+    /// The heights a tile's terrain of `cells` on a side is made from: the elevation tile with
+    /// about a pixel for each cell of its grid, or the nearest above it the server has
+    fn heights(&self, id: TileId, elevation: Option<&TileServer>, cells: usize) -> Heights {
         let Some(server) = elevation else {
             return Heights::Ready(None);
         };
-        let shift = (server.tile_size / CELLS as u32).max(1).ilog2() as u8;
+        let shift = (server.tile_size / cells as u32).max(1).ilog2() as u8;
         self.heights_at_zoom(id, id.z.saturating_sub(shift), server)
     }
 
@@ -443,21 +478,55 @@ impl Store {
         }
     }
 
-    /// The height of the land at a place above the sea, from the sharpest elevation tile
-    /// there; none where none came
-    pub(super) fn height_at(&self, lat: f64, lon: f64) -> Option<f32> {
-        let (x, y) = mercator(lat, lon);
-        (0..=self.dem_zoom).rev().find_map(|z| {
-            let n = f64::from(1u32 << z);
-            let last = (1u32 << z) - 1;
-            let id = TileId {
-                z,
-                x: ((x * n).max(0.0) as u32).min(last),
-                y: ((y * n).max(0.0) as u32).min(last),
-            };
-            let (dem, _) = self.dems.get(&id)?;
-            Some(dem.height_at(lat, lon))
-        })
+    /// Keeps the terrain of the tiles along the track, whatever the view: their elevation asked
+    /// for before the view's, their terrain made once it came, and kept until another flight
+    pub(super) fn keep_along(&mut self, tiles: &[TileId], elevation: Option<&TileServer>) {
+        let (now, _) = self.begin();
+        let mut added = false;
+        for &id in tiles {
+            if self.along.contains_key(&id) {
+                continue;
+            }
+            match self.heights(id, elevation, ALONG_CELLS) {
+                Heights::Ready(dem) => {
+                    let terrain = Arc::new(TileTerrain::new(id, dem.as_deref(), ALONG_CELLS));
+                    self.along.insert(id, terrain);
+                    added = true;
+                }
+                Heights::Want(dem) => {
+                    if let (Some(server), true) = (elevation, self.pending.len() < PARALLEL) {
+                        self.request(Kind::Elevation, dem, server, now);
+                    }
+                }
+            }
+        }
+        if added {
+            self.revision += 1;
+        }
+    }
+
+    /// Forgets the tiles kept along the track: another flight
+    pub(super) fn forget_along(&mut self) {
+        self.along.clear();
+        self.revision += 1;
+    }
+
+    /// The height of the land at a place of the world, above the sea, as it is drawn: on the
+    /// land drawn there, else on the tiles along the track; none where neither is yet
+    pub(super) fn land_at(&self, world: [f64; 2]) -> Option<f32> {
+        surface(&self.drawn, self.drawn_zoom, world)
+            .or_else(|| surface(&self.along, ALONG_ZOOM, world))
+    }
+
+    /// The height of the land at a place of the world on the tiles along the track only: the
+    /// same whatever the view; none until its tile's heights came
+    pub(super) fn land_along(&self, world: [f64; 2]) -> Option<f32> {
+        surface(&self.along, ALONG_ZOOM, world)
+    }
+
+    /// Changes whenever the land drawn or kept along the track changes
+    pub(super) fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// The names on the parts of the map drawn: each with the vector tile it is in, once
@@ -665,7 +734,6 @@ impl Store {
                             self.vectors.insert(arrived.id, (Arc::new(tile), frame));
                         }
                         Decoded::Elevation(dem) => {
-                            self.dem_zoom = self.dem_zoom.max(arrived.id.z);
                             self.dems.insert(arrived.id, (Arc::new(dem), frame));
                         }
                     }
@@ -752,6 +820,28 @@ impl Store {
                 .request_repaint_after(std::time::Duration::from_secs_f64((at - now).max(0.1)));
         }
     }
+}
+
+/// The height at a place of the world on the surface of the terrains by the tile they cover,
+/// the sharpest first, up to `zoom`: as their triangles go, as the land is drawn
+fn surface(terrains: &HashMap<TileId, Arc<TileTerrain>>, zoom: u8, world: [f64; 2]) -> Option<f32> {
+    if terrains.is_empty() {
+        return None;
+    }
+    (0..=zoom).rev().find_map(|z| {
+        let n = f64::from(1u32 << z);
+        let last = (1u32 << z) - 1;
+        let index = |v: f64| ((v * n).floor().max(0.0) as u32).min(last);
+        let terrain = terrains.get(&TileId {
+            z,
+            x: index(world[0]),
+            y: index(world[1]),
+        })?;
+        let TileId { z, x, y } = terrain.id;
+        let n = f64::from(1u32 << z);
+        let (u, v) = (world[0] * n - f64::from(x), world[1] * n - f64::from(y));
+        Some(terrain.height_at_uv(u as f32, v as f32))
+    })
 }
 
 /// The tile of a lower zoom that holds a tile; itself at its zoom or higher
@@ -851,7 +941,7 @@ mod tests {
             y: 22000,
         };
         // 256 pixels for 32 cells: three zooms up
-        let Heights::Want(dem) = store.heights(id, Some(&server)) else {
+        let Heights::Want(dem) = store.heights(id, Some(&server), 32) else {
             panic!("no heights yet");
         };
         assert_eq!(dem, ancestor(id, 13));
@@ -861,12 +951,17 @@ mod tests {
             x: 33000 << 4,
             y: 22000 << 4,
         };
-        let Heights::Want(dem) = store.heights(deep, Some(&server)) else {
+        let Heights::Want(dem) = store.heights(deep, Some(&server), 32) else {
             panic!("no heights yet");
         };
         assert_eq!(dem.z, 15);
         // Without elevation: at sea level at once
-        assert!(matches!(store.heights(id, None), Heights::Ready(None)));
+        // 256 pixels for 64 cells, as tiles of 256 pixels have: two zooms up
+        let Heights::Want(dem) = store.heights(id, Some(&server), cells_for(256)) else {
+            panic!("no heights yet");
+        };
+        assert_eq!(dem, ancestor(id, 14));
+        assert!(matches!(store.heights(id, None, 32), Heights::Ready(None)));
     }
 
     #[test]

@@ -17,6 +17,11 @@
 //! camera looks: its frame is set there again each frame, the land, the buildings and the track
 //! each in a frame of their own placed in it, and heights are above the sea. The tiles are the
 //! world's, not the flight's: they stay from one flight to the next.
+//!
+//! The land's heights are those of its tiles, as drawn: the curtain's foot, the home point and
+//! the names stand on the land drawn there, else on the tiles kept along the track, and are
+//! placed again as it changes. The flight shows once the land at its takeoff came, which its
+//! heights are above; the map shows from the first frame.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -24,20 +29,20 @@ use std::sync::Arc;
 use egui::{CursorIcon, PointerButton, Pos2, Rect, Sense, Ui};
 use flight_model::FlightLog;
 use flight_scene::camera::TOP;
-use flight_scene::geo::Local;
+use flight_scene::geo::{mercator, Local, TileId};
 use flight_scene::math;
 use flight_scene::tiles::Sight;
 use flight_scene::vector::style::Palette;
-use flight_scene::{Frame, Ground, OrbitCamera, PathPoint, Renderer, Track, TrackShown};
+use flight_scene::{Frame, OrbitCamera, PathPoint, Renderer, Track, TrackShown};
 
-use self::store::{Skin, Sources, Store};
+use self::flown::Flown;
+use self::store::{Skin, Sources, Store, ALONG_ZOOM};
 use super::map::{Basemap, MapCamera, TileServer};
-use crate::jobs::Jobs;
 use crate::theme;
 
 mod fetch;
+mod flown;
 mod labels;
-mod land;
 mod look;
 mod overlay;
 mod store;
@@ -135,13 +140,6 @@ fn rise(progress: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
 
-/// The ground of a flight: being fetched, there, or failed
-enum Status {
-    Loading,
-    Ready(Arc<Ground>),
-    Failed(String),
-}
-
 /// The 3D view's state between frames
 pub struct SceneView {
     /// Names its image in the renderer
@@ -150,7 +148,6 @@ pub struct SceneView {
     imagery: Option<TileServer>,
     /// The vector tiles, for the buildings
     vector: Option<TileServer>,
-    jobs: Jobs<Result<Ground, String>>,
     /// Whether the buildings are shown, and how far they have risen since they were shown, or sunk
     /// since they were hidden, from 0 to 1
     pub show_buildings: bool,
@@ -160,9 +157,17 @@ pub struct SceneView {
     /// The tiles of the land around the camera, and its buildings, each with how far it has
     /// risen since it came, from 0 to 1
     store: Store,
-    /// The flight whose ground is shown, and its ground
+    /// The flight shown, and where it is: none without a position
     flight: Option<Arc<FlightLog>>,
-    status: Status,
+    flown: Option<Arc<Flown>>,
+    /// The height of its takeoff above the sea, once the land there came: the flight is drawn
+    /// from then, placed once
+    takeoff: Option<f32>,
+    /// The tiles of land kept along its track, for the key of the track they are under
+    along: (u64, Vec<TileId>),
+    /// Whether the user moved the camera since the flight was opened: else it flies to the
+    /// flight once it is drawn
+    moved: bool,
     /// The track in the scene, for the key of what it was built from
     track: Option<(u64, Arc<Track>)>,
     camera: Option<OrbitCamera>,
@@ -213,13 +218,15 @@ impl SceneView {
             elevation,
             imagery,
             vector,
-            jobs: Jobs::new(ctx),
             show_buildings: true,
             risen: 1.0,
             basemap: Basemap::default(),
             store: Store::new(ctx),
             flight: None,
-            status: Status::Loading,
+            flown: None,
+            takeoff: None,
+            along: (0, Vec::new()),
+            moved: false,
             track: None,
             camera: None,
             mode: MapCamera::default(),
@@ -368,7 +375,7 @@ impl SceneView {
 
     /// Whether the ground of the flight, tiles or buildings are on their way
     pub fn is_loading(&self) -> bool {
-        self.flight.is_some() && matches!(self.status, Status::Loading)
+        self.flown.is_some() && self.takeoff.is_none()
             || self.store.is_busy()
             || self.is_moving()
             || self.glide.is_some()
@@ -456,68 +463,106 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
     let flight = input.flight;
     if !view.flight.as_ref().is_some_and(|f| Arc::ptr_eq(f, flight)) {
         view.flight = Some(flight.clone());
-        view.status = Status::Loading;
+        view.flown = Flown::of(flight).map(Arc::new);
+        view.takeoff = None;
+        view.along = (0, Vec::new());
+        view.moved = false;
         view.track = None;
         view.camera = None;
-        view.jobs.spawn(land::load(flight, view.elevation.clone()));
-    }
-    for ended in view.jobs.poll() {
-        view.status = match ended {
-            Ok(Ok(ground)) => Status::Ready(Arc::new(ground)),
-            Ok(Err(error)) | Err(error) => Status::Failed(error),
-        };
+        view.store.forget_along();
     }
     let response = ui.allocate_rect(rect, Sense::click_and_drag());
     let painter = ui.painter().with_clip_rect(rect);
-    let ground = match &view.status {
-        Status::Ready(ground) => ground.clone(),
-        Status::Loading => {
-            painter.rect_filled(rect, 0.0, theme::bg());
-            overlay::note(&painter, rect, "Loading the terrain…");
-            return None;
-        }
-        Status::Failed(error) => {
-            painter.rect_filled(rect, 0.0, theme::bg());
-            overlay::note(&painter, rect, &format!("No 3D view: {error}"));
-            return None;
-        }
+    let Some(flown) = view.flown.clone() else {
+        painter.rect_filled(rect, 0.0, theme::bg());
+        overlay::note(&painter, rect, "No 3D view: the log has no position");
+        return None;
     };
 
-    let key = input.path_key ^ (Arc::as_ptr(&ground) as u64).rotate_left(17);
+    // The land along the track, whatever the view: the takeoff's first
+    if view.along.0 != input.path_key || view.along.1.is_empty() {
+        let points = (input.path)();
+        let takeoff = mercator(flown.takeoff.0, flown.takeoff.1);
+        let world = std::iter::once([takeoff.0, takeoff.1]).chain(
+            points
+                .iter()
+                .filter(|p| p.lat.is_finite() && p.lon.is_finite())
+                .map(|p| {
+                    let (x, y) = mercator(p.lat, p.lon);
+                    [x, y]
+                }),
+        );
+        view.along = (input.path_key, flown::tiles_under(world, ALONG_ZOOM));
+    }
+    view.store
+        .keep_along(&view.along.1, view.elevation.as_ref());
+    // The takeoff's height, once its land came: the flight's heights are above it. Placed once,
+    // so that the flight doesn't jump; the camera flies to it then, unless the user moved it.
+    if view.takeoff.is_none() {
+        let (x, y) = mercator(flown.takeoff.0, flown.takeoff.1);
+        view.takeoff = view.store.land_along([x, y]);
+        if view.takeoff.is_some() && view.camera.is_some() && !view.moved {
+            view.fit = true;
+        }
+    }
+    let takeoff = view.takeoff;
+
+    // The land at a place of the world, as drawn; until it came, the takeoff's height, a guess
+    // for what stands on it out of the view
+    let store = &view.store;
+    let land = |world: [f64; 2]| {
+        store
+            .land_at(world)
+            .unwrap_or(takeoff.unwrap_or_default())
+    };
+    // The track on the land, placed again as the land drawn changes; none until the takeoff's
+    // height is known
+    let key = input.path_key ^ store.revision().rotate_left(29) ^ u64::from(takeoff.is_some());
     let track = match &view.track {
         Some((built, track)) if *built == key => track.clone(),
         _ => {
-            let track = Arc::new(Track::new(&ground, &(input.path)()));
+            let track = Arc::new(match takeoff {
+                Some(height) => Track::new(flown.local(), height, &(input.path)(), &|lat, lon| {
+                    let (x, y) = mercator(lat, lon);
+                    land([x, y])
+                }),
+                None => Track {
+                    origin: flown.local(),
+                    points: Vec::new(),
+                },
+            });
             view.track = Some((key, track.clone()));
             track
         }
     };
     // A new camera in the flight's frame; else the frame where the camera looks
     if view.camera.is_none() {
-        view.local = ground.local();
+        view.local = flown.local();
     }
     view.follow_camera();
     let local = view.local;
-    // The whole track: tilted, or straight down as a 2D map
+    let store = &view.store;
+    // The land under a point of the view: none where it isn't there yet
+    let land_under = |east: f64, north: f64| store.land_at(local.to_world(east, north));
+    // The whole track, or the flight's area until it is drawn: tilted, or straight down as a
+    // 2D map
     let whole = |flat: bool| {
-        let mut camera = fit(&local, &ground, &track);
+        let mut camera = fit(&local, &flown, &track, &land_under);
         if flat {
             camera.pitch = TOP;
         }
         camera
     };
     let start_flat = view.flat;
-    // The land under a point: from the elevation tiles there, else as the ground's edge goes
-    let store = &view.store;
-    let land_under = |east: f64, north: f64| {
-        let (lat, lon) = local.to_geo(east, north);
-        store
-            .height_at(lat, lon)
-            .unwrap_or_else(|| ground.ground_at(lat, lon))
+    // Where the land isn't there yet, nothing stands in the way
+    let land_at = |point: [f32; 3]| {
+        land_under(f64::from(point[0]), f64::from(point[1])).unwrap_or(f32::NEG_INFINITY)
     };
-    let land_at = |point: [f32; 3]| land_under(f64::from(point[0]), f64::from(point[1]));
+    // The target on the land under it; held where the land isn't there yet
     let target_on_land = |camera: &mut OrbitCamera| {
-        camera.target[2] = f64::from(land_under(camera.target[0], camera.target[1]))
+        if let Some(height) = land_under(camera.target[0], camera.target[1]) {
+            camera.target[2] = f64::from(height);
+        }
     };
     let camera = view.camera.get_or_insert_with(|| whole(start_flat));
     let size = rect.size();
@@ -535,6 +580,7 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
             && ui.input(|i| i.smooth_scroll_delta.y != 0.0 || i.zoom_delta() != 1.0);
     if touched && !still {
         view.fly = None;
+        view.moved = true;
     }
     if !fpv {
         view.look = [0.0; 2];
@@ -570,13 +616,16 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
         }
         camera.orbit(delta.x, delta.y, size.y);
     } else if response.dragged_by(PointerButton::Primary) {
+        // At the height it had when the drag started, so that the view doesn't bob over the
+        // relief: on the land there once let go, as MapLibre holds its center's
         let delta = response.drag_delta();
         camera.pan(delta.x, delta.y, size.y);
-        // On the land there, as the relief goes
+    } else if response.drag_stopped() {
         target_on_land(camera);
-    } else if response.drag_stopped() && camera.pitch > TOP - SNAP {
         // Let go near the top: the top, a 2D map
-        camera.pitch = TOP;
+        if camera.pitch > TOP - SNAP {
+            camera.pitch = TOP;
+        }
     }
     let limits = ZOOM;
     if response.hovered() && !still && !fpv {
@@ -663,7 +712,17 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
     }
 
-    let mut aircraft = look::pose_at(&local, &ground, &track, flight, input.playhead);
+    // The land at a place of the world, as drawn; until it came, the takeoff's height
+    let ground_at = |world: [f64; 2]| {
+        view.store
+            .land_at(world)
+            .unwrap_or(takeoff.unwrap_or_default())
+    };
+    // The flight, once it is placed on the land
+    let mut aircraft = takeoff.and_then(|height| {
+        look::pose_at(&local, &track, height, &ground_at, flight, input.playhead)
+    });
+    let home = takeoff.and_then(|_| look::home_at(&local, &ground_at, flight, input.playhead));
     // The nearby obstacles as arcs of the aircraft, but from its own camera
     let obstacles = input
         .obstacles
@@ -726,7 +785,7 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
             }
         }
     }
-    if free && !still && camera.pitch >= TOP - FLAT {
+    if free && !still && !response.dragged() && camera.pitch >= TOP - FLAT {
         // As a 2D map: on the ground under the target
         target_on_land(camera);
     }
@@ -845,7 +904,7 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
     let frame = Frame {
         // Not in its own camera's view
         aircraft: aircraft.filter(|_| !inside),
-        home: look::home_at(&local, &ground, flight, input.playhead),
+        home,
         fog: Some(fog),
         local,
         map,
@@ -886,7 +945,10 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
     ));
 
     if let Some(palette) = map {
-        let height = |lat: f64, lon: f64| view.store.height_at(lat, lon);
+        let height = |lat: f64, lon: f64| {
+            let (x, y) = mercator(lat, lon);
+            view.store.land_at([x, y])
+        };
         let now = ui.input(|i| i.time);
         let fading = view.labels.draw(
             &painter, rect, &camera, &local, &height, fog, palette, &names, now,
@@ -902,17 +964,10 @@ pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Optio
     }
 
     // The manned aircraft around
-    if let Some(units) = input.traffic {
+    if let (Some(units), Some(height)) = (input.traffic, takeoff) {
         let planes = traffic::planes(flight, input.playhead);
         traffic::draw(
-            ui,
-            &painter,
-            rect,
-            &camera,
-            &local,
-            ground.base,
-            &planes,
-            units,
+            ui, &painter, rect, &camera, &local, height, &planes, units,
         );
     }
 
@@ -938,13 +993,22 @@ fn fog(camera: &OrbitCamera) -> [f32; 2] {
     [(end * FADE.0).max(camera.distance * FADE.1).min(end), end]
 }
 
-/// The camera that shows the whole track, from the south, in `local`
-fn fit(local: &Local, ground: &Ground, track: &Track) -> OrbitCamera {
+/// The camera that shows the whole track, from the south, in `local`; without a point, the
+/// flight's area, on the land at its middle where it came, `land` giving it at a point of
+/// `local`
+fn fit(
+    local: &Local,
+    flown: &Flown,
+    track: &Track,
+    land: &dyn Fn(f64, f64) -> Option<f32>,
+) -> OrbitCamera {
     let points = &track.points;
     if points.is_empty() {
-        let (lat, lon) = ground.area.center();
-        let center = local.position(lat, lon, ground.ground_at(lat, lon));
-        return OrbitCamera::fit(math::wide(center), ground.radius() * 0.6);
+        let (lat, lon) = flown.area.center();
+        let [east, north] = local.to_local(lat, lon);
+        let height = land(east, north).unwrap_or_default();
+        let center = [east, north, f64::from(height)];
+        return OrbitCamera::fit(center, flown.radius() * 0.6);
     }
     let placed = local.place(&track.origin);
     let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);

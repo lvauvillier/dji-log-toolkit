@@ -2,7 +2,6 @@
 //! curtain from it down to the ground.
 
 use crate::geo::Local;
-use crate::land::Ground;
 use crate::math::{self, Vec3};
 use crate::mesh::SolidVertex;
 
@@ -41,16 +40,22 @@ pub struct TrackPoint {
 }
 
 impl Track {
-    pub fn new(ground: &Ground, path: &[PathPoint]) -> Track {
-        let origin = ground.local();
+    /// The track of the points in `origin`'s frame: their heights above the takeoff, which is
+    /// `takeoff` meters above the sea, and over the land at `floor`'s height, above the sea
+    pub fn new(
+        origin: Local,
+        takeoff: f32,
+        path: &[PathPoint],
+        floor: &dyn Fn(f64, f64) -> f32,
+    ) -> Track {
         let points = path
             .iter()
             .filter(|p| p.lat.is_finite() && p.lon.is_finite())
             .map(|p| {
-                let floor = ground.ground_at(p.lat, p.lon);
+                let floor = floor(p.lat, p.lon);
                 // Without a height, along the ground
                 let height = if p.height.is_finite() {
-                    ground.base + p.height
+                    takeoff + p.height
                 } else {
                     floor
                 };
@@ -257,12 +262,16 @@ pub struct LineVertex {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::land::tests::ground;
+    use crate::land::tests::local;
+
+    /// Land at 1000 meters, rising to the east, under a takeoff at 1000 meters
+    fn track(path: &[PathPoint]) -> Track {
+        Track::new(local(), 1000.0, path, &|_, lon| 1000.0 + (lon - 6.0) as f32 * 1000.0)
+    }
     use crate::mesh::quad_indices;
 
     #[test]
     fn the_track_has_one_segment_per_pair_of_points() {
-        let ground = ground();
         let point = |t: f64, lon: f64, breaks: bool| PathPoint {
             t,
             lat: 45.005,
@@ -271,8 +280,7 @@ mod tests {
             color: [255, 0, 0, 255],
             breaks,
         };
-        let track = Track::new(
-            &ground,
+        let track = track(
             &[
                 point(0.0, 6.001, true),
                 point(1.0, 6.002, false),
@@ -318,7 +326,6 @@ mod tests {
 
     #[test]
     fn a_trail_fades_out_behind_now() {
-        let ground = ground();
         let point = |t: f64, lon: f64, breaks: bool| PathPoint {
             t,
             lat: 45.005,
@@ -330,7 +337,7 @@ mod tests {
         let path: Vec<_> = (0..10)
             .map(|i| point(f64::from(i), 6.001 + f64::from(i) * 0.0001, i == 7))
             .collect();
-        let track = Track::new(&ground, &path);
+        let track = track(&path);
         let trail = track.trail(5.5, 3.0);
         // Cut at 2.5 and 5.5, with the points between
         let times: Vec<f64> = trail.points.iter().map(|p| p.t).collect();

@@ -1,10 +1,10 @@
-//! The ground of a flight, and the tiles of land drawn around the camera, each a grid on its own
+//! The tiles of land drawn around the camera and kept along the track, each a grid on its own
 //! heights in a frame of its own. Heights are meters above the sea.
 
-use crate::geo::{Area, Local, TileId};
+use crate::geo::{Local, TileId};
 use crate::math::{self, Vec3};
 use crate::mesh::Mesh;
-use crate::terrain::{Dem, Heightmap};
+use crate::terrain::Dem;
 
 /// A vertex of the terrain
 #[repr(C)]
@@ -15,49 +15,14 @@ pub struct TerrainVertex {
     pub uv: [f32; 2],
 }
 
-/// The ground of the flight's area: the heights the track and the aircraft stand on, and the
-/// height of the takeoff, which the log's heights are above. Made once per flight, off the UI
-/// thread.
-#[derive(Debug, Clone)]
-pub struct Ground {
-    pub area: Area,
-    /// Where the aircraft took off: the place of the flight's own frame
-    pub takeoff: (f64, f64),
-    /// Meters above the sea of the land at the takeoff
-    pub base: f32,
-    pub heightmap: Heightmap,
+/// Pixels of a tile's skin a cell of its terrain covers on a side, as MapLibre's 128 cells for
+/// a tile of 512 pixels: the relief as sharp whatever the size of the tiles drawn
+pub const PIXELS_PER_CELL: u32 = 4;
+
+/// Cells of a tile's terrain on a side, for tiles of `tile_size` pixels
+pub fn cells_for(tile_size: u32) -> usize {
+    (tile_size / PIXELS_PER_CELL).clamp(1, 256) as usize
 }
-
-impl Ground {
-    pub fn new(area: Area, heightmap: Heightmap, takeoff: (f64, f64)) -> Ground {
-        let base = heightmap.height_at(takeoff.0, takeoff.1);
-        Ground {
-            area,
-            takeoff,
-            base,
-            heightmap,
-        }
-    }
-
-    /// The height of the ground at a position, above the sea
-    pub fn ground_at(&self, lat: f64, lon: f64) -> f32 {
-        self.heightmap.height_at(lat, lon)
-    }
-
-    /// The flight's own frame, around the takeoff: its track is measured in it
-    pub fn local(&self) -> Local {
-        Local::new(self.takeoff.0, self.takeoff.1)
-    }
-
-    /// Half the diagonal of the area, in meters
-    pub fn radius(&self) -> f32 {
-        let (w, h) = self.area.size();
-        ((w * w + h * h).sqrt() / 2.0) as f32
-    }
-}
-
-/// Cells of a tile's terrain on a side
-pub const CELLS: usize = 32;
 /// How deep the skirts of a tile hang, in shares of its width
 const SKIRT: f32 = 0.05;
 /// How far the skirts lean out under the next tiles, in shares of the tile's width: seen from
@@ -76,18 +41,22 @@ pub struct TileTerrain {
     /// Its frame, around its north-west corner: its vertices are meters from there, small
     /// enough to draw anywhere
     pub origin: Local,
+    /// Cells of its grid on a side
+    pub cells: usize,
     pub mesh: Mesh<TerrainVertex>,
     /// Its lowest and highest points, above the sea
     pub heights: (f32, f32),
 }
 
 impl TileTerrain {
-    pub fn new(id: TileId, dem: Option<&Dem>) -> TileTerrain {
+    /// The terrain of a tile with `cells` cells on a side
+    pub fn new(id: TileId, dem: Option<&Dem>, cells: usize) -> TileTerrain {
         let n = f64::from(1u32 << id.z);
-        let cells = CELLS as i64;
+        let size = cells;
+        let cells = size as i64;
         let origin = Local::at_world([f64::from(id.x) / n, f64::from(id.y) / n]);
         // The grid with a cell more on each side, for the normals at its edges
-        let side = CELLS + 3;
+        let side = size + 3;
         let mut grid: Vec<Vec3> = Vec::with_capacity(side * side);
         for row in -1..=cells + 1 {
             for col in -1..=cells + 1 {
@@ -109,8 +78,8 @@ impl TileTerrain {
         };
         let mut mesh = Mesh::default();
         let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
-        for row in 0..=CELLS {
-            for col in 0..=CELLS {
+        for row in 0..=size {
+            for col in 0..=size {
                 let position = at(col, row);
                 lo = lo.min(position[2]);
                 hi = hi.max(position[2]);
@@ -120,13 +89,13 @@ impl TileTerrain {
                 mesh.vertices.push(TerrainVertex {
                     position,
                     normal: math::normalize(math::cross(dx, dy)),
-                    uv: [col as f32 / CELLS as f32, row as f32 / CELLS as f32],
+                    uv: [col as f32 / size as f32, row as f32 / size as f32],
                 });
             }
         }
-        let stride = (CELLS + 1) as u32;
-        for row in 0..CELLS as u32 {
-            for col in 0..CELLS as u32 {
+        let stride = (size + 1) as u32;
+        for row in 0..size as u32 {
+            for col in 0..size as u32 {
                 let i = row * stride + col;
                 let (right, below) = (i + 1, i + stride);
                 // Counterclockwise seen from above: rows go south
@@ -135,9 +104,9 @@ impl TileTerrain {
             }
         }
         // The edge, all around, then the skirt under each of its points
-        let last = CELLS as u32;
-        let edge = edge_ring();
-        let width = math::length(math::sub(at(CELLS, 0), at(0, 0)));
+        let last = size as u32;
+        let edge = edge_ring(size);
+        let width = math::length(math::sub(at(size, 0), at(0, 0)));
         let depth = width * SKIRT + 1.0;
         let out = width * SKIRT_OUT;
         let first = mesh.vertices.len() as u32;
@@ -168,6 +137,7 @@ impl TileTerrain {
             id,
             dem: dem.map(|dem| dem.id),
             origin,
+            cells: size,
             mesh,
             heights: (lo, hi),
         }
@@ -176,12 +146,13 @@ impl TileTerrain {
     /// The height of its surface at a point of the tile, 0 to 1 from its north-west corner, as
     /// its triangles go; past its edges, as at them
     pub fn height_at_uv(&self, u: f32, v: f32) -> f32 {
-        let stride = CELLS + 1;
+        let cells = self.cells;
+        let stride = cells + 1;
         let (x, y) = (
-            (u * CELLS as f32).clamp(0.0, CELLS as f32),
-            (v * CELLS as f32).clamp(0.0, CELLS as f32),
+            (u * cells as f32).clamp(0.0, cells as f32),
+            (v * cells as f32).clamp(0.0, cells as f32),
         );
-        let (col, row) = ((x as usize).min(CELLS - 1), (y as usize).min(CELLS - 1));
+        let (col, row) = ((x as usize).min(cells - 1), (y as usize).min(cells - 1));
         let (fx, fy) = (x - col as f32, y - row as f32);
         let z = |c: usize, r: usize| self.mesh.vertices[r * stride + c].position[2];
         let (nw, ne, sw, se) = (
@@ -204,28 +175,29 @@ impl TileTerrain {
     /// side, from 0 at its west or north end to 1 at its east or south end.
     pub fn stitched(&self, sides: [Option<&dyn Fn(f32) -> f32>; 4]) -> TileTerrain {
         let mut mesh = self.mesh.clone();
-        let stride = CELLS + 1;
+        let cells = self.cells;
+        let stride = cells + 1;
         let mut moved = vec![0.0f32; stride * stride];
         for (side, height) in sides.iter().enumerate() {
             let Some(height) = height else {
                 continue;
             };
-            for k in 0..=CELLS {
+            for k in 0..=cells {
                 let (col, row) = match side {
                     0 => (k, 0),
-                    1 => (CELLS, k),
-                    2 => (k, CELLS),
+                    1 => (cells, k),
+                    2 => (k, cells),
                     _ => (0, k),
                 };
                 let i = row * stride + col;
-                let to = height(k as f32 / CELLS as f32);
+                let to = height(k as f32 / cells as f32);
                 moved[i] = to - self.mesh.vertices[i].position[2];
                 mesh.vertices[i].position[2] = to;
             }
         }
         // The skirts move with the edge they hang from
         let first = stride * stride;
-        for (k, &i) in edge_ring().iter().enumerate() {
+        for (k, &i) in edge_ring(cells).iter().enumerate() {
             mesh.vertices[first + k].position[2] += moved[i as usize];
         }
         let (lo, hi) = mesh.vertices[..first]
@@ -237,17 +209,18 @@ impl TileTerrain {
             id: self.id,
             dem: self.dem,
             origin: self.origin,
+            cells,
             mesh,
             heights: (lo, hi),
         }
     }
 }
 
-/// The points of a tile's grid on its edge, all around from its north-west corner, eastward
-/// first, back to it
-fn edge_ring() -> Vec<u32> {
-    let (last, stride) = (CELLS as u32, (CELLS + 1) as u32);
-    let mut edge: Vec<u32> = Vec::with_capacity(4 * CELLS + 1);
+/// The points of a grid of `cells` on a side on its edge, all around from its north-west
+/// corner, eastward first, back to it
+fn edge_ring(cells: usize) -> Vec<u32> {
+    let (last, stride) = (cells as u32, (cells + 1) as u32);
+    let mut edge: Vec<u32> = Vec::with_capacity(4 * cells + 1);
     edge.extend(0..last);
     edge.extend((0..last).map(|r| r * stride + last));
     edge.extend((1..=last).rev().map(|c| last * stride + c));
@@ -261,42 +234,23 @@ pub(crate) mod tests {
     use super::*;
     use crate::geo::tile_area;
 
-    pub(crate) fn ground() -> Ground {
-        let area = Area {
-            south: 45.0,
-            west: 6.0,
-            north: 45.01,
-            east: 6.01,
-        };
-        let mut map = Heightmap::flat(area, 4);
-        // A slope up to the east
-        for row in 0..map.rows {
-            for col in 0..map.cols {
-                map.heights[row * map.cols + col] = 1000.0 + col as f32 * 10.0;
-            }
-        }
-        Ground::new(area, map, (45.005, 6.0))
-    }
+    /// Cells of the tests' terrains
+    const CELLS: usize = 32;
 
-    #[test]
-    fn the_ground_is_above_the_sea_and_its_frame_at_the_takeoff() {
-        let ground = ground();
-        assert_eq!(ground.base, 1000.0);
-        assert_eq!(ground.ground_at(45.005, 6.0), 1000.0);
-        assert!(ground.ground_at(45.005, 6.01) > 1000.0);
-        assert_eq!(ground.local().position(45.005, 6.0, 12.0), [0.0, 0.0, 12.0]);
+    /// A frame where the tests' tiles are
+    pub(crate) fn local() -> Local {
+        Local::new(45.005, 6.0)
     }
 
     #[test]
     fn a_tile_of_land_is_a_grid_with_skirts_on_its_heights() {
-        let ground = ground();
         let id = TileId {
             z: 14,
             x: 8465,
             y: 5867,
         };
         // Without heights: at sea level
-        let flat = TileTerrain::new(id, None);
+        let flat = TileTerrain::new(id, None, CELLS);
         let grid = (CELLS + 1) * (CELLS + 1);
         assert_eq!(flat.mesh.vertices.len(), grid + 4 * CELLS + 1);
         assert_eq!(flat.mesh.indices.len(), CELLS * CELLS * 6 + 4 * CELLS * 6);
@@ -304,8 +258,8 @@ pub(crate) mod tests {
         assert_eq!(flat.dem, None);
         // Its corners on the tile's, its texture across it from the north-west
         let area = tile_area(id);
-        // In the flight's frame, from the tile's
-        let local = ground.local();
+        // In another frame, from the tile's
+        let local = local();
         let at = |v: TerrainVertex| local.place(&flat.origin).apply(v.position);
         let first = flat.mesh.vertices[0];
         assert_eq!(first.position[..2], [0.0, 0.0]);
@@ -344,7 +298,7 @@ pub(crate) mod tests {
             x: 8465,
             y: 5867,
         };
-        let flat = TileTerrain::new(id, None);
+        let flat = TileTerrain::new(id, None, CELLS);
         // Its surface between its points, as its triangles go
         assert_eq!(flat.height_at_uv(0.37, 0.81), 0.0);
         // Its east side on a neighbor sloping from 5 to 25 meters, north to south
@@ -359,14 +313,14 @@ pub(crate) mod tests {
         assert_eq!(stitched.heights, (0.0, 25.0));
         let grid = (CELLS + 1) * (CELLS + 1);
         let skirts = &stitched.mesh.vertices[grid..];
-        for (k, &i) in edge_ring().iter().enumerate() {
+        for (k, &i) in edge_ring(CELLS).iter().enumerate() {
             assert!(skirts[k].position[2] < stitched.mesh.vertices[i as usize].position[2]);
         }
     }
 
     #[test]
     fn neighbors_on_the_same_heights_meet_on_their_edge() {
-        let local = ground().local();
+        let local = local();
         let dem_id = TileId {
             z: 12,
             x: 2116,
@@ -398,14 +352,14 @@ pub(crate) mod tests {
                 y: dem_id.y * 4 + 1,
             },
         ]
-        .map(|id| TileTerrain::new(id, Some(&dem)));
+        .map(|id| TileTerrain::new(id, Some(&dem), CELLS));
         assert_eq!(west.dem, Some(dem_id));
         assert!(west.heights.0 < west.heights.1);
         let stride = CELLS + 1;
         for row in 0..=CELLS {
             let a = west.mesh.vertices[row * stride + CELLS];
             let b = east.mesh.vertices[row * stride];
-            // In the flight's frame, from each tile's
+            // In another frame, from each tile's
             let at = |tile: &TileTerrain, p: math::Vec3| local.place(&tile.origin).wide(p);
             let (a_at, b_at) = (at(&west, a.position), at(&east, b.position));
             assert!(math::length(math::between(a_at, b_at)) < 1e-2);

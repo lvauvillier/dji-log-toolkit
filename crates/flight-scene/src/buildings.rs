@@ -288,8 +288,8 @@ mod tests {
 
     #[test]
     fn a_building_stands_on_its_lowest_ground_with_its_walls_out() {
-        let ground = crate::land::tests::ground();
-        let height = |lat: f64, lon: f64| ground.ground_at(lat, lon);
+        // Land rising to the east
+        let height = |_: f64, lon: f64| 1000.0 + (lon - 6.0) as f32 * 1000.0;
         let site = Site {
             height: &height,
             color: &|_, _| None,
@@ -316,7 +316,7 @@ mod tests {
         assert_eq!(mesh.vertices[0].color, [200, 200, 200, 255]);
         let floor = square
             .iter()
-            .map(|&(lat, lon)| ground.ground_at(lat, lon))
+            .map(|&(lat, lon)| height(lat, lon))
             .fold(f32::INFINITY, f32::min);
         assert!((mesh.vertices[0].position[2] - (floor + 12.0)).abs() < 1e-3);
         // Out of the building: from its middle to each wall

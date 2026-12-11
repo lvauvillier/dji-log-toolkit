@@ -201,7 +201,7 @@ mod tests {
             x: 529,
             y: 366,
         };
-        let terrain = Arc::new(TileTerrain::new(tile, None));
+        let terrain = Arc::new(TileTerrain::new(tile, None, 32));
         let within = TileId {
             z: 12,
             x: 529 * 4 + 1,

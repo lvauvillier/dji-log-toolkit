@@ -1,7 +1,5 @@
 //! Tiles from their servers, natively and in the browser.
 
-use flight_scene::geo::TileId;
-
 /// Requests at once to a tile server
 pub(super) const PARALLEL: usize = 12;
 
@@ -36,41 +34,4 @@ pub(super) fn get(url: String, done: impl FnOnce(Result<Vec<u8>, Failure>) + Sen
             Err(error) => Err(Failure::Failed(error)),
         });
     });
-}
-
-/// The tiles from a server, [`PARALLEL`] at a time, in the order asked: each request starts as
-/// soon as another ends
-pub(super) async fn fetch(
-    tiles: Vec<TileId>,
-    template: &str,
-) -> Vec<(TileId, Result<Vec<u8>, Failure>)> {
-    let (sender, receiver) = async_channel::unbounded();
-    let start = |index: usize| {
-        let sender = sender.clone();
-        get(tiles[index].url(template), move |bytes| {
-            // The receiver waits for every tile
-            let _ = sender.try_send((index, bytes));
-        });
-    };
-    let mut next = tiles.len().min(PARALLEL);
-    (0..next).for_each(&start);
-    let mut results: Vec<Option<Result<Vec<u8>, Failure>>> = vec![None; tiles.len()];
-    for _ in 0..tiles.len() {
-        let Ok((index, bytes)) = receiver.recv().await else {
-            break;
-        };
-        results[index] = Some(bytes);
-        if next < tiles.len() {
-            start(next);
-            next += 1;
-        }
-    }
-    tiles
-        .iter()
-        .zip(results)
-        .map(|(id, result)| {
-            let result = result.unwrap_or_else(|| Err(Failure::Failed("no answer".to_owned())));
-            (*id, result)
-        })
-        .collect()
 }
