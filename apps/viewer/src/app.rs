@@ -16,10 +16,6 @@ use crate::key::{self, Key};
 use crate::settings::{Action, KeyState, Settings};
 use crate::{files, shell};
 
-/// Where the web build asks for keychains: a proxy to the DJI API on the page's own server
-#[cfg(target_arch = "wasm32")]
-const WEB_KEYCHAINS_ENDPOINT: &str = "/dji-api/keychains";
-
 /// What a job brings back
 pub enum Done {
     /// The file picker closed, with a file or not
@@ -27,7 +23,10 @@ pub enum Done {
     /// A dropped file, or one given at launch, was read
     Read(Result<Source, String>),
     KeyLoaded(Result<Option<Key>, String>),
-    KeySaved(Result<Key, String>),
+    /// What DJI said of a key typed, before it is kept
+    KeyChecked(String, key::Check),
+    /// The key kept, with why it couldn't be checked, or why it wasn't kept
+    KeySaved(Result<Key, String>, Option<String>),
     KeyRemoved(Result<(), String>),
     /// An export was saved, under this name, or its dialog closed
     Exported(Result<Option<String>, String>),
@@ -257,9 +256,14 @@ impl ViewerApp {
     /// What the settings window asked for
     pub fn settings_action(&mut self, action: Action) {
         match action {
-            Action::Save(value) => self
-                .jobs
-                .spawn(async move { Done::KeySaved(key::save(value).await) }),
+            Action::Save(value) => {
+                self.settings.key_checking = true;
+                self.settings.key_problem = None;
+                self.jobs.spawn(async move {
+                    let checked = key::check(&value).await;
+                    Done::KeyChecked(value, checked)
+                });
+            }
             Action::Remove => self
                 .jobs
                 .spawn(async { Done::KeyRemoved(key::remove().await) }),
@@ -294,11 +298,7 @@ impl ViewerApp {
     /// Gives the key to the session, then opens again the log that waited for it
     fn use_key(&mut self, key: Key) {
         self.key = KeyState::Set(key.stored);
-        let api = DjiApi::new(key.value);
-        // The DJI API refuses browsers (no CORS headers): the page asks its own server, which
-        // forwards. `trunk serve` does it with the proxy of Trunk.toml.
-        #[cfg(target_arch = "wasm32")]
-        let api = api.with_endpoint(WEB_KEYCHAINS_ENDPOINT);
+        let api = DjiApi::new(key.value).with_endpoint(key::ENDPOINT);
         self.viewer.session.set_keychains(Arc::new(api));
         if let Some(source) = self.waiting.take() {
             self.open(source);
@@ -399,10 +399,35 @@ impl ViewerApp {
                 Ok(None) => self.key = KeyState::Missing,
                 Err(error) => self.key = KeyState::Failed(error),
             },
-            Ok(Done::KeySaved(saved)) => match saved {
+            Ok(Done::KeyChecked(value, checked)) => {
+                self.settings.key_checking = false;
+                let unchecked = match checked {
+                    key::Check::Accepted => None,
+                    key::Check::Refused => {
+                        self.settings.key_problem = Some("DJI refused this key.".to_owned());
+                        return;
+                    }
+                    // Kept all the same: offline, the key can't be checked, but may be right
+                    key::Check::Unknown(why) => Some(why),
+                };
+                self.jobs
+                    .spawn(async move { Done::KeySaved(key::save(value).await, unchecked) });
+            }
+            Ok(Done::KeySaved(saved, unchecked)) => match saved {
                 Ok(key) => {
-                    self.viewer
-                        .toast(format!("The key is kept in {}.", key.stored), Tone::Neutral);
+                    match unchecked {
+                        Some(why) => self.viewer.toast(
+                            format!(
+                                "The key is kept in {}, but couldn't be checked: {why}.",
+                                key.stored
+                            ),
+                            Tone::Warning,
+                        ),
+                        None => self
+                            .viewer
+                            .toast(format!("The key is kept in {}.", key.stored), Tone::Neutral),
+                    }
+                    self.settings.draft.clear();
                     self.settings.open = false;
                     self.settings.note = None;
                     self.use_key(key);

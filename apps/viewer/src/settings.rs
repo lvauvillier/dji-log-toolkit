@@ -59,6 +59,10 @@ pub struct Settings {
     pub page: Page,
     /// The key being typed
     pub draft: String,
+    /// Whether DJI is asked about the key typed, before it is kept
+    pub key_checking: bool,
+    /// Why the key typed wasn't kept
+    pub key_problem: Option<String>,
     /// Why the window opened: a log waiting for its keys
     pub note: Option<String>,
     /// The Mapbox token, kept between launches: the map is Mapbox's with it, the viewer's own
@@ -193,9 +197,6 @@ pub fn ui(settings: &mut Settings, values: Values<'_>, ctx: &egui::Context) -> O
     if response.should_close() {
         settings.open = false;
         settings.note = None;
-    }
-    if action.is_some() {
-        settings.draft.clear();
     }
     action
 }
@@ -445,15 +446,33 @@ fn key_page(ui: &mut Ui, settings: &mut Settings, key: &KeyState, busy: bool) ->
                 .margin(Margin::symmetric(10, 7))
                 .desired_width(f32::INFINITY),
         );
+        if input.changed() {
+            settings.key_problem = None;
+        }
         let typed = key::clean(&settings.draft);
         let submitted = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         ui.add_space(6.0);
-        status(ui, key);
+        match &settings.key_problem {
+            Some(problem) => {
+                ui.label(
+                    egui::RichText::new(problem)
+                        .font(theme::body(12.0))
+                        .color(theme::error()),
+                );
+            }
+            None => status(ui, key),
+        }
         ui.add_space(12.0);
         ui.horizontal(|ui| {
-            ui.add_enabled_ui(typed.is_some() && !busy, |ui| {
-                if widgets::button(ui, Kind::Primary, None, "Save the key").clicked() || submitted {
-                    action = typed.clone().map(Action::Save);
+            let ready = typed.is_some() && !busy && !settings.key_checking;
+            let label = if settings.key_checking {
+                "Checking…"
+            } else {
+                "Save the key"
+            };
+            ui.add_enabled_ui(ready, |ui| {
+                if widgets::button(ui, Kind::Primary, None, label).clicked() || submitted {
+                    action = typed.clone().filter(|_| ready).map(Action::Save);
                 }
             });
             let removable = matches!(key, KeyState::Set(Stored::Keychain | Stored::Browser));

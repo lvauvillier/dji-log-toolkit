@@ -5,10 +5,28 @@
 //! A debug build keeps it in a file only the user can read instead: each build is a new binary,
 //! which macOS's keychain would ask the user to allow again on every run.
 //!
-//! The key goes from here to the session's keychain provider, nowhere else: never in a command,
-//! a log or a message.
+//! The key goes from here to the session's keychain provider, and to DJI to check it before it
+//! is kept, nowhere else: never in a command, a log or a message.
 
 use std::fmt;
+use std::time::Duration;
+
+/// Where the keys of a log are asked for. The DJI API sends no CORS headers, so browsers refuse
+/// its answers: the web build asks its own server, which forwards (`trunk serve` does it with the
+/// proxy of Trunk.toml).
+#[cfg(not(target_arch = "wasm32"))]
+pub const ENDPOINT: &str = "https://dev.dji.com/openapi/v1/flight-records/keychains";
+#[cfg(target_arch = "wasm32")]
+pub const ENDPOINT: &str = "/dji-api/keychains";
+
+/// What DJI said of a key
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Check {
+    Accepted,
+    Refused,
+    /// DJI gave no answer about the key: why
+    Unknown(String),
+}
 
 /// Where the key came from
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -247,6 +265,32 @@ pub async fn load_from_environment() -> Result<Option<Key>, String> {
     Ok(store::from_environment())
 }
 
+/// Asks DJI for no keys with a key: DJI looks at the key before the request, refusing a wrong one
+/// with a 403, and answers an empty request otherwise (with an error about it, of no matter here)
+pub async fn check(value: &str) -> Check {
+    let mut request = ehttp::Request::post(ENDPOINT, b"{}".to_vec());
+    request.headers.insert("Content-Type", "application/json");
+    request.headers.insert("Api-Key", value);
+    request.timeout = Some(Duration::from_secs(15));
+    match ehttp::fetch_async(request).await {
+        Ok(response) => verdict(response.status, &response.bytes),
+        Err(_) => Check::Unknown("DJI can't be reached".to_owned()),
+    }
+}
+
+/// A 403 refuses the key only with DJI's own answer: an empty one comes from a relay that DJI
+/// turned away, before it looked at the key
+fn verdict(status: u16, body: &[u8]) -> Check {
+    let code = serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|answer| answer["result"]["code"].as_u64());
+    match (status, code) {
+        (403, Some(403)) => Check::Refused,
+        (200, Some(_)) => Check::Accepted,
+        _ => Check::Unknown(format!("DJI answered {status}")),
+    }
+}
+
 pub async fn save(value: String) -> Result<Key, String> {
     let stored = store::save(&value)?;
     Ok(Key { value, stored })
@@ -264,6 +308,17 @@ mod tests {
     fn a_blank_key_is_no_key() {
         assert_eq!(clean("  "), None);
         assert_eq!(clean(" abc \n").as_deref(), Some("abc"));
+    }
+
+    #[test]
+    fn dji_refuses_a_wrong_key_with_its_own_answer() {
+        let refused = br#"{"result":{"code":403,"msg":"invalid open_api app_key"}}"#;
+        assert_eq!(verdict(403, refused), Check::Refused);
+        let accepted = br#"{"result":{"code":2,"msg":"invalid version"}}"#;
+        assert_eq!(verdict(200, accepted), Check::Accepted);
+        // A relay turned away by DJI says nothing of the key
+        assert!(matches!(verdict(403, b""), Check::Unknown(_)));
+        assert!(matches!(verdict(502, b"Bad Gateway"), Check::Unknown(_)));
     }
 
     #[test]
