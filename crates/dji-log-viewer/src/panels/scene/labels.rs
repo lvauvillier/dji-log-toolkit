@@ -18,9 +18,9 @@ use std::collections::HashMap;
 
 use egui::{Align2, Color32, FontId, Pos2, Rect};
 use flight_scene::geo::{mercator_inverse, Local, TileId};
+use flight_scene::globe::Globe;
 use flight_scene::vector::drawing::{Label, LabelKind};
 use flight_scene::vector::style::Palette;
-use flight_scene::globe::Globe;
 use flight_scene::OrbitCamera;
 
 /// Points kept clear around a name of the map

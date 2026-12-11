@@ -46,9 +46,9 @@ impl Moves {
         if moves.len() < 2 {
             return None;
         }
-        let moved = moves[1..]
-            .iter()
-            .fold([0.0f32; 2], |sum, (_, delta)| [sum[0] + delta[0], sum[1] + delta[1]]);
+        let moved = moves[1..].iter().fold([0.0f32; 2], |sum, (_, delta)| {
+            [sum[0] + delta[0], sum[1] + delta[1]]
+        });
         let length = moved[0].hypot(moved[1]);
         let seconds = (now - moves[0].0) as f32;
         if length <= 0.0 || seconds <= 0.0 {
@@ -170,7 +170,11 @@ mod tests {
             moves.record(f64::from(k) / 60.0, [0.0, -200.0]);
         }
         let tilted = moves.release(20.0 / 60.0, 100.0).unwrap();
-        assert!((tilted.offset[1] + 75.0).abs() < 1e-3, "{:?}", tilted.offset);
+        assert!(
+            (tilted.offset[1] + 75.0).abs() < 1e-3,
+            "{:?}",
+            tilted.offset
+        );
     }
 
     #[test]

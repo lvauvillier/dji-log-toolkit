@@ -31,7 +31,7 @@ const MAP_TILES_KEPT: usize = 512;
 const DEMS_KEPT: usize = 128;
 const TERRAINS_KEPT: usize = 384;
 const STITCHED_KEPT: usize = 384;
-const BUILDINGS_KEPT: usize = 128;
+const BUILDINGS_KEPT: usize = 256;
 /// Zooms the map goes past the last of its vector tiles: drawn from them, it stays sharp
 const PAST: u8 = 5;
 /// The size and last zoom of the tiles of a land with nothing on it
@@ -40,8 +40,8 @@ const BARE: (u32, u8) = (256, 16);
 const WALLS: [u8; 4] = [0xe2, 0xde, 0xd6, 0xff];
 /// The meters around the camera's target the buildings stand in, from the camera's distance,
 /// the most tiles of them, and those built at once
-const BUILDINGS_REACH: (f32, f32, f32) = (3.0, 800.0, 5000.0);
-const BUILDING_TILES: usize = 96;
+const BUILDINGS_REACH: (f32, f32, f32) = (3.0, 800.0, 8000.0);
+const BUILDING_TILES: usize = 192;
 const BUILDING_JOBS: usize = 4;
 /// The zoom of the tiles of land kept along the track, whatever the view, and the cells of their
 /// terrain on a side, as a tile of 512 pixels: they hold the track's heights where the view

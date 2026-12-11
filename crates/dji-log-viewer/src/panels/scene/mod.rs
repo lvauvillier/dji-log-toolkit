@@ -166,6 +166,10 @@ impl Fly {
 
 /// Seconds the buildings take to rise from the ground, or to sink into it
 const RISE: f32 = 0.8;
+/// The meters per point at the target beyond which the buildings are specks, sunk and not
+/// fetched: about the zoom 13 of web maps in middle latitudes, 3.8 km away in a view 640 points
+/// high, looking straight down
+const BUILDINGS_SCALE: f32 = 5.0;
 
 /// How far the buildings have risen, from how far into their rise they are: fast, then slowing
 /// down to their heights
@@ -186,6 +190,8 @@ pub struct SceneView {
     /// since they were hidden, from 0 to 1
     pub show_buildings: bool,
     risen: f32,
+    /// Whether the view is near enough for the buildings, as last drawn
+    buildings_near: bool,
     /// What the land is painted with
     pub basemap: Basemap,
     /// The tiles of the land around the camera, and its buildings, each with how far it has
@@ -264,6 +270,7 @@ impl SceneView {
             vector,
             show_buildings: true,
             risen: 1.0,
+            buildings_near: true,
             basemap: Basemap::default(),
             store: Store::new(ctx),
             opened: None,
@@ -468,7 +475,16 @@ impl SceneView {
     fn is_moving(&self) -> bool {
         let up = self.buildings_up();
         let target = if up { 1.0 } else { 0.0 };
-        self.risen != target || up && self.store.standing().any(|built| built.risen < 1.0)
+        self.risen != target
+            || up
+                && self.store.standing().any(|built| {
+                    // Rising near, sinking from too high
+                    if self.buildings_near {
+                        built.risen < 1.0
+                    } else {
+                        built.risen > 0.0
+                    }
+                })
     }
 
     /// Back to the view of the whole track, in 2D or tilted as it was, the camera free again:
@@ -933,13 +949,17 @@ fn draw(
         1.0 - flatness(camera.pitch)
     };
 
+    // Seen from too high, the buildings are specks: they sink, and none is fetched. Those
+    // built are kept, to rise again as the view comes near
+    view.buildings_near = camera.meters_per_point(size.y) <= BUILDINGS_SCALE;
     // The buildings rise as they come and as they are shown, and sink as they are hidden
     if view.is_moving() {
         let step = ui.input(|i| i.stable_dt).min(0.1) / RISE;
         let target = if view.buildings_up() { 1.0 } else { 0.0 };
         view.risen += (target - view.risen).clamp(-step, step);
+        let towards = if view.buildings_near { step } else { -step };
         for built in view.store.standing_mut() {
-            built.risen = (built.risen + step).min(1.0);
+            built.risen = (built.risen + towards).clamp(0.0, 1.0);
         }
         ui.ctx().request_repaint();
     }
@@ -980,7 +1000,7 @@ fn draw(
         globe: globe.transition,
     };
     let land = view.store.land(&sight, &sources);
-    if let (Some(vector), true) = (&view.vector, view.show_buildings) {
+    if let (Some(vector), true) = (&view.vector, view.show_buildings && view.buildings_near) {
         view.store
             .raise(&local, &camera, vector, view.elevation.as_ref());
     }
