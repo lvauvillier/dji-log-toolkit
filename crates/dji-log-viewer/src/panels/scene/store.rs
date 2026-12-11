@@ -281,7 +281,10 @@ impl Store {
                 }
             }
             match sources.skin {
-                Skin::Imagery(server) => self.request(Kind::Imagery, id, server, now),
+                Skin::Imagery(server) => {
+                    let had = self.nearest_had(Kind::Imagery, id);
+                    self.request(Kind::Imagery, had, server, now);
+                }
                 Skin::Map(server, ..) => {
                     self.request(Kind::Vector, source(id, server), server, now)
                 }
@@ -871,6 +874,21 @@ impl Store {
         }
     }
 
+    /// A tile, or where the server hasn't it, its nearest ancestor not known to be missing: what
+    /// is drawn in its place. Asked for in its stead, else a camera that came down at once, past
+    /// the zooms between, would show the much coarser tile it left from (imagery that stops a
+    /// zoom or two short of the view, as the rural land often does)
+    fn nearest_had(&self, kind: Kind, id: TileId) -> TileId {
+        let mut at = id;
+        while self.missing.contains(&(kind, at)) {
+            match at.parent() {
+                Some(parent) => at = parent,
+                None => break,
+            }
+        }
+        at
+    }
+
     /// Asks for a tile unless it is there, on its way, missing or waiting to be asked again
     fn request(&mut self, kind: Kind, id: TileId, server: &TileServer, now: f64) {
         let key = (kind, id);
@@ -1046,6 +1064,22 @@ mod tests {
         forget(&mut tiles, 4, 7);
         assert_eq!(tiles.len(), 6);
         assert!((0..6).all(|x| tiles.contains_key(&id(x))));
+    }
+
+    #[test]
+    fn a_tile_the_server_has_not_is_asked_for_as_its_nearest_ancestor() {
+        let mut store = Store::new(&egui::Context::default());
+        let id = TileId {
+            z: 19,
+            x: 270000,
+            y: 180000,
+        };
+        assert_eq!(store.nearest_had(Kind::Imagery, id), id);
+        store.missing.insert((Kind::Imagery, id));
+        store.missing.insert((Kind::Imagery, ancestor(id, 18)));
+        assert_eq!(store.nearest_had(Kind::Imagery, id), ancestor(id, 17));
+        // Another kind's missing tiles don't count
+        assert_eq!(store.nearest_had(Kind::Elevation, id), id);
     }
 
     #[test]
