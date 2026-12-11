@@ -61,9 +61,21 @@ fn gamma(rgb: vec3<f32>) -> vec3<f32> {
 // Where a vertex of a draw is, from the eye: its frame's place and scale in `model`. The one
 // place a vertex is projected: Web Mercator in meters at the camera's scale today; a globe
 // would turn it onto its sphere here.
-fn place(position: vec3<f32>) -> vec4<f32> {
+fn place(at: vec3<f32>) -> vec4<f32> {
+    var position = at;
+    if (u.origin.w < 0.5) {
+        return u.model * vec4<f32>(position, 1.0);
+    }
+    // Past the world's square, the caps over the poles: on the globe only, out from the edge
+    // of the square as the view turns into it, from half way
+    var y = u.origin.y - position.y * u.origin.z;
+    if (y < 0.0 || y > 1.0) {
+        let edge = clamp(y, 0.0, 1.0);
+        y = edge + (y - edge) * smoothstep(0.5, 1.0, u.globe.x);
+        position.y = (u.origin.y - y) / u.origin.z;
+    }
     let flat = u.model * vec4<f32>(position, 1.0);
-    if (u.globe.x <= 0.0 || u.origin.w < 0.5) {
+    if (u.globe.x <= 0.0) {
         return flat;
     }
     // On the globe, as MapLibre's: the vertex on the world's square, then on the sphere in the
@@ -71,7 +83,6 @@ fn place(position: vec3<f32>) -> vec4<f32> {
     // latitude from `exp` alone, as `atan` and `sin` are off by hundreds of meters on some GPUs.
     let pi = 3.14159265;
     let x = u.origin.x + position.x * u.origin.z;
-    let y = u.origin.y - position.y * u.origin.z;
     let t = exp(pi - y * 2.0 * pi);
     let sin_lat = (t * t - 1.0) / (t * t + 1.0);
     let cos_lat = 2.0 * t / (t * t + 1.0);

@@ -284,15 +284,44 @@ pub fn choose(
             .collect();
         // The tiles of the first zooms are as wide as the globe: always in the view
         let wide = id.z <= 2 && globe.transition > 0.0;
+        // At the top or the bottom of the world's square, on the globe, its cap up to the pole
+        // as well: in the view while the tile itself is out of it
+        let last = (1u32 << id.z) - 1;
+        // as the land draws it: out from the edge of the square as the view turns into it,
+        // from half way
+        let t = ((f64::from(globe.transition) - 0.5) / 0.5).clamp(0.0, 1.0);
+        let out = t * t * (3.0 - 2.0 * t);
+        let pole = match id.y {
+            _ if out <= 0.0 => None,
+            0 => Some(-out),
+            y if y == last => Some(1.0 + out),
+            _ => None,
+        };
+        let cap: Vec<DVec3> = pole
+            .into_iter()
+            .flat_map(|pole| {
+                let [x0, _] = sight.local.to_world(west, mid.1);
+                let [x1, _] = sight.local.to_world(east, mid.1);
+                [x0, (x0 + x1) / 2.0, x1].map(|x| {
+                    let [east, north] = sight.local.from_world([x, pole]);
+                    [east, north, f64::from(lo)]
+                })
+            })
+            .collect();
         // On the far side of the globe, past its horizon
-        if !wide && !points.iter().any(|&p| globe.faces(camera, p)) {
+        if !wide && !points.iter().chain(&cap).any(|&p| globe.faces(camera, p)) {
             return None;
         }
         let corners: Vec<Vec3> = points
             .iter()
             .map(|&p| math::between(eye, globe.bend(p)))
             .collect();
-        if !wide && !in_view(&view_proj, &corners) {
+        let seen: Vec<Vec3> = cap
+            .iter()
+            .map(|&p| math::between(eye, globe.bend(p)))
+            .chain(corners.iter().copied())
+            .collect();
+        if !wide && !in_view(&view_proj, &seen) {
             return None;
         }
         // From the eye to the nearest point of the tile's box; on the globe, to the nearest of
@@ -307,7 +336,14 @@ pub fn choose(
             .map(|&c| math::length(c))
             .fold(math::length(math::between(eye, globe.bend(nearest))), f32::min)
             .max(0.1);
-        let pixel = (east - west) as f32 / tile_size as f32;
+        // Its meters in the view's frame, those of Mercator at the view's latitude; on the
+        // globe, its own at its side nearest the equator, as wide as the sphere has it: a tile
+        // toward the equator from a view near a pole is many times wider than Mercator says
+        let n = f64::from(1u32 << id.z);
+        let equator = 0.5f64.clamp(f64::from(id.y) / n, f64::from(id.y + 1) / n);
+        let own = Local::at_world([0.0, equator]).meters() / sight.local.meters();
+        let scale = 1.0 + (own - 1.0) * f64::from(globe.transition);
+        let pixel = ((east - west) * scale) as f32 / tile_size as f32;
         Some(Measured {
             id,
             on_screen: pixel / (distance * per_meter),
@@ -524,6 +560,56 @@ mod tests {
             );
             assert!(!chosen.draw.is_empty(), "{distance}");
         }
+    }
+
+    #[test]
+    fn on_the_globe_from_near_a_pole_the_land_is_as_sharp_as_from_elsewhere() {
+        // The whole globe seen from straight above: from a place at 40°, and from one near
+        // the pole, where Mercator's meters are many times smaller than the land's
+        let deepest = |lat: f64| {
+            let local = Local::new(lat, 0.0);
+            let camera = OrbitCamera::top([0.0; 3], 14_000_000.0);
+            let chosen = choose(
+                &Sight {
+                    reach: 1e9,
+                    globe: 1.0,
+                    ..sight(&camera, &local)
+                },
+                256,
+                19,
+                |_| true,
+                |_| Some((0.0, 0.0)),
+            );
+            chosen.draw.iter().map(|piece| piece.clip.z).max().unwrap()
+        };
+        let (mid, pole) = (deepest(40.0), deepest(84.0));
+        assert!(pole + 1 >= mid, "{pole} {mid}");
+    }
+
+    #[test]
+    fn on_the_globe_with_the_pole_in_view_the_caps_of_the_tiles_out_of_it_are_drawn() {
+        // Over 84° north, the pole in the view: all the way round it, the tiles of the top row
+        // whose caps meet there, those out of the view as well
+        let local = Local::new(84.0, 0.0);
+        let camera = OrbitCamera::top([0.0; 3], 2_000_000.0);
+        let chosen = choose(
+            &Sight {
+                reach: 1e9,
+                globe: 1.0,
+                ..sight(&camera, &local)
+            },
+            256,
+            19,
+            |_| true,
+            |_| Some((0.0, 0.0)),
+        );
+        let around: f64 = chosen
+            .draw
+            .iter()
+            .filter(|piece| piece.clip.y == 0)
+            .map(|piece| 1.0 / f64::from(1u32 << piece.clip.z))
+            .sum();
+        assert!((around - 1.0).abs() < 1e-9, "{around} of the way round");
     }
 
     #[test]

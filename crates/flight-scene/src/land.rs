@@ -29,6 +29,11 @@ const SKIRT: f32 = 0.05;
 /// straight above, they fill the cracks between tiles of other zooms, a pixel or so wide
 const SKIRT_OUT: f32 = 0.004;
 
+/// The places of the world's square the cap over a pole goes up to, north of its first row of
+/// tiles: about a degree of latitude apart from 85° to the pole, as the sphere has them. The
+/// south cap goes as far south of the last row.
+const CAP: [f64; 6] = [0.03, 0.07, 0.13, 0.22, 0.4, 1.0];
+
 /// The terrain of a tile of the land, in a frame of its own: a grid on the heights of an
 /// elevation tile, its own or one of a lower zoom that holds it, with skirts hanging from its
 /// edges, as MapLibre's, that hide the cracks along its neighbors of other zooms. Its texture
@@ -134,6 +139,44 @@ impl TileTerrain {
             let (a, b) = (pair[0], pair[1]);
             let (a_low, b_low) = (first + k as u32, first + k as u32 + 1);
             mesh.indices.extend([a, a_low, b, b, a_low, b_low]);
+        }
+        // On the first or the last row, the cap over the pole, as MapLibre's globe has: its
+        // edge on to the pole, its texture's edge drawn out over it. Past the world's square,
+        // the shaders draw it on the globe only.
+        for (on, row, toward) in [(id.y == 0, 0, -1.0), (id.y + 1 == n as u32, size, 1.0)] {
+            if !on {
+                continue;
+            }
+            let edge_world = if row == 0 {
+                f64::from(id.y) / n
+            } else {
+                f64::from(id.y + 1) / n
+            };
+            let first = mesh.vertices.len() as u32;
+            for (k, &beyond) in [0.0].iter().chain(CAP.iter()).enumerate() {
+                for col in 0..=size {
+                    let mut vertex = mesh.vertices[row * (size + 1) + col];
+                    if k > 0 {
+                        let world_y = edge_world + toward * beyond;
+                        vertex.position[1] = origin.from_world([0.0, world_y])[1] as f32;
+                    }
+                    mesh.vertices.push(vertex);
+                }
+            }
+            for k in 0..CAP.len() as u32 {
+                for col in 0..size as u32 {
+                    let i = first + k * stride + col;
+                    let (right, beyond) = (i + 1, i + stride);
+                    // Counterclockwise seen from above, as the grid
+                    if row == 0 {
+                        mesh.indices
+                            .extend([i, right, beyond, right, beyond + 1, beyond]);
+                    } else {
+                        mesh.indices
+                            .extend([i, beyond, right, right, beyond, beyond + 1]);
+                    }
+                }
+            }
         }
         TileTerrain {
             id,

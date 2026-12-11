@@ -232,7 +232,10 @@ impl OrbitCamera {
                 return None;
             }
             before = t;
-            t = (t + (gap * 0.5).max(self.distance * 0.002).max(0.25)).min(far);
+            // Half the way down to the land, never more than a quarter of the distance to the
+            // target: over no land, as under the eye where it isn't there, the gap is endless
+            let step = (gap * 0.5).min(self.distance * 0.25);
+            t = (t + step.max(self.distance * 0.002).max(0.25)).min(far);
         }
         None
     }
@@ -438,5 +441,23 @@ mod tests {
         let up = level.ray([800.0, 0.0], size);
         assert!(up[2] > 0.0);
         assert!(level.hit(up, |_| 0.0).is_none());
+    }
+
+    #[test]
+    fn the_land_is_met_past_where_it_isnt_there() {
+        // The land there only around the target, as the tiles of the view come: under the eye
+        // and far beyond, none yet. The way goes on to it, not past it
+        let mut camera = OrbitCamera::fit([0.0, 0.0, 0.0], 5000.0);
+        camera.pitch = 0.6;
+        let ground = |p: Vec3| {
+            if p[1].abs() < 2000.0 {
+                0.0
+            } else {
+                f32::NEG_INFINITY
+            }
+        };
+        let middle = camera.ray([800.0, 500.0], [1600.0, 1000.0]);
+        let met = camera.hit(middle, ground).unwrap();
+        assert!(met.iter().all(|v| v.abs() < 1.0), "{met:?}");
     }
 }

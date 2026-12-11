@@ -92,6 +92,12 @@ const FLY: f64 = 1.2;
 const SWITCH: f64 = 0.9;
 /// Seconds a step of the zoom buttons takes
 const STEP: f64 = 0.3;
+/// How long the wheel or a pinch stops for, in seconds, before its next step starts another
+/// zoom, as MapLibre's wheel
+const ZOOM_END: f64 = 0.2;
+/// How high the land under the pointer may be, as a share of the eye's height over the target,
+/// for a zoom to keep its height: higher, the level of the target, as MapLibre's
+const ZOOM_HIGHEST: f32 = 0.9;
 
 /// How flat the scene is drawn for a tilt: 0 as it stands, 1 from the top, as a 2D map
 fn flatness(pitch: f32) -> f32 {
@@ -200,6 +206,18 @@ pub struct SceneView {
     /// In the FPV, how far a drag turned the view from the aircraft's camera, right and down,
     /// in radians: back to none once let go
     look: [f32; 2],
+    /// While the wheel or a pinch zooms: the height of the land it zooms toward
+    zooming: Option<Zooming>,
+}
+
+/// A zoom of the wheel or a pinch, from its first step until it stops for [`ZOOM_END`]
+#[derive(Debug, Clone, Copy)]
+struct Zooming {
+    /// When its last step was, in seconds
+    last: f64,
+    /// The height of the land under the pointer at its first step, where it was there: the
+    /// level each step finds the place under the pointer at, as MapLibre's terrain gestures
+    height: Option<f32>,
 }
 
 impl SceneView {
@@ -238,6 +256,7 @@ impl SceneView {
             switch: None,
             outside: 1.0,
             look: [0.0; 2],
+            zooming: None,
             local: Local::default(),
         }
     }
@@ -621,34 +640,23 @@ fn draw(
         let factor = (-scroll * 0.002).exp() / pinch;
         if factor != 1.0 {
             // Toward the land under the pointer, as web maps zoom; locked on the aircraft,
-            // toward it; on the globe, toward the middle of the view, where the globe and the
-            // flat land under the pointer differ
-            let view_size = [size.x, size.y];
-            let flat = globe::transition(&local, camera.meters_per_point(size.y)) <= 0.0;
-            let anchor = response.hover_pos().filter(|_| free && flat).and_then(|pointer| {
-                // From the view as shown, tilted over the land where it holds it
-                let mut seen = *camera;
-                seen.keep_above(land_at, CLEARANCE);
-                let at = pointer - rect.min;
-                seen.hit(seen.ray([at.x, at.y], view_size), land_at)
-            });
-            match anchor {
-                Some(anchor) => {
-                    camera.zoom_at(factor, limits, anchor);
-                    // The target back on the land in the middle of the view, the eye where
-                    // it is: the view doesn't move, and the camera turns around the land
-                    let middle = camera.ray([size.x / 2.0, size.y / 2.0], view_size);
-                    if let Some(on_land) = camera.hit(middle, land_at) {
-                        let eye = camera.eye();
-                        let distance = math::length(math::between(eye, on_land));
-                        if (limits.0..=limits.1).contains(&distance) {
-                            camera.target = on_land;
-                            camera.distance = distance;
-                        }
-                    }
-                }
-                None => camera.zoom(factor, limits),
-            }
+            // toward it
+            let pointer = response.hover_pos().filter(|_| free).map(|at| at - rect.min);
+            let pointer = pointer.map(|at| [at.x, at.y]);
+            let now = ui.input(|i| i.time);
+            let zooming = view.zooming.filter(|zooming| now - zooming.last <= ZOOM_END);
+            let size = [size.x, size.y];
+            let height = zoom_view(
+                camera,
+                factor,
+                limits,
+                pointer,
+                size,
+                &local,
+                &land_under,
+                zooming.map(|zooming| zooming.height),
+            );
+            view.zooming = Some(Zooming { last: now, height });
         }
     }
     // The whole track, in the free camera only: the others stay on the aircraft until the user
@@ -996,6 +1004,85 @@ fn draw(
     None
 }
 
+/// Zooms a camera by `factor`, within `limits`, on a view `size` points wide and high: toward
+/// the land under `pointer`, as web maps zoom, else toward the middle of the view. `land_under`
+/// gives the height of the land at a point east and north in `local`, where it is there. As
+/// MapLibre's, a zoom keeps the height of the land it started toward, `held` from its last
+/// step, and gives it for its next: each step finds the place under the pointer at that level,
+/// so that the land coming in under it as the zoom goes doesn't change where it zooms to.
+#[allow(clippy::too_many_arguments)]
+fn zoom_view(
+    camera: &mut OrbitCamera,
+    factor: f32,
+    limits: (f32, f32),
+    pointer: Option<[f32; 2]>,
+    view_size: [f32; 2],
+    local: &Local,
+    land_under: &impl Fn(f64, f64) -> Option<f32>,
+    held: Option<Option<f32>>,
+) -> Option<f32> {
+    // Where the land isn't there yet, nothing stands in the way
+    let land_at = |point: [f32; 3]| {
+        land_under(f64::from(point[0]), f64::from(point[1])).unwrap_or(f32::NEG_INFINITY)
+    };
+    let flat = globe::transition(local, camera.meters_per_point(view_size[1])) <= 0.0;
+    // On the globe, the land under the pointer as the globe is drawn, the camera tilted as
+    // shown, at the target's height
+    if let (Some(at), false) = (pointer, flat) {
+        let shown = |camera: &OrbitCamera| {
+            let mut seen = *camera;
+            let kept = globe::tilt_shown(local, seen.distance, view_size);
+            seen.pitch = TOP - (TOP - seen.pitch).max(0.0) * kept;
+            seen
+        };
+        globe::zoom_toward(camera, factor, limits, at, view_size, local, shown);
+        return held.flatten();
+    }
+    // Where the land isn't there yet, as zooming out shows more of it, at the target's height:
+    // over none, a way from the eye would meet the first tile there under its land, and take
+    // its edge for the land
+    let level = camera.target[2] as f32;
+    let ground = |point: [f32; 3]| {
+        land_under(f64::from(point[0]), f64::from(point[1])).unwrap_or(level)
+    };
+    // From the view as shown, tilted over the land where it holds it
+    let mut seen = *camera;
+    seen.keep_above(land_at, CLEARANCE);
+    let way = pointer.map(|at| seen.ray(at, view_size));
+    // The height of the land under the pointer, at the zoom's first step: none where it isn't
+    // there yet
+    let height = held.unwrap_or_else(|| {
+        let place = seen.hit(way?, ground)?;
+        land_under(place[0], place[1]).map(|_| place[2] as f32)
+    });
+    // That level, where it is lower than most of the way up to the eye: else the target's
+    let eye = seen.eye();
+    let level = height
+        .filter(|&height| height - level < ZOOM_HIGHEST * (eye[2] as f32 - level))
+        .unwrap_or(level);
+    let anchor = way.and_then(|way| {
+        let along = (f64::from(level) - eye[2]) / f64::from(way[2]);
+        (along > 0.0).then(|| [0, 1, 2].map(|k| eye[k] + f64::from(way[k]) * along))
+    });
+    let Some(anchor) = anchor else {
+        camera.zoom(factor, limits);
+        return height;
+    };
+    camera.zoom_at(factor, limits, anchor);
+    // The target back on the land in the middle of the view, the eye where it is: the view
+    // doesn't move, and the camera turns around the land
+    let middle = camera.ray([view_size[0] / 2.0, view_size[1] / 2.0], view_size);
+    if let Some(on_land) = camera.hit(middle, ground) {
+        let eye = camera.eye();
+        let distance = math::length(math::between(eye, on_land));
+        if (limits.0..=limits.1).contains(&distance) {
+            camera.target = on_land;
+            camera.distance = distance;
+        }
+    }
+    height
+}
+
 /// The two distances from the camera's target between which the land fades into the
 /// background: farther as the camera goes up, never nearer than the horizon the eye sees, so
 /// that the air fades the land, not the end of it
@@ -1185,5 +1272,49 @@ mod tests {
         view.mode = MapCamera::Follow;
         view.glide_flat(true);
         assert_eq!(view.mode, MapCamera::Follow);
+    }
+
+    /// A tilted camera 2 km from a target 100 m up, close up, and a zoom toward a point low on
+    /// the view: where the place at `height` under the pointer is on the view after a step
+    fn zoomed(
+        land: impl Fn(f64, f64) -> Option<f32>,
+        held: Option<Option<f32>>,
+        height: f32,
+    ) -> (Option<f32>, f32) {
+        let local = Local::new(45.0, 6.0);
+        let size = [1600.0, 1000.0];
+        let pointer = [500.0, 800.0];
+        let mut camera = OrbitCamera::top([0.0, 0.0, 100.0], 2000.0);
+        camera.pitch = 0.6;
+        // The place under the pointer at that height, before
+        let eye = camera.eye();
+        let way = camera.ray(pointer, size);
+        let along = (f64::from(height) - eye[2]) / f64::from(way[2]);
+        let place = [0, 1, 2].map(|k| (eye[k] + f64::from(way[k]) * along) as f32);
+        let kept = zoom_view(&mut camera, 0.8, (1.0, 1e7), Some(pointer), size, &local, &land, held);
+        let seen = camera.project(place, size).unwrap();
+        (kept, (seen[0] - pointer[0]).hypot(seen[1] - pointer[1]))
+    }
+
+    #[test]
+    fn a_zoom_keeps_the_height_of_the_land_it_started_toward() {
+        // Its first step over land 300 m up: the place there stays under the pointer
+        let (kept, off) = zoomed(|_, _| Some(300.0), None, 300.0);
+        assert_eq!(kept, Some(300.0));
+        assert!(off < 0.5, "{off} points off");
+        // A later step, finer land come in at 120 m: still the place at 300 m
+        let (kept, off) = zoomed(|_, _| Some(120.0), Some(kept), 300.0);
+        assert_eq!(kept, Some(300.0));
+        assert!(off < 0.5, "{off} points off");
+    }
+
+    #[test]
+    fn a_zoom_over_land_not_there_yet_goes_toward_the_target_s_level() {
+        let (kept, off) = zoomed(|_, _| None, None, 100.0);
+        assert_eq!(kept, None);
+        assert!(off < 0.5, "{off} points off");
+        // Land nearly as high as the eye, 1229 m up: the target's level too
+        let (_, off) = zoomed(|_, _| Some(1150.0), Some(Some(1150.0)), 100.0);
+        assert!(off < 0.5, "{off} points off");
     }
 }
