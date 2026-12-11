@@ -880,6 +880,7 @@ fn draw(
     let globe = Globe {
         local,
         transition: globe::transition(&local, camera.meters_per_point(size.y)),
+        at: [camera.target[0], camera.target[1]],
     };
     let sight = Sight {
         camera: &camera,
@@ -934,9 +935,9 @@ fn draw(
             let mut style = look::style(pixels_per_point);
             style.curtain_shown = if inside { 0.0 } else { stands * outside };
             style.track_shown = outside;
-            // Over the imagery, the land seen from the air under its sky; the globe in the
-            // background, as in space
-            if map.is_none() && globe.transition <= 0.0 {
+            // Over the imagery, the land seen from the air under its sky; from far, the globe
+            // in black space, its air a band around it
+            if map.is_none() {
                 style.sky = Some(look::sky());
             }
             style
@@ -996,10 +997,13 @@ fn draw(
 }
 
 /// The two distances from the camera's target between which the land fades into the
-/// background: farther as the camera goes up
+/// background: farther as the camera goes up, never nearer than the horizon the eye sees, so
+/// that the air fades the land, not the end of it
 fn fog(camera: &OrbitCamera) -> [f32; 2] {
     let (times, least, most) = HORIZON;
-    let end = (camera.distance * times).clamp(least, most);
+    let height = f64::from(camera.distance * camera.pitch.sin().max(0.0));
+    let horizon = (2.0 * flight_scene::geo::EARTH_RADIUS * height).sqrt() as f32;
+    let end = (camera.distance * times).max(horizon).clamp(least, most);
     [(end * FADE.0).max(camera.distance * FADE.1).min(end), end]
 }
 
@@ -1106,11 +1110,25 @@ mod tests {
     fn the_land_goes_farther_as_the_camera_goes_up() {
         let near = fog(&OrbitCamera::fit([0.0; 3], 20.0));
         let far = fog(&OrbitCamera::top([0.0; 3], 20_000.0));
-        assert_eq!(near[1], HORIZON.1);
+        assert!(near[1] >= HORIZON.1);
         assert!(far[1] > near[1] && far[1] <= HORIZON.2);
         // It fades out of the view from the top
         assert!(far[0] > 20_000.0);
         assert!(near[0] < near[1] && far[0] < far[1]);
+    }
+
+    #[test]
+    fn the_land_goes_on_to_the_horizon_the_eye_sees() {
+        // A kilometer away, looking down at 30°: the eye 500 m up sees 80 km away
+        let camera = OrbitCamera {
+            target: [0.0; 3],
+            yaw: 0.0,
+            pitch: 0.52,
+            distance: 1000.0,
+        };
+        let [start, end] = fog(&camera);
+        assert!(end > 75_000.0, "{end}");
+        assert!(start < end);
     }
 
     #[test]

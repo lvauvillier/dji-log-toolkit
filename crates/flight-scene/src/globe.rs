@@ -1,8 +1,8 @@
 //! The globe: the scene on a sphere when the camera is far, as MapLibre's globe draws its tiles
 //! with the vertical perspective at low zooms and turns into Mercator between zooms 11 and 12.
 //!
-//! The sphere is laid out in the frame of the view: east, north and up from the place the frame
-//! is around, the center of the Earth `EARTH_RADIUS` meters under it. There a meter of the
+//! The sphere is laid out in the frame of the view: east, north and up from the place it touches
+//! the land, the camera's target, the center of the Earth `EARTH_RADIUS` meters under it. There a meter of the
 //! sphere is a meter of Mercator at the place, as MapLibre scales its globe so that zoom levels
 //! match at the center: near the place the two coincide, and the same camera looks at both.
 //! Between them, a point is drawn a share of the way from where Mercator puts it to where the
@@ -46,7 +46,7 @@ pub fn transition(local: &Local, meters_per_point: f32) -> f32 {
 
 /// The share of its tilt a camera `distance` meters from its target in `local` shows on a
 /// view `size` points wide and high, as on Google Maps: all of it from zoom 12, then less and
-/// less, smoothly, as it zooms out, none at all at its farthest, straight down at the globe.
+/// less, gently first, as it zooms out, none at all at its farthest, straight down at the globe.
 /// The tilt itself is kept: zooming back in, the camera tilts as it did.
 pub fn tilt_shown(local: &Local, distance: f32, size: [f32; 2]) -> f32 {
     let height = size[1].max(1.0);
@@ -56,15 +56,22 @@ pub fn tilt_shown(local: &Local, distance: f32, size: [f32; 2]) -> f32 {
     let zoom_12 = local.meters() / (512.0 * 2f64.powf(ZOOMS.1)) / near;
     let far = f64::from(farthest(size)).max(zoom_12 * 1.01);
     let share = ((f64::from(distance) / zoom_12).ln() / (far / zoom_12).ln()).clamp(0.0, 1.0);
-    (1.0 - share * share * (3.0 - 2.0 * share)) as f32
+    // Gently first, as Google Maps' keeps about half its tilt at 1700 km
+    (1.0 - share * share) as f32
 }
 
-/// The globe of a view: its frame, and how far it is from Mercator to the sphere
+/// The globe of a view: its frame, how far it is from Mercator to the sphere, and where in the
+/// frame the sphere touches the land
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Globe {
     pub local: Local,
     /// From 0, Mercator, to 1, the sphere
     pub transition: f32,
+    /// The camera's target, east and north in the frame: the sphere under it, the view of it
+    /// the same wherever it is in the frame. Under the frame's place instead, a camera moved
+    /// since the frame was set, as a pan moves it before the frame follows, would see the
+    /// sphere moved by as much, back the next frame: the globe would shake.
+    pub at: [f64; 2],
 }
 
 impl Globe {
@@ -73,6 +80,7 @@ impl Globe {
         Globe {
             local,
             transition: 0.0,
+            at: [0.0; 2],
         }
     }
 
@@ -100,7 +108,7 @@ impl Globe {
             return true;
         }
         let eye = camera.eye();
-        let center = [0.0, 0.0, -EARTH_RADIUS];
+        let center = [self.at[0], self.at[1], -EARTH_RADIUS];
         let p = sub(self.on_sphere(point), center);
         let e = sub(eye, center);
         let (lp, le) = (length(p), length(e));
@@ -126,21 +134,38 @@ impl Globe {
     fn on_sphere(&self, point: DVec3) -> DVec3 {
         let [x, y] = self.local.to_world(point[0], point[1]);
         let (lat, _) = mercator_inverse(x, y);
-        let (lat0, _) = mercator_inverse(self.local.world()[0], self.local.world()[1]);
+        let [x0, y0] = self.touches();
+        let (lat0, _) = mercator_inverse(x0, y0);
         let (sin_lat, cos_lat) = lat.to_radians().sin_cos();
         let (sin0, cos0) = lat0.to_radians().sin_cos();
-        let (sin_dl, cos_dl) = ((x - self.local.world()[0]) * 2.0 * PI).sin_cos();
+        let (sin_dl, cos_dl) = ((x - x0) * 2.0 * PI).sin_cos();
         let east = cos_lat * sin_dl;
         let north = cos0 * sin_lat - sin0 * cos_lat * cos_dl;
         let up = cos0 * cos_lat * cos_dl + sin0 * sin_lat;
         let r = EARTH_RADIUS + point[2];
-        [east * r, north * r, up * r - EARTH_RADIUS]
+        [
+            self.at[0] + east * r,
+            self.at[1] + north * r,
+            up * r - EARTH_RADIUS,
+        ]
+    }
+
+    /// Where the sphere touches the land, on the world's square
+    fn touches(&self) -> [f64; 2] {
+        self.local.to_world(self.at[0], self.at[1])
+    }
+
+    /// The eye of a camera in the frame the shaders bend in: from where the sphere touches
+    /// the land
+    pub(crate) fn eye_from_touch(&self, eye: DVec3) -> DVec3 {
+        [eye[0] - self.at[0], eye[1] - self.at[1], eye[2]]
     }
 
     /// The uniforms the shaders bend with: how far the view is on the sphere, the sine and
-    /// cosine of the latitude of its frame, and its frame's place east on the world's square
+    /// cosine of the latitude where it touches the land, and that place east on the world's
+    /// square
     pub(crate) fn uniform(&self) -> [f32; 4] {
-        let [x, y] = self.local.world();
+        let [x, y] = self.touches();
         let (lat, _) = mercator_inverse(x, y);
         let (sin, cos) = lat.to_radians().sin_cos();
         [self.transition, sin as f32, cos as f32, x as f32]
@@ -187,6 +212,7 @@ mod tests {
         let globe = Globe {
             local: Local::new(0.0, 0.0),
             transition: 1.0,
+            at: [0.0; 2],
         };
         for size in [[1600.0, 900.0], [600.0, 900.0]] {
             let camera = OrbitCamera::top([0.0; 3], farthest(size));
@@ -202,10 +228,36 @@ mod tests {
     }
 
     #[test]
+    fn the_sphere_under_a_target_away_from_the_frame_is_seen_as_from_a_frame_there() {
+        // A pan moves the target 300 km north east before the frame follows it
+        let local = Local::new(45.0, 6.0);
+        let at = [200_000.0, 220_000.0];
+        let moved = Globe {
+            local,
+            transition: 1.0,
+            at,
+        };
+        let there = Local::at_world(local.to_world(at[0], at[1]));
+        let followed = Globe {
+            local: there,
+            transition: 1.0,
+            at: [0.0; 2],
+        };
+        // A place 2000 km away, in both frames: on the sphere, the same from the target
+        let place = local.to_local(30.0, 20.0);
+        let [east, north] = there.from_world(local.to_world(place[0], place[1]));
+        let a = moved.bend([place[0], place[1], 500.0]);
+        let b = followed.bend([east, north, 500.0]);
+        let a = [a[0] - at[0], a[1] - at[1], a[2]];
+        assert!(math::length(math::between(a, b)) < 1.0, "{a:?} {b:?}");
+    }
+
+    #[test]
     fn near_its_place_the_sphere_is_mercator() {
         let globe = Globe {
             local: Local::new(45.0, 6.0),
             transition: 1.0,
+            at: [0.0; 2],
         };
         // At the place, and a kilometer away: within a few centimeters, then a few meters
         let at = globe.bend([0.0, 0.0, 300.0]);
@@ -222,6 +274,7 @@ mod tests {
         let globe = Globe {
             local,
             transition: 1.0,
+            at: [0.0; 2],
         };
         // A quarter of the way round, east: on the horizon of the Earth, at its center's height
         let [east, north] = local.to_local(0.0, 90.0);
@@ -237,6 +290,7 @@ mod tests {
         let half = Globe {
             local,
             transition: 0.5,
+            at: [0.0; 2],
         };
         let [east, north] = local.to_local(0.0, 90.0);
         let mid = half.bend([east, north, 0.0]);

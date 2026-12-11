@@ -36,6 +36,10 @@ struct Uniforms {
     globe: vec4<f32>,
     // The eye in the view's frame, and the Earth's radius
     eye: vec4<f32>,
+    // The air around the globe: the height of its shell, how much it shows (0 without a
+    // sky), the height over which its density falls by a third; and its blue when thin
+    air: vec4<f32>,
+    air_color: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -93,7 +97,78 @@ fn place(position: vec3<f32>) -> vec4<f32> {
 // in the sky at the horizon, its edge unseen
 fn fogged(rgb: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
     let far = smoothstep(u.fog.z, u.fog.w, distance(world.xy, u.fog.xy));
-    return mix(rgb, u.fog_color.rgb, far);
+    if (u.air.y <= 0.0) {
+        return mix(rgb, u.fog_color.rgb, far);
+    }
+    // With the air, the land fades into the sky right behind it
+    return mix(hazed(rgb, world), air_sky(normalize(world)), far);
+}
+
+// The air around the globe: a shell over the sphere, `air.x` meters high, its density falling
+// by a third every `air.z` meters. Along a way from the eye, the air it goes through, in
+// meters at the land's density: little straight down, much aslant, most grazing the sphere,
+// none past it into space. Its light, against black space, shows by `AIR_SKY` meters of it;
+// over the land, the land fades by `AIR_LAND`, so that the land near keeps its colors; thin,
+// the air is `air_color`'s deep blue, thick, `AIR_PALE`, toward the horizon.
+const AIR_SKY: f32 = 4000.0;
+const AIR_LAND: f32 = 60000.0;
+const AIR_THICK: f32 = 150000.0;
+const AIR_PALE: vec3<f32> = vec3<f32>(0.62, 0.72, 0.88);
+const AIR_STEPS: i32 = 24;
+const AIR_SPACE: f32 = 1500000.0;
+
+// The meters of air at the land's density along `way` from the eye, up to `far`
+fn air_through(way: vec3<f32>, far: f32) -> f32 {
+    let radius = u.eye.w;
+    let top = radius + u.air.x;
+    let from_center = u.eye.xyz + vec3<f32>(0.0, 0.0, radius);
+    // The point of the way nearest the center, there the shell's chord is the most precise
+    let middle = -dot(from_center, way);
+    let lowest = length(from_center + way * middle);
+    if (lowest >= top) {
+        return 0.0;
+    }
+    let half = sqrt((top - lowest) * (top + lowest));
+    // Not stopped by the sphere: the land drawn is flat near the eye, and under the horizon
+    // the sky is that of air at the land's density, as pale as at the horizon
+    let end = min(middle + half, far);
+    let start = max(middle - half, 0.0);
+    if (end <= start) {
+        return 0.0;
+    }
+    let step = (end - start) / f32(AIR_STEPS);
+    var sum = 0.0;
+    for (var i = 0; i < AIR_STEPS; i++) {
+        let at = from_center + way * (start + (f32(i) + 0.5) * step);
+        sum += exp(-max(length(at) - radius, 0.0) / u.air.z);
+    }
+    return sum * step;
+}
+
+// The air's color through that much of it: pale thick, near the land; from space, blue
+// even grazing the globe, its edge no white ring, paler only half as much `AIR_SPACE` up
+fn air_tint(through: f32) -> vec3<f32> {
+    let height = length(u.eye.xyz + vec3<f32>(0.0, 0.0, u.eye.w)) - u.eye.w;
+    let pale = (1.0 - exp(-through / AIR_THICK)) * AIR_SPACE / (AIR_SPACE + max(height, 0.0));
+    return mix(u.air_color.rgb, AIR_PALE, pale);
+}
+
+// The sky along a way: the light of the air it goes through, against black space
+fn air_sky(way: vec3<f32>) -> vec3<f32> {
+    let through = air_through(way, 1e12);
+    return air_tint(through) * (1.0 - exp(-through / AIR_SKY));
+}
+
+// The land seen through the air between it and the eye
+fn hazed(rgb: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
+    let strength = u.air.y;
+    if (strength <= 0.0) {
+        return rgb;
+    }
+    let far = length(world);
+    let through = air_through(world / far, far);
+    let haze = strength * (1.0 - exp(-through / AIR_LAND));
+    return mix(rgb, air_tint(through), haze);
 }
 
 // Terrain
@@ -374,11 +449,9 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
     let way = normalize(
         u.model[2].xyz + in.ndc.x * u.model[0].xyz + in.ndc.y * u.model[1].xyz
     );
-    // Quickly bluer above the horizon, the haze a thin band; below it, the horizon's color, as
-    // the land fades into it
-    let up = clamp(way.z, 0.0, 1.0);
-    let t = 1.0 - pow(1.0 - smoothstep(0.0, 0.6, up), 2.2);
-    return vec4<f32>(mix(u.fog_color.rgb, u.color.rgb, t), 1.0);
+    // The light of the air the way goes through, against black space
+    let rgb = air_sky(way);
+    return vec4<f32>(rgb, 1.0);
 }
 
 @fragment

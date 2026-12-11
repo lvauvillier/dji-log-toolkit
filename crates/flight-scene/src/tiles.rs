@@ -205,6 +205,7 @@ pub fn choose(
     let globe = Globe {
         local: *sight.local,
         transition: sight.globe,
+        at: [target[0], target[1]],
     };
     let [x, y] = sight.local.to_world(target[0], target[1]);
     // The tiles the quadtree starts from: one or a few, each as wide as all the land seen

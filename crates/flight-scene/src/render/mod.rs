@@ -44,6 +44,10 @@ struct Uniforms {
     globe: [f32; 4],
     /// The eye in the view's frame, and the Earth's radius
     eye: [f32; 4],
+    /// The air around the globe: the height of its shell, how much it shows (0 without a
+    /// sky), the height over which its density falls by a third; and its blue when thin
+    air: [f32; 4],
+    air_color: [f32; 4],
 }
 
 pub struct Renderer {

@@ -20,6 +20,11 @@ const GHOST_OPACITY: f32 = 0.45;
 
 /// Toward the sun: from the south-west, high
 const SUN: Vec3 = [-0.45, -0.55, 0.7];
+/// The air around the globe: the height of its shell, how much it shows (none without a sky),
+/// and the height over which its density falls by a third
+const AIR: [f32; 4] = [150_000.0, 1.0, 10_000.0, 0.0];
+/// The deep blue of thin air, seen from space against black or over the land straight down
+const HAZE: [u8; 4] = [0x2a, 0x5c, 0xd8, 0xff];
 
 impl Renderer {
     /// Writes the uniforms of the frame's draws, then draws it into the view's image
@@ -50,6 +55,7 @@ impl Renderer {
         let globe = Globe {
             local: frame.local,
             transition: frame.globe,
+            at: [camera.target[0], camera.target[1]],
         };
         let bent = |origin: &Local| {
             let [x, y] = frame.local.nearest(origin.world());
@@ -112,7 +118,17 @@ impl Renderer {
             skin: [0.0, 0.0, 1.0, 1.0],
             origin: [0.0; 4],
             globe: globe.uniform(),
-            eye: [eye[0] as f32, eye[1] as f32, eye[2] as f32, EARTH_RADIUS as f32],
+            eye: {
+                let eye = globe.eye_from_touch(eye);
+                [eye[0] as f32, eye[1] as f32, eye[2] as f32, EARTH_RADIUS as f32]
+            },
+            air: [
+                AIR[0],
+                if style.sky.is_some() { AIR[1] } else { 0.0 },
+                AIR[2],
+                0.0,
+            ],
+            air_color: linear(HAZE),
         };
         let write = |slot: &Slot, u: Uniforms| {
             queue.write_buffer(&slot.buffer, 0, bytemuck::bytes_of(&u));
