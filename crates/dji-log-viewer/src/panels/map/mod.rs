@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use egui::{Color32, Rect, Ui};
-use flight_model::{Channel, FlightLog};
+use flight_model::{Channel, EventKind, FlightLog};
 pub use flight_scene::vector::schema::Schema;
 use flight_session::{Call, Session};
 use serde::{Deserialize, Serialize};
@@ -24,19 +24,36 @@ use crate::units::Units;
 const SMOOTHING: f64 = 0.6;
 
 /// What the track is colored by
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ColorBy {
+    #[default]
     Speed,
     Height,
+    /// The distance flown since the start
+    Distance,
+    /// The time since the start, from the first color to the last
+    Time,
+    /// While the camera records, in red, the rest in gray
+    Video,
 }
 
 impl ColorBy {
-    const ALL: [ColorBy; 2] = [ColorBy::Speed, ColorBy::Height];
+    const ALL: [ColorBy; 5] = [
+        ColorBy::Speed,
+        ColorBy::Height,
+        ColorBy::Distance,
+        ColorBy::Time,
+        ColorBy::Video,
+    ];
 
     fn label(self) -> &'static str {
         match self {
             ColorBy::Speed => "Speed",
             ColorBy::Height => "Height",
+            ColorBy::Distance => "Distance",
+            ColorBy::Time => "Time",
+            ColorBy::Video => "Video",
         }
     }
 
@@ -45,8 +62,43 @@ impl ColorBy {
         match self {
             ColorBy::Speed => &[Channel::HorizontalSpeed],
             ColorBy::Height => &[Channel::HeightAboveTakeoff, Channel::AltitudeMsl],
+            ColorBy::Distance => &[Channel::DistanceTraveled],
+            ColorBy::Time | ColorBy::Video => &[],
         }
     }
+
+    /// Whether it shows something of the flight: the videos only where it recorded some
+    fn offered(self, flight: &FlightLog) -> bool {
+        self != ColorBy::Video || !recordings(flight).is_empty()
+    }
+
+    /// The choices that show something of the flight
+    fn offered_for(flight: Option<&FlightLog>) -> Vec<ColorBy> {
+        ColorBy::ALL
+            .into_iter()
+            .filter(|c| flight.is_none_or(|f| c.offered(f)))
+            .collect()
+    }
+}
+
+/// The times the camera recorded, from the starts and stops of the videos: one started before
+/// the log from its start, one not stopped to its end
+fn recordings(flight: &FlightLog) -> Vec<std::ops::Range<f64>> {
+    let first = flight.timeline.t.first().copied().unwrap_or(0.0);
+    let last = flight.timeline.t.last().copied().unwrap_or(first);
+    let mut spans = Vec::new();
+    let mut start = None;
+    for event in &flight.events {
+        match event.kind {
+            EventKind::VideoStart => start = start.or(Some(event.t)),
+            EventKind::VideoStop => spans.push(start.take().unwrap_or(first)..event.t),
+            _ => {}
+        }
+    }
+    if let Some(start) = start {
+        spans.push(start..last);
+    }
+    spans
 }
 
 /// How the 3D map's camera moves with the aircraft
@@ -454,6 +506,15 @@ impl MapView {
         self.scene.show_buildings = shown;
     }
 
+    /// What the track's colors show
+    pub fn color_by(&self) -> ColorBy {
+        self.color_by
+    }
+
+    pub fn set_color_by(&mut self, color_by: ColorBy) {
+        self.color_by = color_by;
+    }
+
     /// What the land is painted with
     pub fn basemap(&self) -> Basemap {
         self.scene.basemap
@@ -542,6 +603,12 @@ impl Track {
         let heights = flight
             .series(Channel::HeightAboveTakeoff)
             .filter(|s| s.has_values());
+        let videos = recordings(flight);
+        let value = |t: f64, frame: usize| match color_by {
+            ColorBy::Time => t as f32,
+            ColorBy::Video => f32::from(u8::from(videos.iter().any(|v| v.contains(&t)))),
+            _ => series.map_or(f32::NAN, |s| s.get(frame) as f32),
+        };
         let mut previous: Option<usize> = None;
         let mut points: Vec<TrackPoint> = flight
             .track()
@@ -554,7 +621,7 @@ impl Track {
                     lat: p.latitude,
                     lon: p.longitude,
                     height: heights.map_or(f32::NAN, |s| s.get(p.frame) as f32),
-                    value: series.map_or(f32::NAN, |s| s.get(p.frame) as f32),
+                    value: value(p.t, p.frame),
                     breaks,
                 }
             })
@@ -572,6 +639,18 @@ impl Track {
             points,
             range,
         }
+    }
+
+    /// The color of a point's value: on the gradient, or red while the camera records
+    fn color(&self, value: f32) -> Color32 {
+        if self.color_by == ColorBy::Video {
+            return if value > 0.5 {
+                theme::error()
+            } else {
+                theme::ink_3()
+            };
+        }
+        self.level(value).map_or(theme::ink_3(), ramp)
     }
 
     /// Where the value falls between the lowest and the highest, from 0 to 1
@@ -719,6 +798,10 @@ pub fn ui(
         .as_ref()
         .is_some_and(|track| Arc::ptr_eq(&track.flight, flight) && track.color_by == view.color_by);
     if stale {
+        // The videos of a flight before, for one without
+        if !view.color_by.offered(flight) {
+            view.color_by = ColorBy::Speed;
+        }
         view.track = Some(Track::new(flight, view.color_by));
     }
     let rect = ui.available_rect_before_wrap();
@@ -749,10 +832,7 @@ fn draw_scene(
                 lat: p.lat,
                 lon: p.lon,
                 height: p.height,
-                color: track
-                    .level(p.value)
-                    .map_or(theme::ink_3(), ramp)
-                    .to_srgba_unmultiplied(),
+                color: track.color(p.value).to_srgba_unmultiplied(),
                 breaks: p.breaks,
             })
             .collect()
@@ -791,6 +871,43 @@ fn draw_scene(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_videos_run_from_their_start_to_their_stop_or_the_log_s_ends() {
+        use flight_model::{Event, FlightData, Severity, Timeline};
+        let event = |t: f64, kind| Event {
+            t,
+            kind,
+            severity: Severity::Info,
+            message: None,
+        };
+        let flight = FlightLog::new(FlightData {
+            timeline: Timeline {
+                start: None,
+                t: (0..=100).map(f64::from).collect(),
+                gaps: Vec::new(),
+            },
+            // Recording before the log, one video in the middle, one never stopped
+            events: vec![
+                event(5.0, EventKind::VideoStop),
+                event(20.0, EventKind::VideoStart),
+                event(30.0, EventKind::VideoStop),
+                event(90.0, EventKind::VideoStart),
+            ],
+            ..FlightData::default()
+        });
+        assert_eq!(recordings(&flight), vec![0.0..5.0, 20.0..30.0, 90.0..100.0]);
+        assert!(ColorBy::Video.offered(&flight));
+        let none = FlightLog::new(FlightData {
+            timeline: flight.timeline.clone(),
+            ..FlightData::default()
+        });
+        assert!(!ColorBy::Video.offered(&none));
+        assert_eq!(
+            ColorBy::offered_for(Some(&none)).len(),
+            ColorBy::ALL.len() - 1
+        );
+    }
 
     #[test]
     fn mapbox_satellite_takes_the_users_token() {

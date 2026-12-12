@@ -136,6 +136,12 @@ fn launch_state(mut state: ViewerState) -> ViewerState {
             dji_log_viewer::panels::map::Basemap::Satellite
         };
     }
+    // What the track's colors show: speed, height, distance, time or video
+    if let Some(colors) = var_os("VIEWER_COLORS").and_then(|c| c.into_string().ok()) {
+        if let Ok(colors) = serde_json::from_value(serde_json::Value::String(colors)) {
+            state.map_colors = colors;
+        }
+    }
     // The 3D camera: free, follow, fpv or pilot
     if let Some(camera) = var_os("VIEWER_CAMERA").and_then(|c| c.into_string().ok()) {
         state.map_camera = match camera.as_str() {

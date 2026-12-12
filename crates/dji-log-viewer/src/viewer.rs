@@ -16,7 +16,9 @@ use crate::jobs::Jobs;
 use crate::layouts::{self, LayoutSpec, Layouts, Removed};
 use crate::panels::charts::ChartsView;
 use crate::panels::frames::FramesView;
-use crate::panels::map::{self, Basemap, MapCamera, MapOverlays, MapSources, MapView, TileServer};
+use crate::panels::map::{
+    self, Basemap, ColorBy, MapCamera, MapOverlays, MapSources, MapView, TileServer,
+};
 use crate::panels::{self, Edit, Pane, Panels, Template};
 use crate::shortcuts::NEW_LAYOUT;
 use crate::theme;
@@ -67,6 +69,8 @@ pub struct ViewerState {
     pub map_buildings: bool,
     /// What the map's land is painted with: aerial imagery, or a map of roads and land
     pub map_basemap: Basemap,
+    /// What the track's colors show
+    pub map_colors: ColorBy,
     /// The parts over the map named as the pointer goes over them
     pub hints: bool,
     /// The lines the user hid in the charts, as `chart/channel`
@@ -86,6 +90,7 @@ impl Default for ViewerState {
             map_camera: MapCamera::default(),
             map_buildings: true,
             map_basemap: Basemap::default(),
+            map_colors: ColorBy::default(),
             hints: true,
             hidden_lines: Vec::new(),
             frame_columns: None,
@@ -208,6 +213,7 @@ impl Viewer {
         map.set_camera(given.map_camera);
         map.set_buildings(given.map_buildings);
         map.set_basemap(given.map_basemap);
+        map.set_color_by(given.map_colors);
         let mut viewer = Viewer {
             session,
             layouts,
@@ -283,6 +289,7 @@ impl Viewer {
             map_camera: self.map.camera(),
             map_buildings: self.map.buildings(),
             map_basemap: self.map.basemap(),
+            map_colors: self.map.color_by(),
             hints: self.hints,
             hidden_lines: self.charts.hidden.iter().cloned().collect(),
             frame_columns: self.frames.columns.clone(),
@@ -1106,6 +1113,7 @@ mod tests {
             map_camera: MapCamera::Fpv,
             map_buildings: false,
             map_basemap: Basemap::Map,
+            map_colors: ColorBy::Video,
             ..ViewerState::default()
         };
         let json = serde_json::to_string(&state).unwrap();
@@ -1115,6 +1123,7 @@ mod tests {
         assert_eq!(back.map_camera, MapCamera::Fpv);
         assert!(!back.map_buildings);
         assert_eq!(back.map_basemap, Basemap::Map);
+        assert_eq!(back.map_colors, ColorBy::Video);
         assert!(back.layouts.is_none());
     }
 
