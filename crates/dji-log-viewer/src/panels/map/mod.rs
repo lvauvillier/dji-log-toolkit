@@ -786,6 +786,7 @@ pub fn ui(
     ui: &mut Ui,
     view: &mut MapView,
     session: &Session,
+    ground: Option<&FlightLog>,
     units: Units,
     switches: Switches,
     calls: &mut Vec<Call>,
@@ -806,7 +807,7 @@ pub fn ui(
     }
     let rect = ui.available_rect_before_wrap();
     draw_scene(ui, view, session, units, rect, calls);
-    chrome::chrome(ui, view, session, units, switches, rect);
+    chrome::chrome(ui, view, session, ground, units, switches, rect);
 }
 
 /// The scene in the map's rectangle

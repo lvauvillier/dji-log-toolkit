@@ -34,8 +34,9 @@ struct Tier {
     /// A stick, and the room between the two
     stick: f32,
     stick_gap: f32,
-    /// The telemetry's width, between these and as wide as its columns need within them
-    telemetry: (f32, f32),
+    /// The telemetry's least width; wider as its columns need, as far as the map's width allows:
+    /// the map's height sets its text, never how many columns it shows
+    telemetry: f32,
     text: hud::TelemetryText,
     /// The bars at the top
     bars: hud::BarStyle,
@@ -48,7 +49,7 @@ impl Tier {
             compass: 168.0,
             stick: 104.0,
             stick_gap: 24.0,
-            telemetry: (480.0, 560.0),
+            telemetry: 480.0,
             text: hud::TelemetryText {
                 value: 18.0,
                 label: 11.0,
@@ -67,7 +68,7 @@ impl Tier {
             compass: 144.0,
             stick: 96.0,
             stick_gap: 16.0,
-            telemetry: (440.0, 480.0),
+            telemetry: 440.0,
             text: hud::TelemetryText {
                 value: 16.0,
                 label: 11.0,
@@ -86,7 +87,7 @@ impl Tier {
             compass: 112.0,
             stick: 80.0,
             stick_gap: 12.0,
-            telemetry: (0.0, 440.0),
+            telemetry: 0.0,
             text: hud::TelemetryText {
                 value: 14.0,
                 label: 10.0,
@@ -105,7 +106,7 @@ impl Tier {
             compass: 72.0,
             stick: 56.0,
             stick_gap: 10.0,
-            telemetry: (0.0, 360.0),
+            telemetry: 0.0,
             text: hud::TelemetryText {
                 value: 13.0,
                 label: 9.0,
@@ -189,6 +190,7 @@ pub(super) fn chrome(
     ui: &mut Ui,
     view: &mut MapView,
     session: &Session,
+    ground: Option<&flight_model::FlightLog>,
     units: Units,
     switches: Switches,
     rect: Rect,
@@ -233,7 +235,8 @@ pub(super) fn chrome(
             hud::battery(ui, flight, t, tier.bars, rect.center().x, top, from..=right)
         }
     });
-    let row = bottom_zone(ui, view, flight, t, units, rect);
+    let channels = crate::ground::Channels { flight, ground };
+    let row = bottom_zone(ui, view, channels, t, units, rect);
     // The obstacle ahead, under the bars at the top, as the aircraft's camera sees it; the one
     // behind turned over above the row at the bottom, as in a mirror under the view
     if view.obstacles && view.camera() == MapCamera::Fpv && view.three_d() {
@@ -276,11 +279,12 @@ pub(super) fn chrome(
 fn bottom_zone(
     ui: &mut Ui,
     view: &MapView,
-    flight: &flight_model::FlightLog,
+    channels: crate::ground::Channels,
     t: f64,
     units: Units,
     map: Rect,
 ) -> Vec<Rect> {
+    let flight = channels.flight;
     use crate::panels::{attitude, sticks};
     let tier = Tier::of(map);
     let m = tier.margin;
@@ -297,13 +301,12 @@ fn bottom_zone(
     let sticks = sticks::overlay_size(flight, tier.stick, tier.stick_gap).filter(|_| view.sticks);
     let telemetry = view
         .values
-        .then(|| hud::telemetry_size(ui, flight, t, units, tier.text));
+        .then(|| hud::telemetry_size(ui, channels, t, units, tier.text));
 
     // The group beside the compass, centered on the map and as compact as its parts; when
     // they don't hold side by side, the telemetry across the bottom with the compass over it
     let from = compass.map_or(left, |size| left + size + 2.0 * GAP);
-    let (least, most) = tier.telemetry;
-    let width = telemetry.map_or(0.0, |size| size.x.clamp(least, most));
+    let width = telemetry.map_or(0.0, |size| size.x.max(tier.telemetry));
     let group = width.max(sticks.map_or(0.0, |size| size.x));
     let beside = group <= right - from;
     let (span, compass_bottom) = if beside {
@@ -317,7 +320,7 @@ fn bottom_zone(
     };
     let telemetry_rect = telemetry.and_then(|size| {
         let rect = Rect::from_x_y_ranges(span, bottom - size.y..=bottom);
-        hud::telemetry(ui, flight, t, units, tier.text, rect)
+        hud::telemetry(ui, channels, t, units, tier.text, rect)
     });
     let compass_bottom = match telemetry_rect {
         Some(rect) if !beside => rect.top() - tier.group_gap(),

@@ -631,6 +631,7 @@ impl Behavior<Pane> for Panels<'_> {
                 ui,
                 self.map,
                 self.session,
+                self.ground.map(|g| &**g),
                 self.units,
                 self.switches,
                 self.calls,

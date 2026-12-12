@@ -10,6 +10,7 @@ use std::sync::Arc;
 use egui::{vec2, Color32, CornerRadius, Galley, Painter, Pos2, Rect, Stroke, Ui, Vec2};
 use flight_model::{Angle, BatteryChannel, BatteryId, Channel, Direction, FlightLog, Link};
 
+use crate::ground::{self, Channels};
 use crate::theme;
 use crate::ui::hint::{self, Hint, Outline, Side};
 use crate::ui::widgets;
@@ -295,7 +296,7 @@ fn plate(painter: &Painter, rect: Rect) {
 
 /// A value at `t` in the user's units, with its precision
 fn reading(
-    flight: &FlightLog,
+    flight: Channels,
     channel: Channel,
     t: f64,
     units: Units,
@@ -313,7 +314,7 @@ fn reading(
 /// precision: its lowest or its highest, without its sign when `unsigned`
 fn widest(
     ctx: &egui::Context,
-    flight: &FlightLog,
+    flight: Channels,
     channel: Channel,
     units: Units,
     precision: usize,
@@ -335,7 +336,7 @@ fn widest(
 
 /// A channel's lowest and highest values over the whole flight: found once, kept by the
 /// series they are of
-fn range(ctx: &egui::Context, flight: &FlightLog, channel: Channel) -> Option<(f64, f64)> {
+fn range(ctx: &egui::Context, flight: Channels, channel: Channel) -> Option<(f64, f64)> {
     let series = flight.series(channel)?;
     let data = series.as_f32().map_or_else(
         || series.as_f64().map_or(0, |v| v.as_ptr() as usize),
@@ -851,7 +852,7 @@ struct Reading {
 
 /// The values of the flight: height, distance, vertical and horizontal speeds, the vision
 /// height
-fn readings(ctx: &egui::Context, flight: &FlightLog, t: f64, units: Units) -> Vec<Reading> {
+fn readings(ctx: &egui::Context, flight: Channels, t: f64, units: Units) -> Vec<Reading> {
     let read = |channel: Channel, precision: usize| reading(flight, channel, t, units, precision);
     let room = |channel: Channel, precision: usize, unsigned: bool| {
         widest(ctx, flight, channel, units, precision, unsigned)
@@ -895,11 +896,20 @@ fn readings(ctx: &egui::Context, flight: &FlightLog, t: f64, units: Units) -> Ve
             widest: Some(most),
         });
     }
+    // The height above the ground once the ground under the flight is known, last: from
+    // elevation data rather than the aircraft, the first to leave when the room is short
+    if let Some(most) = room(ground::ABOVE_GROUND, 1, false) {
+        readings.push(Reading {
+            name: "AGL",
+            now: read(ground::ABOVE_GROUND, 1),
+            widest: Some(most),
+        });
+    }
     readings
 }
 
 /// What each part of the values' bar is, in its order, with the most of the flight
-fn values_hints(ctx: &egui::Context, flight: &FlightLog, t: f64, units: Units) -> Vec<Hint> {
+fn values_hints(ctx: &egui::Context, flight: Channels, t: f64, units: Units) -> Vec<Hint> {
     let now = |channel, precision| {
         reading(flight, channel, t, units, precision)
             .map_or_else(|| "—".to_owned(), |(n, unit)| format!("{n} {unit}"))
@@ -942,6 +952,9 @@ fn values_hints(ctx: &egui::Context, flight: &FlightLog, t: f64, units: Units) -
             values: vec![("Now", now(Channel::VisionHeight, 1))],
             detail: None,
         });
+    }
+    if range(ctx, flight, ground::ABOVE_GROUND).is_some() {
+        hints.push(hint("Height above ground", ground::ABOVE_GROUND, 1));
     }
     hints
 }
@@ -1056,13 +1069,7 @@ impl Cell {
 }
 
 /// The telemetry's columns at `text`, and the height of its plate
-fn cells(
-    ui: &Ui,
-    flight: &FlightLog,
-    t: f64,
-    units: Units,
-    text: TelemetryText,
-) -> (Vec<Cell>, f32) {
+fn cells(ui: &Ui, flight: Channels, t: f64, units: Units, text: TelemetryText) -> (Vec<Cell>, f32) {
     let painter = ui.painter();
     let cells: Vec<Cell> = readings(ui.ctx(), flight, t, units)
         .iter()
@@ -1078,7 +1085,7 @@ fn cells(
 #[profiling::function]
 pub(super) fn telemetry_size(
     ui: &Ui,
-    flight: &FlightLog,
+    flight: Channels,
     t: f64,
     units: Units,
     text: TelemetryText,
@@ -1094,7 +1101,7 @@ pub(super) fn telemetry_size(
 #[profiling::function]
 pub(super) fn telemetry(
     ui: &Ui,
-    flight: &FlightLog,
+    flight: Channels,
     t: f64,
     units: Units,
     text: TelemetryText,
