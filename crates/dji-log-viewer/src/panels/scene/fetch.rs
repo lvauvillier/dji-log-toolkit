@@ -1,11 +1,11 @@
 //! Tiles from their servers, natively and in the browser.
 
 /// Requests at once to a tile server
-pub(super) const PARALLEL: usize = 12;
+pub(crate) const PARALLEL: usize = 12;
 
 /// Why a tile didn't come
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Failure {
+pub(crate) enum Failure {
     /// The server has no such tile: asking again gives the same
     Missing,
     /// The request failed, for now
@@ -32,7 +32,7 @@ fn outcome(status: u16, reason: &str, body: Vec<u8>) -> Result<Vec<u8>, Failure>
 
 /// Fetches an address, in a job
 #[cfg(target_arch = "wasm32")]
-pub(super) async fn get(url: String) -> Result<Vec<u8>, Failure> {
+pub(crate) async fn get(url: String) -> Result<Vec<u8>, Failure> {
     match ehttp::fetch_async(ehttp::Request::get(url)).await {
         Ok(response) => outcome(response.status, &response.status_text, response.bytes),
         Err(error) => Err(Failure::Failed(error)),
@@ -42,7 +42,7 @@ pub(super) async fn get(url: String) -> Result<Vec<u8>, Failure> {
 /// Fetches an address, in a job: through one agent for all, which keeps its connections open,
 /// so that a tile doesn't wait for a connection and its handshake of its own
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) async fn get(url: String) -> Result<Vec<u8>, Failure> {
+pub(crate) async fn get(url: String) -> Result<Vec<u8>, Failure> {
     static AGENT: std::sync::LazyLock<ureq::Agent> = std::sync::LazyLock::new(|| {
         ureq::Agent::config_builder()
             .timeout_global(Some(std::time::Duration::from_secs(30)))
@@ -62,5 +62,9 @@ pub(super) async fn get(url: String) -> Result<Vec<u8>, Failure> {
         .limit(64 << 20)
         .read_to_vec()
         .map_err(|error| Failure::Failed(error.to_string()))?;
-    outcome(status.as_u16(), status.canonical_reason().unwrap_or(""), body)
+    outcome(
+        status.as_u16(),
+        status.canonical_reason().unwrap_or(""),
+        body,
+    )
 }

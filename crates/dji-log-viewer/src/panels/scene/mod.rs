@@ -44,7 +44,7 @@ use super::map::{Basemap, MapCamera, TileServer};
 use crate::theme;
 
 mod coast;
-mod fetch;
+pub(crate) mod fetch;
 mod flown;
 mod labels;
 mod look;

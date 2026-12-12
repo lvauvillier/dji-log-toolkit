@@ -10,7 +10,7 @@ use egui::{
     Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, FontTweak, Margin,
     Stroke, TextStyle, Theme, ThemePreference, Visuals,
 };
-use flight_model::{BatteryChannel, Channel, Flag, StateCategory, StateValue};
+use flight_model::{BatteryChannel, Channel, Derived, Flag, StateCategory, StateValue};
 use serde::{Deserialize, Serialize};
 
 /// The theme chosen in the settings, kept between launches. Named as in the commands; the names
@@ -380,7 +380,8 @@ pub fn channel_color(channel: Channel) -> Color32 {
         Channel::VerticalSpeed => Hue::Pink,
         Channel::Battery(_, BatteryChannel::ChargeLevel | BatteryChannel::Voltage) => Hue::Amber,
         Channel::DistanceToHome | Channel::DistanceTraveled => Hue::Purple,
-        Channel::Signal(_) => Hue::Gray,
+        Channel::Derived(Derived::HeightAboveGround) => Hue::Green,
+        Channel::Signal(_) | Channel::Derived(Derived::GroundHeight) => Hue::Gray,
         _ => return ink_2(),
     })
 }

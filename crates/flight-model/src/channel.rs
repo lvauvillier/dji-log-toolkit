@@ -207,6 +207,11 @@ pub enum Derived {
     BatteryPower,
     /// Watt-hours drawn since the start of the log
     EnergyUsed,
+    /// Meters above the ground under the aircraft, from elevation data out of the log
+    HeightAboveGround,
+    /// Meters of the ground under the aircraft above the ground at the takeoff, from elevation
+    /// data out of the log
+    GroundHeight,
 }
 
 /// What a channel measures, to show it in the user's units
@@ -317,6 +322,9 @@ impl Channel {
             Derived(self::Derived::Speed3d) => (Quantity::Speed, 1),
             Derived(self::Derived::BatteryPower) => (Quantity::Power, 0),
             Derived(self::Derived::EnergyUsed) => (Quantity::Energy, 2),
+            Derived(self::Derived::HeightAboveGround | self::Derived::GroundHeight) => {
+                (Quantity::Length, 1)
+            }
             FlightMode | GoHomeStatus | MotorsOn | OnGround | GimbalMode | RemoteModeSwitch
             | PositionSource | RtkSolution | WindDirection | Flag(_) => (Quantity::State, 0),
         };
@@ -431,6 +439,8 @@ impl Channel {
             Derived(self::Derived::Speed3d) => "3D speed".into(),
             Derived(self::Derived::BatteryPower) => "Battery power".into(),
             Derived(self::Derived::EnergyUsed) => "Energy used".into(),
+            Derived(self::Derived::HeightAboveGround) => "Height above ground".into(),
+            Derived(self::Derived::GroundHeight) => "Ground height".into(),
         }
     }
 
@@ -535,6 +545,14 @@ impl Channel {
             }
             Derived(self::Derived::EnergyUsed) => {
                 "The energy drawn from the battery since the start of the log."
+            }
+            Derived(self::Derived::HeightAboveGround) => {
+                "How high the aircraft is above the ground under it, from elevation data: an \
+                 estimate, as good as that data."
+            }
+            Derived(self::Derived::GroundHeight) => {
+                "How high the ground under the aircraft is above the ground it took off from, \
+                 from elevation data."
             }
         }
     }

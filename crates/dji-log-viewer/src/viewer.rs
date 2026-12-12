@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::features::{Feature, Features, Fixed};
+use crate::ground::Ground;
 use crate::jobs::Jobs;
 use crate::layouts::{self, LayoutSpec, Layouts, Removed};
 use crate::panels::charts::ChartsView;
@@ -157,6 +158,8 @@ pub struct Viewer {
     palettes: theme::Palettes,
     charts: ChartsView,
     frames: FramesView,
+    /// The ground under the open flight, from the elevation tiles
+    ground: Ground,
     /// The open layout's tab, and the panels' open tabs, drawn this frame: joined once the
     /// frame is drawn
     layout_tab: Option<Rect>,
@@ -214,6 +217,7 @@ impl Viewer {
             theme,
             palettes: options.palettes,
             charts: ChartsView::with_hidden(given.hidden_lines.iter().cloned().collect()),
+            ground: Ground::new(ctx, options.map.elevation.clone()),
             frames: FramesView::with_columns(
                 given.frame_columns.clone(),
                 given.frame_widths.clone(),
@@ -459,6 +463,7 @@ impl Viewer {
             }
             self.events.push(Event::Finished { id, result });
         }
+        self.ground.update(self.session.flight());
         self.compare_state(ctx);
         self.shortcuts(ctx);
         if self.session.is_playing() {
@@ -700,9 +705,9 @@ impl Viewer {
         self.toast("The default layouts are back.".into(), Tone::Neutral);
     }
 
-    /// Whether work of a command runs, or the map still loads what it shows
+    /// Whether work of a command runs, or the map or the ground still loads what it shows
     pub fn is_busy(&self) -> bool {
-        self.jobs.is_busy() || self.map.is_loading()
+        self.jobs.is_busy() || self.map.is_loading() || self.ground.is_loading()
     }
 
     /// A layout was removed: a toast offers to put it back
@@ -838,6 +843,7 @@ impl Viewer {
             session: &self.session,
             map: &mut self.map,
             charts: &mut self.charts,
+            ground: self.ground.log(),
             frames: &mut self.frames,
             units: self.units,
             features: &self.features,

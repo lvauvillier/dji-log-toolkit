@@ -1,10 +1,13 @@
 //! Values at the playhead, flowing in as many columns as the panel's width holds, like a
 //! wrapping row. The totals of the flight are in the details.
 
+use std::sync::Arc;
+
 use egui::{Align, Layout, Ui, Vec2};
 use flight_model::{BatteryChannel, BatteryId, Channel, FlightLog};
 use flight_session::Session;
 
+use crate::ground::{self, Channels};
 use crate::theme;
 use crate::ui::widgets;
 use crate::units::Units;
@@ -14,9 +17,19 @@ const COLUMN_GAP: f32 = 16.0;
 const ROW_GAP: f32 = 8.0;
 
 #[profiling::function]
-pub fn ui(ui: &mut Ui, flight: &FlightLog, session: &Session, units: Units) {
+pub fn ui(
+    ui: &mut Ui,
+    flight: &FlightLog,
+    ground: Option<&Arc<FlightLog>>,
+    session: &Session,
+    units: Units,
+) {
     let t = session.playhead();
-    let now = now(flight, t, units);
+    let channels = Channels {
+        flight,
+        ground: ground.map(|g| &**g),
+    };
+    let now = now(channels, t, units);
     let column = now
         .iter()
         .map(|r| widgets::readout_width(ui, r.color.is_some(), r.label, &r.text, r.unit))
@@ -59,29 +72,39 @@ impl Readout {
     }
 }
 
-/// The flight mode, then the values of the channels, at `t`
-fn now(flight: &FlightLog, t: f64, units: Units) -> Vec<Readout> {
+/// The flight mode, then the values of the channels, at `t`; the height above the ground once
+/// the ground is known
+fn now(channels: Channels, t: f64, units: Units) -> Vec<Readout> {
+    let flight = channels.flight;
     let battery = Channel::Battery(BatteryId::Total, BatteryChannel::ChargeLevel);
-    let channels = [
-        (Channel::HeightAboveTakeoff, "Height", 1),
-        (Channel::HorizontalSpeed, "Speed", 1),
-        (Channel::VerticalSpeed, "Vertical speed", 1),
-        (Channel::DistanceToHome, "Distance to home", 0),
-        (battery, "Battery", 0),
-        (Channel::Satellites, "Satellites", 0),
-    ];
+    let above_ground =
+        channels
+            .ground
+            .is_some()
+            .then_some((ground::ABOVE_GROUND, "Above ground", 1));
+    let shown = [
+        Some((Channel::HeightAboveTakeoff, "Height", 1)),
+        above_ground,
+        Some((Channel::HorizontalSpeed, "Speed", 1)),
+        Some((Channel::VerticalSpeed, "Vertical speed", 1)),
+        Some((Channel::DistanceToHome, "Distance to home", 0)),
+        Some((battery, "Battery", 0)),
+        Some((Channel::Satellites, "Satellites", 0)),
+    ]
+    .into_iter()
+    .flatten();
     let mode = flight.state_at(Channel::FlightMode, t).map(|mode| Readout {
         color: theme::state_color(Channel::FlightMode, mode),
         label: "Flight mode",
         text: mode.label.clone(),
         unit: "",
     });
-    let values = channels.into_iter().map(|(channel, label, precision)| {
+    let values = shown.map(|(channel, label, precision)| {
         let quantity = channel.info().quantity;
         Readout::number(
             Some(theme::channel_color(channel)),
             label,
-            flight
+            channels
                 .value_at(channel, t)
                 .map(|v| units.convert(quantity, v)),
             precision,

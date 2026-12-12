@@ -20,6 +20,7 @@ use serde_json::json;
 
 use super::pyramid::Pyramid;
 use super::states::{self, Lane};
+use crate::ground::{self, Channels};
 use crate::theme::{self, Hue};
 use crate::timeline::clock;
 use crate::ui::icons::Icon;
@@ -35,6 +36,8 @@ const VALUES_HEIGHT: f32 = 14.0;
 const PACK_CHOICE_HEIGHT: f32 = 20.0;
 /// The time shown around the playhead, in seconds, until the wheel changes it
 const FOLLOW_SPAN: f64 = 60.0;
+/// How opaque the relief of the ground is under the height
+const GROUND_FILL: f32 = 0.18;
 
 /// A chart, and the panel showing it
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -72,11 +75,12 @@ struct Series {
     pen: Pen,
 }
 
-/// How a line is drawn: a total beside its packs thinner
+/// How a line is drawn: a total beside its packs thinner, the ground filled under it
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pen {
     Solid,
     Thin,
+    Ground,
 }
 
 const fn series(channel: Channel, hue: Hue, name: &'static str) -> Series {
@@ -123,9 +127,17 @@ const fn cell(cell: u8, hue: Hue, name: &'static str) -> Series {
     series(battery(BatteryChannel::CellVoltage(cell)), hue, name)
 }
 
+/// The height, above the ground too, and the ground under the aircraft as a relief under the
+/// lines, at the same scale: the takeoff's ground at 0. The ground's lines come a moment after
+/// the others, with its elevation tiles.
 const HEIGHT: &[Series] = &[
     series(Channel::HeightAboveTakeoff, Hue::Blue, "Height"),
+    series(ground::ABOVE_GROUND, Hue::Green, "AGL"),
     series(Channel::VisionHeight, Hue::Orange, "VPS"),
+    Series {
+        pen: Pen::Ground,
+        ..series(ground::GROUND_HEIGHT, Hue::Gray, "Ground")
+    },
 ];
 const SPEED: &[Series] = &[
     series(Channel::HorizontalSpeed, Hue::Green, "H"),
@@ -426,6 +438,8 @@ pub struct ChartsView {
     /// The hidden lines changed this frame
     hidden_changed: bool,
     flight: Option<Arc<FlightLog>>,
+    /// The ground's channels whose levels are among them, once known
+    ground: Option<Arc<FlightLog>>,
     /// The levels of each drawn channel
     pyramids: Vec<(Channel, Pyramid)>,
     /// The lanes of the states
@@ -461,11 +475,36 @@ impl ChartsView {
             .map(|(_, p)| p)
     }
 
-    /// The levels of the flight's channels, built once per flight
-    fn prepare(&mut self, flight: &Arc<FlightLog>) {
+    /// The levels of the flight's channels, built once per flight, and of its ground's once
+    /// they come
+    fn prepare(&mut self, flight: &Arc<FlightLog>, ground: Option<&Arc<FlightLog>>) {
+        self.prepare_flight(flight);
+        let same = match (ground, &self.ground) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        self.pyramids
+            .retain(|(channel, _)| !ground::is_ground(*channel));
+        if let Some(ground) = ground {
+            for channel in [ground::GROUND_HEIGHT, ground::ABOVE_GROUND] {
+                if let Some(series) = ground.series(channel).filter(|s| s.has_values()) {
+                    let pyramid = Pyramid::new(&ground.timeline, series);
+                    self.pyramids.push((channel, pyramid));
+                }
+            }
+        }
+        self.ground = ground.cloned();
+    }
+
+    fn prepare_flight(&mut self, flight: &Arc<FlightLog>) {
         if self.flight.as_ref().is_some_and(|f| Arc::ptr_eq(f, flight)) {
             return;
         }
+        self.ground = None;
         let two = two_packs(flight);
         self.pyramids = Chart::LINES
             .iter()
@@ -524,6 +563,7 @@ pub fn ui(
     ui: &mut Ui,
     view: &mut ChartsView,
     session: &Session,
+    ground: Option<&Arc<FlightLog>>,
     units: Units,
     calls: &mut Vec<Call>,
     pane: &mut Chart,
@@ -532,7 +572,11 @@ pub fn ui(
         return;
     };
     let chart = *pane;
-    view.prepare(flight);
+    view.prepare(flight, ground);
+    let channels = Channels {
+        flight,
+        ground: ground.map(|g| &**g),
+    };
     let two_packs = two_packs(flight);
     let mut series = chart.series(two_packs);
     // The lines the user hid are only named above the chart, struck through
@@ -581,7 +625,7 @@ pub fn ui(
             chart,
             &series,
             &hidden,
-            flight,
+            channels,
             units,
             hover.unwrap_or(playhead),
             pack,
@@ -754,7 +798,14 @@ pub fn ui(
                 );
             }
         }
-        for line in series.iter().filter(|s| s.drawn) {
+        // The ground under the lines, filled down to the bottom of the chart: its scale holds
+        // the ground's lowest, so that nothing is under it
+        let bottom = bounds.min()[1] as f32;
+        let ground_first = series
+            .iter()
+            .filter(|s| s.pen == Pen::Ground)
+            .chain(series.iter().filter(|s| s.pen != Pen::Ground));
+        for line in ground_first.filter(|s| s.drawn) {
             let channel = line.channel;
             let Some(pyramid) = view.pyramid(channel) else {
                 continue;
@@ -767,24 +818,26 @@ pub fn ui(
                 }
                 let width = match line.pen {
                     Pen::Solid => 1.5,
-                    Pen::Thin => 1.0,
+                    Pen::Thin | Pen::Ground => 1.0,
                 };
-                plot_ui.line(
-                    Line::new(channel.label(), PlotPoints::new(points))
-                        .id(("line", channel.id(), part))
-                        .color(color)
-                        .width(width)
-                        // The pyramid already thins the points: egui_plot's own bands draw
-                        // steep segments thinner than flat ones
-                        .allow_band(false)
-                        .allow_hover(false),
-                );
+                let mut drawn = Line::new(channel.label(), PlotPoints::new(points))
+                    .id(("line", channel.id(), part))
+                    .color(color)
+                    .width(width)
+                    // The pyramid already thins the points: egui_plot's own bands draw
+                    // steep segments thinner than flat ones
+                    .allow_band(false)
+                    .allow_hover(false);
+                if line.pen == Pen::Ground {
+                    drawn = drawn.fill(bottom).fill_alpha(GROUND_FILL);
+                }
+                plot_ui.line(drawn);
             }
         }
         if let Some(t) = hover {
             for line in series.iter().filter(|s| s.drawn) {
                 let channel = line.channel;
-                let Some(value) = flight.value_at(channel, t).filter(|v| v.is_finite()) else {
+                let Some(value) = channels.value_at(channel, t).filter(|v| v.is_finite()) else {
                     continue;
                 };
                 plot_ui.points(
@@ -917,14 +970,14 @@ fn values(
     chart: Chart,
     series: &[Series],
     hidden: &[bool],
-    flight: &FlightLog,
+    channels: Channels,
     units: Units,
     t: f64,
     pack: Option<u8>,
 ) -> (Option<u8>, Option<Channel>) {
     let mut chosen = None;
     let mut toggled = None;
-    let has_values = |channel| flight.series(channel).is_some_and(|s| s.has_values());
+    let has_values = |channel| channels.series(channel).is_some_and(|s| s.has_values());
     // The lines that can be hidden: drawn, with values, more than one
     let drawn = series
         .iter()
@@ -960,7 +1013,7 @@ fn values(
             }
             let toggles = line.drawn && drawn > 1;
             let duration = channel.info().quantity == Quantity::Duration;
-            let value = flight
+            let value = channels
                 .value_at(channel, t)
                 .filter(|v| v.is_finite())
                 .map_or_else(

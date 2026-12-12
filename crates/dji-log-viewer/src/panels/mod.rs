@@ -1,6 +1,8 @@
 //! The panels, as tiles the user can split, move and tab. A panel reads the session and asks for
 //! commands; it never changes the session itself nor talks to another panel.
 
+use std::sync::Arc;
+
 use egui::{Stroke, Ui, WidgetText};
 use egui_tiles::{Behavior, SimplificationOptions, TabState, TileId, Tiles, UiResponse};
 use flight_model::FlightLog;
@@ -584,6 +586,8 @@ pub struct Panels<'a> {
     pub session: &'a Session,
     pub map: &'a mut map::MapView,
     pub charts: &'a mut charts::ChartsView,
+    /// The ground's channels of the open flight, once known
+    pub ground: Option<&'a Arc<FlightLog>>,
     pub frames: &'a mut frames::FramesView,
     pub units: Units,
     pub features: &'a Features,
@@ -644,16 +648,22 @@ impl Behavior<Pane> for Panels<'_> {
         egui::Frame::new().inner_margin(margin).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             match (pane, self.session.flight()) {
-                (Pane::Chart(chart), Some(_)) => {
-                    charts::ui(ui, self.charts, self.session, self.units, self.calls, chart)
-                }
+                (Pane::Chart(chart), Some(_)) => charts::ui(
+                    ui,
+                    self.charts,
+                    self.session,
+                    self.ground,
+                    self.units,
+                    self.calls,
+                    chart,
+                ),
                 (Pane::Attitude, Some(flight)) => attitude::ui(ui, flight, self.session.playhead()),
                 (Pane::Sticks, Some(flight)) => sticks::ui(ui, flight, self.session.playhead()),
                 (Pane::Proximity, Some(flight)) => {
                     proximity::ui(ui, flight, self.session.playhead(), self.units)
                 }
                 (Pane::Telemetry, Some(flight)) => {
-                    telemetry::ui(ui, flight, self.session, self.units)
+                    telemetry::ui(ui, flight, self.ground, self.session, self.units)
                 }
                 (Pane::Events, Some(flight)) => {
                     events::ui(ui, flight, self.session.playhead(), self.calls)
