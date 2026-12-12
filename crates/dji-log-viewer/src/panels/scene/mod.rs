@@ -561,6 +561,7 @@ pub struct Input<'a> {
 
 /// Draws the scene in `rect`: the map, and the flight over it when there is one; gives the time
 /// of the track's point the user clicked
+#[profiling::function]
 pub fn ui(ui: &mut Ui, view: &mut SceneView, rect: Rect, input: &Input) -> Option<f64> {
     let same = match (&view.opened, input.flight) {
         (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -1290,6 +1291,7 @@ struct SceneCallback {
 }
 
 impl egui_wgpu::CallbackTrait for SceneCallback {
+    #[profiling::function]
     fn prepare(
         &self,
         device: &egui_wgpu::wgpu::Device,
@@ -1312,6 +1314,7 @@ impl egui_wgpu::CallbackTrait for SceneCallback {
         Vec::new()
     }
 
+    #[profiling::function]
     fn paint(
         &self,
         _info: egui::PaintCallbackInfo,

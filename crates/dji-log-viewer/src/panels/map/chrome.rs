@@ -184,6 +184,7 @@ fn stack(height: f32) -> Vec<Control> {
 
 /// The overlays of the map: the status bar, the attitude, the values, the sticks, the credits
 /// and the controls
+#[profiling::function]
 pub(super) fn chrome(
     ui: &mut Ui,
     view: &mut MapView,
@@ -271,6 +272,7 @@ pub(super) fn chrome(
 /// bottom with the compass and the sticks over it. The compass leaves first
 /// when the map is too low, the sticks when the group has no room for them, the telemetry's
 /// columns from the last. Gives where it drew them.
+#[profiling::function]
 fn bottom_zone(
     ui: &mut Ui,
     view: &MapView,
@@ -351,6 +353,7 @@ fn bottom_zone(
 
 /// The gimbal's pitch down the right side, in the middle of the map's height: in the column of
 /// the controls when they leave it room, left of them otherwise
+#[profiling::function]
 fn gimbal(ui: &Ui, flight: &flight_model::FlightLog, t: f64, map: Rect) {
     let m = margin(map);
     let height = (map.height() * 0.4).clamp(90.0, 170.0);
@@ -367,6 +370,7 @@ fn gimbal(ui: &Ui, flight: &flight_model::FlightLog, t: f64, map: Rect) {
 }
 
 /// The stack of controls down the map's right side
+#[profiling::function]
 fn controls(ui: &mut Ui, view: &mut MapView, map: Rect, switches: Switches) {
     let m = margin(map);
     let shown = stack(map.height() - 2.0 * m - BOTTOM);
@@ -475,6 +479,7 @@ fn controls(ui: &mut Ui, view: &mut MapView, map: Rect, switches: Switches) {
 /// camera when the stack has no room for them, the land, the track and its colors), what the
 /// scene adds to it, and what is shown over it. Each a line with its name and, on the right, a
 /// list to choose from or a switch.
+#[profiling::function]
 fn layers(ui: &mut Ui, view: &mut MapView, switches: Switches, stacked: &[Control]) {
     const WIDTH: f32 = 172.0;
     let font = theme::mono(12.0);
@@ -713,6 +718,7 @@ fn text_button(ui: &Ui, rect: Rect, id: &str, text: &str, tooltip: &str) -> egui
 
 /// The compass, round: its needle points north on the map, flat on the screen however the map
 /// is tilted. A click turns the map north up.
+#[profiling::function]
 fn compass(ui: &mut Ui, view: &mut MapView, rect: Rect) {
     let Some(yaw) = view.scene.heading() else {
         return;
@@ -759,6 +765,7 @@ fn compass(ui: &mut Ui, view: &mut MapView, rect: Rect) {
 /// The credits of the map's sources in the bottom-right corner, as web maps fold them: a round
 /// info button, and beside it, when open, the credits in a pill that ends with it. A click on the
 /// button opens or folds them.
+#[profiling::function]
 fn attribution(ui: &mut Ui, map: Rect, servers: &[TileServer], open: &mut bool) {
     if servers.is_empty() {
         return;

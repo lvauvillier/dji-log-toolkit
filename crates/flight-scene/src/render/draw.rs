@@ -12,6 +12,7 @@ use crate::globe::Globe;
 use crate::math::{self, Mat4, Vec3};
 use crate::models;
 use crate::tiles::Draped;
+use wgpu::util::DeviceExt as _;
 
 /// The opacity of the track where something hides it
 const HIDDEN_OPACITY: f32 = 0.35;
@@ -31,7 +32,7 @@ impl Renderer {
     pub(super) fn draw(
         &self,
         view: &View,
-        queue: &wgpu::Queue,
+        device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         frame: &Frame,
         size: [u32; 2],
@@ -120,7 +121,12 @@ impl Renderer {
             globe: globe.uniform(),
             eye: {
                 let eye = globe.eye_from_touch(eye);
-                [eye[0] as f32, eye[1] as f32, eye[2] as f32, EARTH_RADIUS as f32]
+                [
+                    eye[0] as f32,
+                    eye[1] as f32,
+                    eye[2] as f32,
+                    EARTH_RADIUS as f32,
+                ]
             },
             air: [
                 AIR[0],
@@ -130,8 +136,10 @@ impl Renderer {
             ],
             air_color: linear(HAZE),
         };
+        // Gathered, then sent at once: a write of its own each would ask a buffer of its own
+        let writes = std::cell::RefCell::new(Vec::new());
         let write = |slot: &Slot, u: Uniforms| {
-            queue.write_buffer(&slot.buffer, 0, bytemuck::bytes_of(&u));
+            writes.borrow_mut().push((slot.buffer.clone(), u));
         };
         let slots = &view.slots;
         let none = [0.0; 4];
@@ -158,7 +166,7 @@ impl Renderer {
         };
         write(
             &slots.curtain,
-            track_uniforms( [0.0, 0.0, 0.0, style.curtain_shown], 0.0),
+            track_uniforms([0.0, 0.0, 0.0, style.curtain_shown], 0.0),
         );
         // Lines take their opacity from the light's last value, below one
         let faded = |mut u: Uniforms, opacity: f32| {
@@ -171,15 +179,15 @@ impl Renderer {
         write(
             &slots.casing,
             faded(
-                track_uniforms( linear(style.casing), style.line_width + 3.0),
+                track_uniforms(linear(style.casing), style.line_width + 3.0),
                 shown,
             ),
         );
         write(
             &slots.line,
-            faded(track_uniforms( none, style.line_width), shown),
+            faded(track_uniforms(none, style.line_width), shown),
         );
-        let mut hidden = track_uniforms( none, style.line_width * 0.7);
+        let mut hidden = track_uniforms(none, style.line_width * 0.7);
         hidden.light = [0.0, 0.0, 0.0, HIDDEN_OPACITY * shown.max(1e-3)];
         write(&slots.hidden, hidden);
         // The buildings' light turns with the view: from behind the viewer, on the left
@@ -280,6 +288,8 @@ impl Renderer {
             ]);
             write(&slots.sky, uniforms(basis, linear(sky.zenith), 0.0));
         }
+
+        send(device, encoder, &writes.into_inner());
 
         let (Some(target), Some(models)) = (&view.target, &view.models) else {
             return;
@@ -437,5 +447,26 @@ impl Renderer {
                 }
             }
         }
+    }
+}
+
+/// Sends the uniforms of a frame into their buffers: all in one buffer, then copied from it
+fn send(
+    device: &wgpu::Device,
+    encoder: &mut wgpu::CommandEncoder,
+    writes: &[(wgpu::Buffer, Uniforms)],
+) {
+    if writes.is_empty() {
+        return;
+    }
+    let all: Vec<Uniforms> = writes.iter().map(|(_, u)| *u).collect();
+    let upload = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("flight-scene uniforms upload"),
+        contents: bytemuck::cast_slice(&all),
+        usage: wgpu::BufferUsages::COPY_SRC,
+    });
+    let size = std::mem::size_of::<Uniforms>() as u64;
+    for (index, (buffer, _)) in writes.iter().enumerate() {
+        encoder.copy_buffer_to_buffer(&upload, index as u64 * size, buffer, 0, size);
     }
 }

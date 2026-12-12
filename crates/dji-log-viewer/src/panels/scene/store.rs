@@ -4,7 +4,6 @@
 //! and forgotten once no longer used: the land is there wherever the camera goes.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
 use flight_scene::geo::{Area, Local, TileId};
@@ -139,8 +138,8 @@ type Raised = (TileId, f32, Buildings, u64);
 /// The tiles of the land
 pub(super) struct Store {
     ctx: egui::Context,
-    sender: Sender<Arrived>,
-    receiver: Receiver<Arrived>,
+    /// The tiles asked for, each fetched and decoded in a job
+    fetching: Jobs<Arrived>,
     /// Each tile kept with the frame it was last used in
     images: HashMap<TileId, (Arc<ImageTile>, u64)>,
     vectors: HashMap<TileId, (Arc<VectorTile>, u64)>,
@@ -165,6 +164,9 @@ pub(super) struct Store {
     /// Counts the changes of the land drawn or kept along the track: what stands on the land
     /// is placed again when it changes
     revision: u64,
+    /// The last revisions, each with the tiles of the land drawn it changed; none: the land
+    /// anywhere, as when the tiles along the track change
+    changes: std::collections::VecDeque<(u64, Option<Vec<TileId>>)>,
     /// The buildings near the camera, and those being built; the tiles of them wanted in the
     /// last frame
     buildings: HashMap<TileId, Built>,
@@ -178,11 +180,9 @@ pub(super) struct Store {
 
 impl Store {
     pub(super) fn new(ctx: &egui::Context) -> Self {
-        let (sender, receiver) = channel();
         Store {
             ctx: ctx.clone(),
-            sender,
-            receiver,
+            fetching: Jobs::new(ctx),
             images: HashMap::new(),
             vectors: HashMap::new(),
             dems: HashMap::new(),
@@ -197,6 +197,7 @@ impl Store {
             drawn_zoom: 0,
             along: HashMap::new(),
             revision: 0,
+            changes: std::collections::VecDeque::new(),
             buildings: HashMap::new(),
             wanted: HashSet::new(),
             raising: Jobs::new(ctx),
@@ -330,9 +331,25 @@ impl Store {
                     .is_some_and(|other| Arc::ptr_eq(other, terrain))
             });
         if !same {
+            // The tiles come, gone, or with another terrain
+            let changed = now_drawn
+                .iter()
+                .filter(|(clip, terrain)| {
+                    self.drawn
+                        .get(clip)
+                        .is_none_or(|other| !Arc::ptr_eq(other, terrain))
+                })
+                .map(|(clip, _)| *clip)
+                .chain(
+                    self.drawn
+                        .keys()
+                        .filter(|clip| !now_drawn.contains_key(clip))
+                        .copied(),
+                )
+                .collect();
             self.drawn_zoom = now_drawn.keys().map(|id| id.z).max().unwrap_or(0);
             self.drawn = now_drawn;
-            self.revision += 1;
+            self.changed(Some(changed));
         }
         // What is drawn, and the tiles above it the view starts from, are kept the longest
         for piece in &chosen.draw {
@@ -532,14 +549,14 @@ impl Store {
             }
         }
         if added {
-            self.revision += 1;
+            self.changed(None);
         }
     }
 
     /// Forgets the tiles kept along the track: another flight
     pub(super) fn forget_along(&mut self) {
         self.along.clear();
-        self.revision += 1;
+        self.changed(None);
     }
 
     /// The height of the land at a place of the world, above the sea, as it is drawn: on the
@@ -558,6 +575,45 @@ impl Store {
     /// Changes whenever the land drawn or kept along the track changes
     pub(super) fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// A new revision, of the land under these tiles; none: of the land anywhere
+    fn changed(&mut self, tiles: Option<Vec<TileId>>) {
+        const KEPT: usize = 64;
+        self.revision += 1;
+        if self.changes.len() == KEPT {
+            self.changes.pop_front();
+        }
+        self.changes.push_back((self.revision, tiles));
+    }
+
+    /// Whether the land in a box of the world, west, north, east, south, changed since a
+    /// revision; so far back it isn't known: it did
+    pub(super) fn changed_since(&self, revision: u64, area: [f64; 4]) -> bool {
+        if revision == self.revision {
+            return false;
+        }
+        let known = self
+            .changes
+            .front()
+            .is_some_and(|(first, _)| *first <= revision + 1);
+        !known
+            || self
+                .changes
+                .iter()
+                .filter(|(at, _)| *at > revision)
+                .any(|(_, tiles)| {
+                    tiles.as_ref().is_none_or(|tiles| {
+                        tiles.iter().any(|tile| {
+                            let n = f64::from(1u32 << tile.z);
+                            let [west, north] = [f64::from(tile.x) / n, f64::from(tile.y) / n];
+                            west <= area[2]
+                                && west + 1.0 / n >= area[0]
+                                && north <= area[3]
+                                && north + 1.0 / n >= area[1]
+                        })
+                    })
+                })
     }
 
     /// The names on the parts of the map drawn: each with the vector tile it is in, once
@@ -826,7 +882,8 @@ impl Store {
     /// Takes in the tiles that came. They come as used now: forgotten before they are drawn,
     /// they would be asked for again and again.
     fn receive(&mut self, now: f64, frame: u64) {
-        for arrived in self.receiver.try_iter() {
+        // A job that panicked ends with a failed tile: none lost
+        for arrived in self.fetching.poll().into_iter().flatten() {
             if arrived.sources != self.sources[arrived.kind as usize] {
                 continue;
             }
@@ -904,11 +961,18 @@ impl Store {
         {
             return;
         }
-        let (sender, ctx) = (self.sender.clone(), self.ctx.clone());
         let zooms = building_zooms(server);
         let buildings = id.z == zooms.all || id.z == zooms.tall;
         let (schema, sources) = (server.schema, self.sources[kind as usize]);
-        fetch::get(id.url(&server.url), move |bytes| {
+        let url = id.url(&server.url);
+        let failed = move |message: String| Arrived {
+            kind,
+            id,
+            tile: Err(Failure::Failed(message)),
+            sources,
+        };
+        let fetched = async move {
+            let bytes = fetch::get(url).await;
             let undecoded = || Failure::Failed("not a tile".to_owned());
             let tile = bytes.and_then(|bytes| match kind {
                 Kind::Imagery => ImageTile::decode(id, &bytes)
@@ -929,15 +993,14 @@ impl Store {
                     .map(Decoded::Elevation)
                     .ok_or_else(undecoded),
             });
-            // The receiver only goes away with the view
-            let _ = sender.send(Arrived {
+            Arrived {
                 kind,
                 id,
                 tile,
                 sources,
-            });
-            ctx.request_repaint();
-        });
+            }
+        };
+        self.fetching.spawn_or(fetched, failed);
     }
 
     /// A frame when the next tile that failed is asked for again

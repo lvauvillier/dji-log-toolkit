@@ -2,6 +2,8 @@
 //! aircraft, its batteries and the app, in sections of rows of a name and a value, each under its
 //! icon. A value the log leaves out has no row.
 
+use std::sync::Arc;
+
 use egui::{vec2, Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use flight_model::{BatteryChannel, BatteryId, BatteryInfo, Channel, FlightLog, Quantity, Series};
 
@@ -24,6 +26,12 @@ const TILE_MIN_WIDTH: f32 = 140.0;
 /// The scroll bar's width and its gap to the values
 const SCROLL_BAR: f32 = 10.0;
 
+/// What the panel shows of a flight
+struct Content {
+    tiles: Vec<(&'static str, String)>,
+    sections: Vec<Section>,
+}
+
 /// A group of rows under a heading
 struct Section {
     icon: Icon,
@@ -37,12 +45,31 @@ struct Section {
 /// The warnings of a log that doesn't give them, in percent: the low and the critical one
 const DEFAULT_WARNINGS: [f64; 2] = [20.0, 10.0];
 
+#[profiling::function]
 pub fn ui(ui: &mut Ui, flight: &FlightLog, units: Units) {
-    let tiles = tiles(flight, units);
-    let sections: Vec<Section> = sections(flight, units)
-        .into_iter()
-        .filter(|s| !s.rows.is_empty() || !s.visuals.is_empty())
-        .collect();
+    // The same through the flight: worked out once, from its whole series, for its units
+    // and the colors of the theme
+    let id = egui::Id::unique((
+        "details",
+        std::ptr::from_ref(flight) as usize,
+        flight.series.len(),
+        std::mem::discriminant(&units),
+        ui.visuals().dark_mode,
+    ));
+    let content = ui
+        .data(|d| d.get_temp::<Arc<Content>>(id))
+        .unwrap_or_else(|| {
+            let content = Arc::new(Content {
+                tiles: tiles(flight, units),
+                sections: sections(flight, units)
+                    .into_iter()
+                    .filter(|s| !s.rows.is_empty() || !s.visuals.is_empty())
+                    .collect(),
+            });
+            ui.data_mut(|d| d.insert_temp(id, content.clone()));
+            content
+        });
+    let (tiles, sections) = (&content.tiles, &content.sections);
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
@@ -51,7 +78,7 @@ pub fn ui(ui: &mut Ui, flight: &FlightLog, units: Units) {
             ui.set_max_width(width);
             ui.spacing_mut().item_spacing.y = 0.0;
             if !tiles.is_empty() {
-                tile_grid(ui, &tiles);
+                tile_grid(ui, tiles);
                 ui.add_space(18.0);
             }
             for (index, section) in sections.iter().enumerate() {

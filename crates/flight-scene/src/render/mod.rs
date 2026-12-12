@@ -110,7 +110,7 @@ impl Renderer {
         let drawn = view.target.is_some() && view.drawn.as_ref().is_some_and(|d| d.same(frame));
         if !drawn {
             view.sync(self, device, queue, encoder, frame, size);
-            self.draw(&view, queue, encoder, frame, size);
+            self.draw(&view, device, encoder, frame, size);
             view.drawn = Some(frame.clone());
         }
         self.views.insert(id, view);

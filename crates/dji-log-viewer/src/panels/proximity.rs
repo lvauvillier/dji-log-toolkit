@@ -40,6 +40,7 @@ pub fn has_obstacles(flight: &FlightLog) -> bool {
     .any(|direction| flight.has(Channel::Obstacle(direction)))
 }
 
+#[profiling::function]
 pub fn ui(ui: &mut Ui, flight: &FlightLog, t: f64, units: Units) {
     if !has_obstacles(flight) {
         widgets::placeholder(

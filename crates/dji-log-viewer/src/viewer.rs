@@ -24,6 +24,9 @@ use crate::toasts::{self, Toast};
 use crate::ui::widgets::Tone;
 use crate::units::Units;
 
+/// The time between the frames of the playback: under a 60th of a second, so that the next one
+/// is on the screen's next frame at 60 Hz, and on its second at 120 Hz
+const PLAYBACK_FRAME: std::time::Duration = std::time::Duration::from_micros(14_000);
 /// How far an arrow moves the playhead, in seconds
 const ARROW_STEP: f64 = 10.0;
 
@@ -440,6 +443,7 @@ impl Viewer {
 
     /// Between frames, before drawing: the work that ended, the shortcuts, the playback, the
     /// toasts
+    #[profiling::function]
     pub fn logic(&mut self, ctx: &egui::Context) {
         for ended in self.jobs.poll() {
             // A job that panics ends with an error of its command: `spawn_or` below
@@ -461,7 +465,10 @@ impl Viewer {
             // A long frame (the window was hidden) doesn't jump the playhead
             let dt = ctx.input(|i| i.stable_dt).min(0.1);
             self.session.tick(f64::from(dt));
-            ctx.request_repaint();
+            // At 60 frames a second, not at the screen's 120: the log has ten values a second,
+            // the frames between them only cost. Asked a little early, so that a 120 Hz screen
+            // draws every other frame rather than missing one in two.
+            ctx.request_repaint_after(PLAYBACK_FRAME);
         }
         toasts::expire(&mut self.toasts, ctx);
     }
@@ -475,7 +482,13 @@ impl Viewer {
 
     fn dispatch(&mut self, call: Call) -> Option<Result<Value, CommandError>> {
         if let Some(result) = self.view_command(&call) {
-            if result.is_ok() {
+            // Only a command that changes the view: a question asked each frame, as the menu
+            // bar's, would otherwise draw the next one, and so on
+            let changes = crate::commands::COMMANDS
+                .iter()
+                .find(|spec| spec.id == call.id)
+                .is_none_or(|spec| spec.effects.contains(flight_session::Effects::VIEW));
+            if result.is_ok() && changes {
                 self.state_changed();
             }
             return Some(result);
@@ -881,6 +894,7 @@ impl Viewer {
     /// layouts' tabs and the flight's title above, the panels, the timeline below, the toasts
     /// over them. A host with its own frame draws the parts instead: [`Viewer::layout_bar`],
     /// [`Viewer::panels`], [`Viewer::timeline`], [`Viewer::toasts`].
+    #[profiling::function]
     pub fn ui(&mut self, ui: &mut Ui) {
         use egui::{Frame, Margin};
         let chrome = Frame::new().fill(theme::chrome());
@@ -1264,6 +1278,23 @@ mod tests {
             ..ViewerOptions::default()
         });
         assert_eq!(viewer.state().frame_columns, columns);
+    }
+
+    #[test]
+    fn a_question_leaves_the_state_as_it_is() {
+        let mut viewer = viewer(ViewerOptions::default());
+        viewer.state_dirty = false;
+        viewer
+            .execute(Call::new("layout_list", json!({})))
+            .unwrap()
+            .unwrap();
+        // Else a host asking it each frame would draw the next one, and so on
+        assert!(!viewer.state_dirty);
+        viewer
+            .execute(Call::new("map_view_set", json!({ "camera": "follow" })))
+            .unwrap()
+            .unwrap();
+        assert!(viewer.state_dirty);
     }
 
     #[test]

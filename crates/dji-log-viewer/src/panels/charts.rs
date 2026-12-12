@@ -519,6 +519,7 @@ impl ChartsView {
     }
 }
 
+#[profiling::function]
 pub fn ui(
     ui: &mut Ui,
     view: &mut ChartsView,

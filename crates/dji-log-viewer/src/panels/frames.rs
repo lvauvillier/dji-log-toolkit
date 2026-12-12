@@ -116,6 +116,7 @@ struct Column {
     width: f32,
 }
 
+#[profiling::function]
 pub fn ui(
     ui: &mut Ui,
     view: &mut FramesView,

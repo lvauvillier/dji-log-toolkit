@@ -9,6 +9,7 @@ use crate::theme;
 
 const ROW_HEIGHT: f32 = 22.0;
 
+#[profiling::function]
 pub fn ui(ui: &mut Ui, flight: &FlightLog, playhead: f64, calls: &mut Vec<Call>) {
     let start = flight.timeline.t.first().copied().unwrap_or(0.0);
     // The last event at or before the playhead

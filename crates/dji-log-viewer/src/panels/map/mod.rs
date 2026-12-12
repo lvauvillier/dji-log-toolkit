@@ -702,6 +702,7 @@ pub struct Switches {
 }
 
 /// The map pane, edge to edge
+#[profiling::function]
 pub fn ui(
     ui: &mut Ui,
     view: &mut MapView,

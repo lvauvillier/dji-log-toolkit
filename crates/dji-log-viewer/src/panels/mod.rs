@@ -618,6 +618,7 @@ const BAR_BUTTON: f32 = 22.0;
 const BAR_BUTTONS_PAD: f32 = 5.0;
 
 impl Behavior<Pane> for Panels<'_> {
+    #[profiling::function]
     fn pane_ui(&mut self, ui: &mut Ui, _tile_id: TileId, pane: &mut Pane) -> UiResponse {
         if *pane == Pane::Map && self.session.flight().is_some() {
             map::ui(

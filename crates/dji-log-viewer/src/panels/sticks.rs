@@ -82,6 +82,7 @@ const LEFT: &str = "Left stick: yaw and throttle";
 const RIGHT: &str = "Right stick: roll and pitch";
 
 /// Both sticks as a panel, as large as it allows, with their names below
+#[profiling::function]
 pub fn ui(ui: &mut Ui, flight: &FlightLog, t: f64) {
     let Some([yaw, throttle, roll, pitch]) = axes(flight, t) else {
         widgets::placeholder(ui, Icon::Sticks, "Sticks", "This log has no sticks");

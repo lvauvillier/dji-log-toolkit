@@ -22,6 +22,11 @@ icons = ["assets/brand/icon@2x.png"]
 formats = ["app", "dmg"]
 before-packaging-command = "cargo build -p dji-log-viewer-app --release"
 
+[features]
+# The profiler, as Rerun's: `cargo run -p dji-log-viewer-app --release --features profile`, then
+# `puffin_viewer --url 127.0.0.1:8585` shows where each frame's time goes
+profile = ["dep:puffin", "dep:puffin_http", "profiling/profile-with-puffin"]
+
 [dependencies]
 eframe = { workspace = true, features = ["persistence"] }
 egui.workspace = true
@@ -33,6 +38,8 @@ flight-export.workspace = true
 flight-import = { workspace = true, features = ["dji-api"] }
 flight-session.workspace = true
 flight-model.workspace = true
+# Scopes for the profiler of the `profile` feature, free without it
+profiling = "1"
 rfd.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -41,6 +48,8 @@ serde_json.workspace = true
 keyring.workspace = true
 png.workspace = true
 pollster.workspace = true
+puffin = { version = "0.20", optional = true }
+puffin_http = { version = "0.17", optional = true }
 
 # The window's buttons, placed in the top bar, and the app's menu in the menu bar
 [target.'cfg(target_os = "macos")'.dependencies]

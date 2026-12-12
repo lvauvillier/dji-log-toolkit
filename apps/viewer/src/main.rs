@@ -28,11 +28,21 @@ fn icon() -> egui::IconData {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
+    // Where each frame's time goes, for `puffin_viewer`: egui's, wgpu's and the viewer's scopes
+    #[cfg(feature = "profile")]
+    let _profiler = {
+        puffin::set_scopes_on(true);
+        let address = format!("127.0.0.1:{}", puffin_http::DEFAULT_PORT);
+        let server = puffin_http::Server::new(&address).expect("the profiler's port is free");
+        eprintln!("Profiling: run `puffin_viewer --url {address}`");
+        server
+    };
     let viewport = egui::ViewportBuilder::default()
         .with_title(TITLE)
-        .with_inner_size([1280.0, 800.0])
+        // A screenshot's window opens at its size, rather than growing to it once shown
+        .with_inner_size(app::screenshot_window().unwrap_or(egui::vec2(1280.0, 800.0)))
         // Narrower for a screenshot at the map's smallest breakpoint
-        .with_min_inner_size(if std::env::var_os("VIEWER_WINDOW").is_some() {
+        .with_min_inner_size(if app::screenshot_window().is_some() {
             [320.0, 400.0]
         } else {
             [720.0, 480.0]

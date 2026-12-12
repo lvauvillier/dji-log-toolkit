@@ -312,20 +312,14 @@ fn reading(
 /// The widest a channel's value is written over the whole flight, in the user's units with its
 /// precision: its lowest or its highest, without its sign when `unsigned`
 fn widest(
+    ctx: &egui::Context,
     flight: &FlightLog,
     channel: Channel,
     units: Units,
     precision: usize,
     unsigned: bool,
 ) -> Option<String> {
-    let series = flight.series(channel)?;
-    let (lo, hi) =
-        series
-            .iter()
-            .filter(|v| v.is_finite())
-            .fold(None, |range: Option<(f64, f64)>, v| {
-                Some(range.map_or((v, v), |(lo, hi)| (lo.min(v), hi.max(v))))
-            })?;
+    let (lo, hi) = range(ctx, flight, channel)?;
     let quantity = channel.info().quantity;
     let written = |v: f64| {
         let v = units.convert(quantity, v);
@@ -339,12 +333,36 @@ fn widest(
     })
 }
 
+/// A channel's lowest and highest values over the whole flight: found once, kept by the
+/// series they are of
+fn range(ctx: &egui::Context, flight: &FlightLog, channel: Channel) -> Option<(f64, f64)> {
+    let series = flight.series(channel)?;
+    let data = series.as_f32().map_or_else(
+        || series.as_f64().map_or(0, |v| v.as_ptr() as usize),
+        |v| v.as_ptr() as usize,
+    );
+    let id = egui::Id::unique(("hud range", data, series.len()));
+    if let Some(range) = ctx.data(|d| d.get_temp::<Option<(f64, f64)>>(id)) {
+        return range;
+    }
+    let range =
+        series
+            .iter()
+            .filter(|v| v.is_finite())
+            .fold(None, |range: Option<(f64, f64)>, v| {
+                Some(range.map_or((v, v), |(lo, hi)| (lo.min(v), hi.max(v))))
+            });
+    ctx.data_mut(|d| d.insert_temp(id, range));
+    range
+}
+
 fn value(flight: &FlightLog, channel: Channel, t: f64) -> Option<f64> {
     flight.value_at(channel, t).filter(|v| v.is_finite())
 }
 
 /// The status bar in the top-left corner, at most `max_width` wide: the parts that don't fit
 /// leave from the end. Returns its rectangle.
+#[profiling::function]
 pub(super) fn status(
     ui: &Ui,
     flight: &FlightLog,
@@ -361,6 +379,7 @@ pub(super) fn status(
 }
 
 /// The width the status bar takes within `max_width`, without drawing it
+#[profiling::function]
 pub(super) fn status_width(
     ui: &Ui,
     flight: &FlightLog,
@@ -527,6 +546,7 @@ fn bar(
 }
 
 /// Over a part of a bar, outlines it and says what it is, under the bar or over it
+#[profiling::function]
 fn explain_parts(ui: &Ui, id: &str, bar: (Rect, Vec<Rect>), hints: Vec<Hint>, side: Side) {
     let (rect, parts) = bar;
     let Some((response, pointer)) = hint::hovered(ui, rect, id) else {
@@ -627,6 +647,7 @@ fn battery_line(
 }
 
 /// The least width the charge's bar takes, its track at its narrowest, without drawing it
+#[profiling::function]
 pub(super) fn battery_width(ui: &Ui, flight: &FlightLog, t: f64, style: BarStyle) -> Option<f32> {
     let (mut line, ..) = battery_line(ui.painter(), flight, t, style)?;
     if let Some(Piece::Charge { width, .. }) = line.0.first_mut() {
@@ -638,6 +659,7 @@ pub(super) fn battery_width(ui: &Ui, flight: &FlightLog, t: f64, style: BarStyle
 /// The charge on its track, with the flight time left, centered on `center` at `top` within
 /// `room` and as wide as it allows: nothing without the charges the aircraft needs nor the
 /// time left. Returns its rectangle.
+#[profiling::function]
 pub(super) fn battery(
     ui: &Ui,
     flight: &FlightLog,
@@ -687,6 +709,7 @@ struct Part {
 }
 
 /// Over a part of the charge's bar, outlines it and says what it is, at once
+#[profiling::function]
 fn explain(
     ui: &Ui,
     rect: Rect,
@@ -828,10 +851,10 @@ struct Reading {
 
 /// The values of the flight: height, distance, vertical and horizontal speeds, the vision
 /// height
-fn readings(flight: &FlightLog, t: f64, units: Units) -> Vec<Reading> {
+fn readings(ctx: &egui::Context, flight: &FlightLog, t: f64, units: Units) -> Vec<Reading> {
     let read = |channel: Channel, precision: usize| reading(flight, channel, t, units, precision);
     let room = |channel: Channel, precision: usize, unsigned: bool| {
-        widest(flight, channel, units, precision, unsigned)
+        widest(ctx, flight, channel, units, precision, unsigned)
     };
     // Climbing or sinking, by an arrow rather than a sign
     let vertical = read(Channel::VerticalSpeed, 1).map(|(n, unit)| {
@@ -876,19 +899,14 @@ fn readings(flight: &FlightLog, t: f64, units: Units) -> Vec<Reading> {
 }
 
 /// What each part of the values' bar is, in its order, with the most of the flight
-fn values_hints(flight: &FlightLog, t: f64, units: Units) -> Vec<Hint> {
+fn values_hints(ctx: &egui::Context, flight: &FlightLog, t: f64, units: Units) -> Vec<Hint> {
     let now = |channel, precision| {
         reading(flight, channel, t, units, precision)
             .map_or_else(|| "—".to_owned(), |(n, unit)| format!("{n} {unit}"))
     };
     let most = |channel: Channel, precision, highest: bool| {
-        let series = flight.series(channel)?;
-        let values = series.iter().filter(|v| v.is_finite());
-        let v = if highest {
-            values.fold(f64::NEG_INFINITY, f64::max)
-        } else {
-            values.fold(f64::INFINITY, f64::min)
-        };
+        let (lo, hi) = range(ctx, flight, channel)?;
+        let v = if highest { hi } else { lo };
         v.is_finite().then(|| {
             let quantity = channel.info().quantity;
             format!(
@@ -1046,7 +1064,7 @@ fn cells(
     text: TelemetryText,
 ) -> (Vec<Cell>, f32) {
     let painter = ui.painter();
-    let cells: Vec<Cell> = readings(flight, t, units)
+    let cells: Vec<Cell> = readings(ui.ctx(), flight, t, units)
         .iter()
         .map(|reading| Cell::new(painter, reading, text))
         .collect();
@@ -1057,6 +1075,7 @@ fn cells(
 
 /// The least width of the telemetry with all its columns, all as wide as the widest, and its
 /// height
+#[profiling::function]
 pub(super) fn telemetry_size(
     ui: &Ui,
     flight: &FlightLog,
@@ -1072,6 +1091,7 @@ pub(super) fn telemetry_size(
 /// The telemetry as an instrument: a plate at `rect` of columns of equal width, each a value
 /// under its name, split by hairlines. As many columns as hold in it, from the first. Returns the
 /// plate's rectangle, as wide as the columns shown.
+#[profiling::function]
 pub(super) fn telemetry(
     ui: &Ui,
     flight: &FlightLog,
@@ -1119,7 +1139,7 @@ pub(super) fn telemetry(
         ui,
         "values",
         (plate_rect, parts),
-        values_hints(flight, t, units),
+        values_hints(ui.ctx(), flight, t, units),
         Side::Above,
     );
     Some(plate_rect)
@@ -1149,6 +1169,7 @@ fn gimbal_top(flight: &FlightLog) -> f32 {
 
 /// The gimbal's pitch on a vertical scale at `x` across `span`: rings at level and straight down,
 /// a dash every 7.5°, a dot at the pitch with its value on its left. Nothing without a gimbal.
+#[profiling::function]
 pub(super) fn gimbal(ui: &Ui, flight: &FlightLog, t: f64, x: f32, span: RangeInclusive<f32>) {
     let Some(pitch) = value(flight, Channel::Gimbal(Angle::Pitch), t) else {
         return;
@@ -1218,6 +1239,7 @@ const OBSTACLE_ROWS: [(f64, bool); 4] = [(10.0, false), (7.0, false), (4.0, true
 /// a mirror under the view. Lit amber then red as it comes closer, the others faint, its
 /// distance on the nearest. Nothing without one within 10 m.
 #[allow(clippy::too_many_arguments)]
+#[profiling::function]
 pub(super) fn obstacle(
     ui: &Ui,
     flight: &FlightLog,

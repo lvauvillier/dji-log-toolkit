@@ -13,6 +13,7 @@ use crate::units::Units;
 const COLUMN_GAP: f32 = 16.0;
 const ROW_GAP: f32 = 8.0;
 
+#[profiling::function]
 pub fn ui(ui: &mut Ui, flight: &FlightLog, session: &Session, units: Units) {
     let t = session.playhead();
     let now = now(flight, t, units);

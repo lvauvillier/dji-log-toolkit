@@ -29,8 +29,18 @@ pub(super) struct Flown {
     takeoff: Option<f32>,
     /// The tiles of land kept along the track, for the key of the track they are under
     along: (u64, Vec<TileId>),
-    /// The track on the land, for the key of what it was built from
-    track: Option<(u64, Arc<Track>)>,
+    /// The track on the land, for the key of its path and the revision of the land it was
+    /// placed on, with the box of the world it covers
+    track: Option<Built>,
+}
+
+/// A track placed on the land
+struct Built {
+    key: u64,
+    revision: u64,
+    /// West, north, east, south, in the world's coordinates
+    area: [f64; 4],
+    track: Arc<Track>,
 }
 
 impl Flown {
@@ -129,14 +139,26 @@ impl Flown {
         path_key: u64,
         path: &dyn Fn() -> Vec<PathPoint>,
     ) -> Arc<Track> {
-        let key = path_key ^ store.revision().rotate_left(29) ^ u64::from(self.takeoff.is_some());
-        if let Some((built, track)) = &self.track {
-            if *built == key {
-                return track.clone();
+        let key = path_key ^ u64::from(self.takeoff.is_some());
+        let revision = store.revision();
+        // The land drawn changes as the view moves: the track is placed again only when it
+        // does under it
+        if let Some(built) = &mut self.track {
+            if built.key == key && !store.changed_since(built.revision, built.area) {
+                built.revision = revision;
+                return built.track.clone();
             }
         }
+        let path = path();
+        let area = path.iter().fold(
+            [f64::MAX, f64::MAX, f64::MIN, f64::MIN],
+            |[west, north, east, south], point| {
+                let (x, y) = mercator(point.lat, point.lon);
+                [west.min(x), north.min(y), east.max(x), south.max(y)]
+            },
+        );
         let track = Arc::new(match self.takeoff {
-            Some(height) => Track::new(self.local(), height, &path(), &|lat, lon| {
+            Some(height) => Track::new(self.local(), height, &path, &|lat, lon| {
                 let (x, y) = mercator(lat, lon);
                 self.ground_at(store, [x, y])
             }),
@@ -145,7 +167,12 @@ impl Flown {
                 points: Vec::new(),
             },
         });
-        self.track = Some((key, track.clone()));
+        self.track = Some(Built {
+            key,
+            revision,
+            area,
+            track: track.clone(),
+        });
         track
     }
 

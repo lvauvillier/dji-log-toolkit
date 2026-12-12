@@ -316,7 +316,8 @@ impl ViewerApp {
         }
     }
 
-    /// `VIEWER_OPEN` (a log), `VIEWER_AT` (seconds) and `VIEWER_SCREENSHOT` (a PNG, then quit):
+    /// `VIEWER_OPEN` (a log), `VIEWER_AT` (seconds), `VIEWER_PLAY` (seconds of playback before
+    /// the shot) and `VIEWER_SCREENSHOT` (a PNG, then quit):
     /// visual checks without a person
     #[cfg(not(target_arch = "wasm32"))]
     fn launch_options(&mut self) {
@@ -334,16 +335,13 @@ impl ViewerApp {
             let params = json!({ "three_d": three_d != "0" });
             let _ = self.viewer.execute(Call::new("map_view_set", params));
         }
-        // `VIEWER_WINDOW=900x640`: the window's size in points, for a screenshot at one of the
-        // map's breakpoints
-        let window = std::env::var("VIEWER_WINDOW").ok().and_then(|size| {
-            let (width, height) = size.split_once('x')?;
-            Some(egui::vec2(width.parse().ok()?, height.parse().ok()?))
-        });
+        let window = screenshot_window();
         self.screenshot = var_os("VIEWER_SCREENSHOT").map(|path| Screenshot {
             path: path.into(),
             window,
             settled_since: None,
+            play: var_os("VIEWER_PLAY").and_then(|s| s.to_str()?.parse().ok()),
+            playing_since: None,
             taken: false,
         });
     }
@@ -662,11 +660,20 @@ impl ViewerApp {
         // animations to settle
         let now = ctx.input(|i| i.time);
         if let Some(size) = screenshot.window {
-            if (ctx.content_rect().size() - size).length() > 1.0 {
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
-                screenshot.settled_since = None;
-                ctx.request_repaint();
-                return;
+            let have = ctx.content_rect().size();
+            if (have - size).length() > 1.0 {
+                // Asked again for a while, not against a window manager that keeps its own
+                if now < RESIZE_FOR {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+                    screenshot.settled_since = None;
+                    ctx.request_repaint();
+                    return;
+                }
+                eprintln!(
+                    "The window is {}x{}, not {}x{}: the screenshot is taken at its size",
+                    have.x, have.y, size.x, size.y
+                );
+                screenshot.window = None;
             }
         }
         if self.jobs.is_busy() || self.viewer.is_busy() {
@@ -678,6 +685,20 @@ impl ViewerApp {
             ctx.request_repaint();
             return;
         }
+        if let Some(seconds) = screenshot.play {
+            match screenshot.playing_since {
+                None => {
+                    screenshot.playing_since = Some(now);
+                    self.dispatch(Call::new("playback_play", json!({})));
+                    return;
+                }
+                Some(started) if now - started < seconds => return,
+                Some(_) => self.dispatch(Call::new("playback_pause", json!({}))),
+            }
+        }
+        let Some(screenshot) = &mut self.screenshot else {
+            return;
+        };
         screenshot.taken = true;
         let path = screenshot.path.clone();
         let ctx_ = ctx.clone();
@@ -692,14 +713,31 @@ impl ViewerApp {
     }
 }
 
+/// `VIEWER_WINDOW=900x640`: the window's size in points, for a screenshot at one of the map's
+/// breakpoints
+#[cfg(not(target_arch = "wasm32"))]
+pub fn screenshot_window() -> Option<egui::Vec2> {
+    let size = std::env::var("VIEWER_WINDOW").ok()?;
+    let (width, height) = size.split_once('x')?;
+    Some(egui::vec2(width.parse().ok()?, height.parse().ok()?))
+}
+
+/// Seconds from the start that a screenshot's window is asked for its size
+#[cfg(not(target_arch = "wasm32"))]
+const RESIZE_FOR: f64 = 2.0;
+
 #[cfg(not(target_arch = "wasm32"))]
 struct Screenshot {
     path: std::path::PathBuf,
-    /// The window's size asked for, asked again until it has it: a window manager may set its
-    /// own once the window shows
+    /// The window's size asked for, asked again until it has it, for `RESIZE_FOR` seconds at
+    /// most: a window manager may set its own once the window shows
     window: Option<egui::Vec2>,
     /// When the jobs ended: animations (a modal fading in) take a moment after
     settled_since: Option<f64>,
+    /// `VIEWER_PLAY`: seconds of playback once settled, before the shot, and when it started;
+    /// the same frames at each run, to measure what they cost
+    play: Option<f64>,
+    playing_since: Option<f64>,
     taken: bool,
 }
 
@@ -729,7 +767,15 @@ impl eframe::App for ViewerApp {
         self.take_screenshot(ctx);
     }
 
+    #[profiling::function]
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Why this frame was drawn: what asked for it in the last one
+        #[cfg(feature = "profile")]
+        {
+            let causes = ui.ctx().repaint_causes();
+            let causes: Vec<String> = causes.iter().map(ToString::to_string).collect();
+            profiling::scope!("repaint causes", &causes.join(" | "));
+        }
         #[cfg(target_os = "macos")]
         crate::window::place_buttons(_frame, ui.ctx(), shell::BAR_CENTER);
         self.name_window(ui.ctx());

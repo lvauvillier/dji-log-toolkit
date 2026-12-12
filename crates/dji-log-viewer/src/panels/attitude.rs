@@ -4,6 +4,7 @@
 //! shows it large with its values; the map, small on a plate.
 
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 
 use egui::{
     vec2, Align2, Color32, CornerRadius, Painter, Pos2, Rect, Rgba, Sense, Shape, Stroke, Ui,
@@ -54,6 +55,7 @@ pub(super) const FRONT: Color32 = Color32::from_rgb(0xf2, 0x5f, 0x5c);
 type Point = [f32; 3];
 
 /// The panel: the drawing as large as the panel lets it, the values under it
+#[profiling::function]
 pub fn ui(ui: &mut Ui, flight: &FlightLog, t: f64) {
     let attitude = attitude_at(flight, t);
     // The values across the panel's width, and the drawing in the height they leave
@@ -459,6 +461,31 @@ fn aircraft(painter: &Painter, view: &View, attitude: &Attitude) {
 /// A point on the screen, in hundredths of a point
 type Key = (i32, i32);
 
+/// Hashes the points of the edges: a multiply and a rotation for each number, quicker than the
+/// standard hasher, which guards against keys chosen to collide that these can't be
+#[derive(Default)]
+struct EdgeHasher(u64);
+
+impl Hasher for EdgeHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.write_u64(u64::from(byte));
+        }
+    }
+
+    fn write_i32(&mut self, i: i32) {
+        self.write_u64(u64::from(i as u32));
+    }
+
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
 /// The triangles in one mesh, in their order, with their outline smoothed as egui smooths its
 /// shapes: past each edge of the outline, a pixel wide strip that fades out. The edges two
 /// triangles share get none, or the seams between them would show.
@@ -474,7 +501,9 @@ fn feathered(triangles: &[Triangle], pixel: f32) -> egui::Mesh {
             (b, a)
         }
     };
-    let mut shared: HashMap<(Key, Key), u32> = HashMap::new();
+    // How many triangles have each edge: hashed by a quick hasher, as it is at each frame
+    let mut shared: HashMap<(Key, Key), u32, BuildHasherDefault<EdgeHasher>> =
+        HashMap::with_capacity_and_hasher(triangles.len() * 3, BuildHasherDefault::default());
     for (_, corners) in triangles {
         for i in 0..3 {
             *shared
@@ -540,13 +569,17 @@ fn rgba(color: Color32) -> [u8; 4] {
 type Triangle = (f32, [(Pos2, Color32); 3]);
 
 /// The longest edge of the triangles that are sorted, in units of the models: small enough that
-/// sorting them by depth draws what is in front last, as a depth buffer would
+/// sorting them by depth draws what is in front last, as a depth buffer would; and on the screen,
+/// in points, at the least: finer would only make more of them, the small drawings over the map
+/// thousands for nothing
 const PIECE: f32 = 0.06;
+const PIECE_POINTS: f32 = 10.0;
 
 /// The triangles of a model placed by `model`, lit as the 3D map lights its models: half in the
 /// shade, the rest as they face the light, which comes from behind the viewer, on the left, high.
 /// Those of its volumes that face away are left out: they are hidden, and would be drawn over
-/// what hides them when sorted by depth. The others are cut in pieces of [`PIECE`].
+/// what hides them when sorted by depth. The others are cut in pieces of [`PIECE`], or of
+/// [`PIECE_POINTS`] on the screen where that is longer.
 fn add_triangles(
     triangles: &mut Vec<Triangle>,
     view: &View,
@@ -560,6 +593,7 @@ fn add_triangles(
         [x, y, z]
     };
     let origin = point([0.0; 3]);
+    let piece = PIECE.max(PIECE_POINTS / view.scale);
     // Each vertex placed, its normal if it is lit, and its color in linear light
     let corners: Vec<(Point, Option<Point>, Rgba)> = mesh
         .vertices
@@ -594,7 +628,7 @@ fn add_triangles(
             .iter()
             .map(|&(p, q)| math::length(math::sub(q, p)))
             .fold(0.0, f32::max);
-        let n = ((longest / PIECE).ceil() as usize).clamp(1, 16);
+        let n = ((longest / piece).ceil() as usize).clamp(1, 16);
         // The point of the triangle `i` and `j` n-ths of the way to its second and third corners
         let at = |i: usize, j: usize| {
             let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);

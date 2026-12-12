@@ -111,7 +111,14 @@ fn fogged(rgb: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
     if (u.air.y <= 0.0) {
         return mix(rgb, u.fog_color.rgb, far);
     }
-    // With the air, the land fades into the sky right behind it
+    // With the air, the land fades into the sky right behind it: each of them only where it
+    // shows, as both go through the air step by step
+    if (far <= 0.0) {
+        return hazed(rgb, world);
+    }
+    if (far >= 1.0) {
+        return air_sky(normalize(world));
+    }
     return mix(hazed(rgb, world), air_sky(normalize(world)), far);
 }
 
@@ -126,6 +133,9 @@ const AIR_LAND: f32 = 60000.0;
 const AIR_THICK: f32 = 150000.0;
 const AIR_PALE: vec3<f32> = vec3<f32>(0.62, 0.72, 0.88);
 const AIR_STEPS: i32 = 24;
+// The longest step, in meters: the air's density changes little over it, so that a way to the
+// land near the eye takes one or two steps, and only the long ways of the sky take them all
+const AIR_STEP: f32 = 2500.0;
 const AIR_SPACE: f32 = 1500000.0;
 
 // The meters of air at the land's density along `way` from the eye, up to `far`
@@ -147,9 +157,10 @@ fn air_through(way: vec3<f32>, far: f32) -> f32 {
     if (end <= start) {
         return 0.0;
     }
-    let step = (end - start) / f32(AIR_STEPS);
+    let steps = clamp(i32(ceil((end - start) / AIR_STEP)), 1, AIR_STEPS);
+    let step = (end - start) / f32(steps);
     var sum = 0.0;
-    for (var i = 0; i < AIR_STEPS; i++) {
+    for (var i = 0; i < steps; i++) {
         let at = from_center + way * (start + (f32(i) + 0.5) * step);
         sum += exp(-max(length(at) - radius, 0.0) / u.air.z);
     }
