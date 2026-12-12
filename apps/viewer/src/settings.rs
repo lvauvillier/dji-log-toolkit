@@ -1,5 +1,5 @@
-//! The settings window: a page per subject, chosen in a sidebar. General: the theme, the units
-//! and the layouts. Map: the hints over it and the Mapbox token, whose imagery, map and buildings
+//! The settings window: a page per subject, chosen in a sidebar. General: the theme, the units,
+//! the serial numbers hidden and the layouts. Map: the hints over it and the Mapbox token, whose imagery, map and buildings
 //! it shows in place of the viewer's own. DJI API key: what opens the encrypted logs.
 
 use egui::{Align, CornerRadius, Frame, Layout, Margin, Rect, Sense, Stroke, Ui, UiBuilder, Vec2};
@@ -153,6 +153,8 @@ pub struct Values<'a> {
     pub theme: &'a mut theme::Choice,
     /// The parts over the map named on hover
     pub hints: &'a mut bool,
+    /// The serial numbers shown only by their ends, and left out of the exports
+    pub hide_serials: &'a mut bool,
     pub busy: bool,
 }
 
@@ -182,7 +184,9 @@ pub fn ui(settings: &mut Settings, values: Values<'_>, ctx: &egui::Context) -> O
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             let chosen = match settings.page {
-                                Page::General => general(ui, values.units, values.theme),
+                                Page::General => {
+                                    general(ui, values.units, values.theme, values.hide_serials)
+                                }
                                 Page::Map => map(ui, settings, values.hints),
                                 Page::Key => key_page(ui, settings, values.key, values.busy),
                             };
@@ -300,7 +304,12 @@ fn header(ui: &mut Ui, title: &str) -> bool {
     closed
 }
 
-fn general(ui: &mut Ui, units: &mut Units, choice: &mut theme::Choice) -> Option<Action> {
+fn general(
+    ui: &mut Ui,
+    units: &mut Units,
+    choice: &mut theme::Choice,
+    hide_serials: &mut bool,
+) -> Option<Action> {
     let mut action = None;
     group(ui, "Appearance", |ui| {
         row(ui, "Theme", "Light or dark, or as the system is.", |ui| {
@@ -323,6 +332,18 @@ fn general(ui: &mut Ui, units: &mut Units, choice: &mut theme::Choice) -> Option
                 let selected = Units::ALL.iter().position(|u| u == units).unwrap_or(0);
                 if let Some(index) = widgets::dropdown(ui, "settings units", &labels, selected) {
                     *units = Units::ALL[index];
+                }
+            },
+        );
+    });
+    group(ui, "Privacy", |ui| {
+        row(
+            ui,
+            "Hide serial numbers",
+            "Of the aircraft, its camera, remote and batteries, shown by their ends only and left out of the exports: for screenshots and files you share.",
+            |ui| {
+                if widgets::switch(ui, *hide_serials, "Hide serial numbers", 18.0) {
+                    *hide_serials = !*hide_serials;
                 }
             },
         );

@@ -128,6 +128,10 @@ fn launch_state(mut state: ViewerState) -> ViewerState {
     {
         state.units = units;
     }
+    // The serial numbers hidden, as by the setting
+    if var_os("VIEWER_HIDE_SERIALS").is_some() {
+        state.hide_serials = true;
+    }
     // The land as a map, or as aerial imagery
     if let Some(basemap) = var_os("VIEWER_BASEMAP") {
         state.map_basemap = if basemap == "map" {

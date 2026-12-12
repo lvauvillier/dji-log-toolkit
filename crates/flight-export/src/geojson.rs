@@ -45,6 +45,15 @@ pub fn geojson(flight: &FlightLog, mut properties: JsonObject) -> GeoJson {
     })
 }
 
+/// The serial numbers of [`properties`] left out, as a log without them: null
+pub fn leave_out_serials(properties: &mut JsonObject) {
+    for key in ["aircraftSN", "cameraSN"] {
+        if let Some(value) = properties.get_mut(key) {
+            *value = JsonValue::Null;
+        }
+    }
+}
+
 /// What the model knows of the flight, in the property names of the DJI logs' details where they
 /// have one: the aircraft, the place, the start, the duration and the maximums. A value the log
 /// leaves out is null.
@@ -136,5 +145,18 @@ mod tests {
         let properties = feature.properties.unwrap();
         assert!(properties["startTime"].is_null());
         assert!(!properties.contains_key("coordTimes"));
+    }
+
+    #[test]
+    fn serials_left_out_are_null() {
+        let mut flight = flight(&[(0.0, 0.0, 0.0)], None);
+        flight.meta.aircraft.serial = Some("08QUE5D00A1B7B".into());
+        flight.meta.camera_serial = Some("12345".into());
+        let mut properties = properties(&flight);
+        assert_eq!(properties["aircraftSN"], "08QUE5D00A1B7B");
+        leave_out_serials(&mut properties);
+        assert!(properties["aircraftSN"].is_null());
+        assert!(properties["cameraSN"].is_null());
+        assert!(properties.contains_key("aircraftName"));
     }
 }

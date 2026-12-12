@@ -73,6 +73,8 @@ pub struct ViewerState {
     pub map_colors: ColorBy,
     /// The parts over the map named as the pointer goes over them
     pub hints: bool,
+    /// The serial numbers shown only by their ends, and left out of the exports
+    pub hide_serials: bool,
     /// The lines the user hid in the charts, as `chart/channel`
     pub hidden_lines: Vec<String>,
     /// The columns of the frames table, by channel id: the default ones when none
@@ -92,6 +94,7 @@ impl Default for ViewerState {
             map_basemap: Basemap::default(),
             map_colors: ColorBy::default(),
             hints: true,
+            hide_serials: false,
             hidden_lines: Vec::new(),
             frame_columns: None,
             frame_widths: Default::default(),
@@ -159,6 +162,8 @@ pub struct Viewer {
     units: Units,
     /// The parts over the map named on hover
     hints: bool,
+    /// The serial numbers shown only by their ends, and left out of the exports
+    hide_serials: bool,
     theme: theme::Choice,
     palettes: theme::Palettes,
     charts: ChartsView,
@@ -220,6 +225,7 @@ impl Viewer {
             map,
             units: fixed.units.unwrap_or(given.units),
             hints: given.hints,
+            hide_serials: given.hide_serials,
             theme,
             palettes: options.palettes,
             charts: ChartsView::with_hidden(given.hidden_lines.iter().cloned().collect()),
@@ -291,6 +297,7 @@ impl Viewer {
             map_basemap: self.map.basemap(),
             map_colors: self.map.color_by(),
             hints: self.hints,
+            hide_serials: self.hide_serials,
             hidden_lines: self.charts.hidden.iter().cloned().collect(),
             frame_columns: self.frames.columns.clone(),
             frame_widths: self.frames.widths.clone(),
@@ -362,6 +369,18 @@ impl Viewer {
     pub fn set_hints(&mut self, hints: bool) {
         if hints != self.hints {
             self.hints = hints;
+            self.state_changed();
+        }
+    }
+
+    /// Whether the serial numbers are shown only by their ends, and left out of the exports
+    pub fn hide_serials(&self) -> bool {
+        self.hide_serials
+    }
+
+    pub fn set_hide_serials(&mut self, hide: bool) {
+        if hide != self.hide_serials {
+            self.hide_serials = hide;
             self.state_changed();
         }
     }
@@ -492,7 +511,13 @@ impl Viewer {
         self.dispatch(call.from(Caller::Host))
     }
 
-    fn dispatch(&mut self, call: Call) -> Option<Result<Value, CommandError>> {
+    fn dispatch(&mut self, mut call: Call) -> Option<Result<Value, CommandError>> {
+        // The exports leave the serial numbers out when they are hidden, unless the caller says
+        if self.hide_serials && call.id == "flight_export" {
+            if let Some(params) = call.params.as_object_mut() {
+                params.entry("serials").or_insert(Value::Bool(false));
+            }
+        }
         if let Some(result) = self.view_command(&call) {
             // Only a command that changes the view: a question asked each frame, as the menu
             // bar's, would otherwise draw the next one, and so on
@@ -853,6 +878,7 @@ impl Viewer {
             ground: self.ground.log(),
             frames: &mut self.frames,
             units: self.units,
+            hide_serials: self.hide_serials,
             features: &self.features,
             catalog: self.catalog.as_deref(),
             switches: map::Switches {

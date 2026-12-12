@@ -53,17 +53,20 @@ pub fn ui(app: &mut ViewerApp, ui: &mut Ui) {
     let busy = app.is_busy();
     let (mut units, mut choice) = (app.viewer.units(), app.viewer.theme());
     let mut hints = app.viewer.hints();
+    let mut hide_serials = app.viewer.hide_serials();
     let values = crate::settings::Values {
         key: &app.key,
         units: &mut units,
         theme: &mut choice,
         hints: &mut hints,
+        hide_serials: &mut hide_serials,
         busy,
     };
     let action = crate::settings::ui(&mut app.settings, values, ui.ctx());
     app.viewer.set_units(units);
     app.viewer.set_theme(choice);
     app.viewer.set_hints(hints);
+    app.viewer.set_hide_serials(hide_serials);
     if let Some(action) = action {
         app.settings_action(action);
     }

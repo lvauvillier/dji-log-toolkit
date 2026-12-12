@@ -10,7 +10,7 @@ mod kml;
 
 pub use csv::{csv, csv_of};
 pub use format::Format;
-pub use geojson::{geojson, properties};
+pub use geojson::{geojson, leave_out_serials, properties};
 pub use gpx::gpx;
 pub use kml::kml;
 

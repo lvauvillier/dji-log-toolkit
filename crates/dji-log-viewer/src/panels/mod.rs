@@ -590,6 +590,8 @@ pub struct Panels<'a> {
     pub ground: Option<&'a Arc<FlightLog>>,
     pub frames: &'a mut frames::FramesView,
     pub units: Units,
+    /// The serial numbers shown only by their ends
+    pub hide_serials: bool,
     pub features: &'a Features,
     /// The panels the user may add: all of them without
     pub catalog: Option<&'a [Pane]>,
@@ -668,7 +670,9 @@ impl Behavior<Pane> for Panels<'_> {
                 (Pane::Events, Some(flight)) => {
                     events::ui(ui, flight, self.session.playhead(), self.calls)
                 }
-                (Pane::Details, Some(flight)) => details::ui(ui, flight, self.units),
+                (Pane::Details, Some(flight)) => {
+                    details::ui(ui, flight, self.units, self.hide_serials)
+                }
                 (Pane::Frames, Some(_)) => {
                     let export = self.features.has(Feature::Export);
                     frames::ui(

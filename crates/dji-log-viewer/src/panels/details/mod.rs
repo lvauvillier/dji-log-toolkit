@@ -45,8 +45,27 @@ struct Section {
 /// The warnings of a log that doesn't give them, in percent: the low and the critical one
 const DEFAULT_WARNINGS: [f64; 2] = [20.0, 10.0];
 
+/// A serial number as shown: when hidden, its first four and last two characters only, enough
+/// to tell two apart without giving it away
+fn shown_serial(serial: Option<&str>, hidden: bool) -> Option<String> {
+    let serial = serial?;
+    if !hidden {
+        return Some(serial.to_owned());
+    }
+    let chars: Vec<char> = serial.chars().collect();
+    let kept = if chars.len() > 8 { (4, 2) } else { (0, 0) };
+    let hidden = chars.len() - kept.0 - kept.1;
+    Some(
+        chars[..kept.0]
+            .iter()
+            .chain(std::iter::repeat_n(&'•', hidden))
+            .chain(&chars[chars.len() - kept.1..])
+            .collect(),
+    )
+}
+
 #[profiling::function]
-pub fn ui(ui: &mut Ui, flight: &FlightLog, units: Units) {
+pub fn ui(ui: &mut Ui, flight: &FlightLog, units: Units, hide_serials: bool) {
     // The same through the flight: worked out once, from its whole series, for its units
     // and the colors of the theme
     let id = egui::Id::unique((
@@ -55,13 +74,14 @@ pub fn ui(ui: &mut Ui, flight: &FlightLog, units: Units) {
         flight.series.len(),
         std::mem::discriminant(&units),
         ui.visuals().dark_mode,
+        hide_serials,
     ));
     let content = ui
         .data(|d| d.get_temp::<Arc<Content>>(id))
         .unwrap_or_else(|| {
             let content = Arc::new(Content {
                 tiles: tiles(flight, units),
-                sections: sections(flight, units)
+                sections: sections(flight, units, hide_serials)
                     .into_iter()
                     .filter(|s| !s.rows.is_empty() || !s.visuals.is_empty())
                     .collect(),
@@ -262,7 +282,8 @@ fn row(ui: &mut Ui, name: &str, value: &str, color: Color32) {
     );
 }
 
-fn sections(flight: &FlightLog, units: Units) -> Vec<Section> {
+fn sections(flight: &FlightLog, units: Units, hide_serials: bool) -> Vec<Section> {
+    let serial = |serial: &Option<String>| shown_serial(serial.as_deref(), hide_serials);
     let summary = &flight.summary;
     let meta = &flight.meta;
     let length = |m: f64| {
@@ -333,9 +354,9 @@ fn sections(flight: &FlightLog, units: Units) -> Vec<Section> {
     let aircraft_rows = [
         ("Name", meta.aircraft.name.clone()),
         ("Model", meta.aircraft.model.clone()),
-        ("Serial", meta.aircraft.serial.clone()),
-        ("Camera serial", meta.camera_serial.clone()),
-        ("Remote serial", meta.remote_serial.clone()),
+        ("Serial", serial(&meta.aircraft.serial)),
+        ("Camera serial", serial(&meta.camera_serial)),
+        ("Remote serial", serial(&meta.remote_serial)),
     ];
     let mut flight_section = section(Icon::Info, "Flight", flight_rows);
     flight_section
@@ -360,10 +381,18 @@ fn sections(flight: &FlightLog, units: Units) -> Vec<Section> {
             Some(battery),
             index == 0,
             units,
+            hide_serials,
         ));
     }
     if meta.batteries.is_empty() {
-        sections.push(battery_section(flight, "Battery", None, true, units));
+        sections.push(battery_section(
+            flight,
+            "Battery",
+            None,
+            true,
+            units,
+            hide_serials,
+        ));
     }
 
     let app = meta.app.as_ref();
@@ -387,6 +416,7 @@ fn battery_section(
     battery: Option<&BatteryInfo>,
     first: bool,
     units: Units,
+    hide_serials: bool,
 ) -> Section {
     let id = battery.map_or(BatteryId::Total, |b| b.id);
     // A channel of the battery, or the total's for the first when the pack has none
@@ -488,7 +518,10 @@ fn battery_section(
                 "Cells",
                 battery.and_then(|b| b.cell_count).map(|n| n.to_string()),
             ),
-            ("Serial", battery.and_then(|b| b.serial.clone())),
+            (
+                "Serial",
+                battery.and_then(|b| shown_serial(b.serial.as_deref(), hide_serials)),
+            ),
         ],
     );
     // The charge first, in the color of what is left
@@ -532,5 +565,28 @@ fn section<const N: usize>(
                 Some((name, value, None))
             })
             .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hidden_serial_keeps_only_its_ends() {
+        assert_eq!(
+            shown_serial(Some("08QUE5D00A1B7B"), true).as_deref(),
+            Some("08QU••••••••7B")
+        );
+        // Too short to keep any of it
+        assert_eq!(
+            shown_serial(Some("ABC123"), true).as_deref(),
+            Some("••••••")
+        );
+        assert_eq!(
+            shown_serial(Some("08QUE5D00A1B7B"), false).as_deref(),
+            Some("08QUE5D00A1B7B")
+        );
+        assert_eq!(shown_serial(None, true), None);
     }
 }

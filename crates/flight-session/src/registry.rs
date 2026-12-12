@@ -73,7 +73,8 @@ static COMMANDS: &[Command] = &[
                 "properties": {
                     "format": { "type": "string", "enum": Format::ALL.map(Format::id) },
                     "name": { "type": "string", "description": "Name of the track, in GPX and KML; the aircraft's by default" },
-                    "channels": { "type": "array", "items": { "type": "string" }, "description": "In CSV, only these channels, by id, in this order; all of them by default" }
+                    "channels": { "type": "array", "items": { "type": "string" }, "description": "In CSV, only these channels, by id, in this order; all of them by default" },
+                    "serials": { "type": "boolean", "description": "Whether the serial numbers of the aircraft and its camera are in the file (GeoJSON); true by default" }
                 },
                 "required": ["format"]
             })
@@ -461,6 +462,16 @@ fn flight_export(session: &Session, call: Call) -> Result<Work, CommandError> {
             ))
         }
     };
+    let serials = match call.params.get("serials") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(serials)) => *serials,
+        Some(_) => {
+            return Err(CommandError::new(
+                ErrorCode::InvalidParams,
+                "`serials` must be true or false",
+            ))
+        }
+    };
     let name = string(&call.params, "name")?
         .map(str::to_owned)
         .or_else(|| log.meta.aircraft.name.clone())
@@ -470,6 +481,11 @@ fn flight_export(session: &Session, call: Call) -> Result<Work, CommandError> {
             (Format::Csv, Some(channels)) => flight_export::csv_of(&log, Some(channels))
                 .map_err(|error| error.to_string())
                 .and_then(|bytes| String::from_utf8(bytes).map_err(|error| error.to_string())),
+            (Format::GeoJson, _) if !serials => {
+                let mut properties = flight_export::properties(&log);
+                flight_export::leave_out_serials(&mut properties);
+                Ok(flight_export::geojson(&log, properties).to_string())
+            }
             _ => format.content(&log, &name),
         }
         .map_err(|error| {
