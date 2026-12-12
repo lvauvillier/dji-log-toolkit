@@ -40,11 +40,19 @@ struct Uniforms {
     // sky), the height over which its density falls by a third; and its blue when thin
     air: vec4<f32>,
     air_color: vec4<f32>,
+    // A tile of land: its width in meters, how deep its skirts hang and how far out they lean,
+    // and meters of its frame for the whole world's square
+    tile: vec4<f32>,
+    // A tile of land: where its north-west corner is on its elevation tile and its width, in
+    // shares of the elevation tile, and the cells of its grid on a side
+    dem: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(1) @binding(0) var image: texture_2d<f32>;
 @group(1) @binding(1) var image_sampler: sampler;
+// The heights of the elevation tile of a tile of land, in meters
+@group(2) @binding(0) var heights: texture_2d<f32>;
 
 fn linear(srgb: vec3<f32>) -> vec3<f32> {
     let low = srgb / 12.92;
@@ -210,12 +218,48 @@ struct TerrainOut {
     @location(2) world: vec3<f32>,
 };
 
+// The height of the land at a point of its tile, 0 to 1 from its north-west corner, between the
+// pixels of its elevation tile, pixel centers at halves, as `Dem::height_at_world` reads them;
+// past the elevation tile, at its edge
+fn ground(uv: vec2<f32>) -> f32 {
+    let size = vec2<i32>(textureDimensions(heights));
+    let last = size - vec2<i32>(1);
+    let pixel = clamp(
+        (u.dem.xy + uv * u.dem.z) * vec2<f32>(size) - 0.5,
+        vec2<f32>(0.0),
+        vec2<f32>(last),
+    );
+    let c = vec2<i32>(floor(pixel));
+    let f = pixel - floor(pixel);
+    let d = min(c + vec2<i32>(1), last);
+    let top = mix(textureLoad(heights, c, 0).r, textureLoad(heights, vec2<i32>(d.x, c.y), 0).r, f.x);
+    let bottom = mix(textureLoad(heights, vec2<i32>(c.x, d.y), 0).r, textureLoad(heights, d, 0).r, f.x);
+    return mix(top, bottom, f.y);
+}
+
+// A point of the grid of the tiles, as MapLibre's: on the heights of the tile drawn, in meters
+// east and north of its middle; a skirt hangs under its edge and leans out of it, a cap over a
+// pole goes on past the world's square
 @vertex
-fn vs_terrain(
-    @location(0) position: vec3<f32>,
-    @location(1) normal: vec3<f32>,
-    @location(2) uv: vec2<f32>,
-) -> TerrainOut {
+fn vs_terrain(@location(0) grid: vec4<f32>) -> TerrainOut {
+    let uv = grid.xy;
+    let width = u.tile.x;
+    // Its slope from the heights a cell away on each side
+    let step = 1.0 / u.dem.w;
+    let cell = width * step;
+    let east = ground(uv + vec2<f32>(step, 0.0)) - ground(uv - vec2<f32>(step, 0.0));
+    let north = ground(uv - vec2<f32>(0.0, step)) - ground(uv + vec2<f32>(0.0, step));
+    let normal = normalize(cross(vec3<f32>(2.0 * cell, 0.0, east), vec3<f32>(0.0, 2.0 * cell, north)));
+    var position = vec3<f32>(
+        (uv.x - 0.5) * width,
+        (0.5 - uv.y) * width + grid.w * u.tile.w,
+        ground(uv),
+    );
+    if (grid.z > 0.5) {
+        let side = select(vec2<f32>(0.0), vec2<f32>(-1.0), uv <= vec2<f32>(0.0))
+            + select(vec2<f32>(0.0), vec2<f32>(1.0), uv >= vec2<f32>(1.0));
+        position += vec3<f32>(side.x * u.tile.z, -side.y * u.tile.z, -u.tile.y);
+    }
     var out: TerrainOut;
     let world = place(position);
     out.clip = u.view_proj * world;

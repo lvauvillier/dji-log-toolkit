@@ -48,6 +48,12 @@ struct Uniforms {
     /// sky), the height over which its density falls by a third; and its blue when thin
     air: [f32; 4],
     air_color: [f32; 4],
+    /// A tile of land: its width in meters, how deep its skirts hang and how far out they lean,
+    /// and meters of its frame for the whole world's square
+    tile: [f32; 4],
+    /// A tile of land: where its north-west corner is on its elevation tile and its width, in
+    /// shares of the elevation tile, and the cells of its grid on a side
+    dem: [f32; 4],
 }
 
 pub struct Renderer {
@@ -73,6 +79,10 @@ pub struct Renderer {
     sky: wgpu::RenderPipeline,
     uniform_layout: wgpu::BindGroupLayout,
     image_layout: wgpu::BindGroupLayout,
+    /// The heights of an elevation tile, for the terrain
+    heights_layout: wgpu::BindGroupLayout,
+    /// The heights of the land without elevation: at sea level
+    sea_level: wgpu::BindGroup,
     sampler: wgpu::Sampler,
     /// The texture of the land without imagery
     blank: wgpu::BindGroup,

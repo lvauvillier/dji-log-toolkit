@@ -2,10 +2,10 @@
 
 use std::collections::HashMap;
 
-use super::gpu::{image_group, upload_image, COLOR, DEPTH, SAMPLES};
+use super::gpu::{heights_group, image_group, upload_heights, upload_image, COLOR, DEPTH, SAMPLES};
 use super::Renderer;
 use crate::buildings::BuildingVertex;
-use crate::land::TerrainVertex;
+use crate::land::GridVertex;
 use crate::mesh::SolidVertex;
 use crate::track::LineVertex;
 
@@ -50,9 +50,26 @@ impl Renderer {
                 },
             ],
         });
-        let scene_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("flight-scene"),
-            bind_group_layouts: &[Some(&uniform_layout), Some(&image_layout)],
+        let heights_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("flight-scene elevation"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
+        let terrain_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("flight-scene terrain"),
+            bind_group_layouts: &[
+                Some(&uniform_layout),
+                Some(&image_layout),
+                Some(&heights_layout),
+            ],
             immediate_size: 0,
         });
         let solid_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -82,8 +99,8 @@ impl Renderer {
                 })
                 .collect()
         };
-        use wgpu::VertexFormat::{Float32, Float32x2, Float32x3, Unorm8x4};
-        let terrain_attributes = attributes(&[Float32x3, Float32x3, Float32x2]);
+        use wgpu::VertexFormat::{Float32, Float32x2, Float32x3, Float32x4, Unorm8x4};
+        let terrain_attributes = attributes(&[Float32x4]);
         let solid_attributes = attributes(&[Float32x3, Float32x3, Unorm8x4]);
         let building_attributes = attributes(&[Float32x3, Float32x3, Unorm8x4, Float32]);
         let line_attributes = attributes(&[Float32x3, Float32x3, Float32x2, Unorm8x4, Float32]);
@@ -162,11 +179,11 @@ impl Renderer {
             })
         };
         let terrain = pipeline(Spec {
-            layout: &scene_layout,
+            layout: &terrain_layout,
             vertex: "vs_terrain",
             fragment: "fs_terrain",
             attributes: &terrain_attributes,
-            stride: std::mem::size_of::<TerrainVertex>() as u64,
+            stride: std::mem::size_of::<GridVertex>() as u64,
             blend: None,
             depth_write: true,
             cull: None,
@@ -359,6 +376,11 @@ impl Renderer {
         let max_size = device.limits().max_texture_dimension_2d;
         let white = upload_image(device, queue, &[(1, 1, &[255; 4])]);
         let blank = image_group(device, &image_layout, &sampler, &white);
+        let sea_level = heights_group(
+            device,
+            &heights_layout,
+            &upload_heights(device, queue, 1, &[0.0]),
+        );
         let map = super::map::MapPainter::new(device, &shader, &blit_layout);
         Renderer {
             terrain,
@@ -375,6 +397,8 @@ impl Renderer {
             sky,
             uniform_layout,
             image_layout,
+            heights_layout,
+            sea_level,
             sampler,
             blank,
             max_size,

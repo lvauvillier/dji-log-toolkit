@@ -422,39 +422,6 @@ fn any_below(id: TileId, depth: u8, ready: &impl Fn(TileId) -> bool) -> bool {
             .any(|child| ready(child) || any_below(child, depth - 1, ready))
 }
 
-/// For each part drawn, the parts on its north, east, south and west as large as it or larger:
-/// those whose edge it shares whole. Where smaller ones are there, none: they share the edge.
-pub fn neighbors(draw: &[Piece]) -> Vec<[Option<usize>; 4]> {
-    let at: std::collections::HashMap<TileId, usize> = draw
-        .iter()
-        .enumerate()
-        .map(|(index, piece)| (piece.clip, index))
-        .collect();
-    draw.iter()
-        .map(|piece| {
-            let TileId { z, x, y } = piece.clip;
-            let last = (1u32 << z) - 1;
-            let sides = [
-                (y > 0).then(|| (x, y - 1)),
-                (x < last).then(|| (x + 1, y)),
-                (y < last).then(|| (x, y + 1)),
-                (x > 0).then(|| (x - 1, y)),
-            ];
-            sides.map(|side| {
-                let (x, y) = side?;
-                let mut tile = Some(TileId { z, x, y });
-                while let Some(id) = tile {
-                    if let Some(&index) = at.get(&id) {
-                        return Some(index);
-                    }
-                    tile = id.parent();
-                }
-                None
-            })
-        })
-        .collect()
-}
-
 /// The parts of a same tile over four tiles side by side, drawn as one over the tile they make
 fn merged(mut pieces: HashSet<Piece>) -> Vec<Piece> {
     loop {
@@ -513,26 +480,6 @@ mod tests {
             reach: 6000.0,
             globe: 0.0,
         }
-    }
-
-    #[test]
-    fn a_part_knows_the_parts_as_large_or_larger_beside_it() {
-        let id = |z: u8, x: u32, y: u32| TileId { z, x, y };
-        let piece = |clip: TileId| Piece { tile: clip, clip };
-        // Two tiles of 11 side by side, the west one split in four tiles of 12
-        let draw = [
-            piece(id(11, 11, 10)),
-            piece(id(12, 20, 20)),
-            piece(id(12, 21, 20)),
-            piece(id(12, 20, 21)),
-            piece(id(12, 21, 21)),
-        ];
-        let near = neighbors(&draw);
-        // The large tile has smaller ones on its west: they share its edge, none for it
-        assert_eq!(near[0], [None, None, None, None]);
-        // The north-east one of 12 has the large one on its east, and its sisters
-        assert_eq!(near[2], [None, Some(0), Some(4), Some(1)]);
-        assert_eq!(near[3], [Some(1), Some(4), None, None]);
     }
 
     #[test]

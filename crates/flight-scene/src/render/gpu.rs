@@ -99,6 +99,17 @@ impl Renderer {
         Slot { buffer, group }
     }
 
+    /// The heights of an elevation tile, put on the GPU, bound for the terrain
+    pub(super) fn heights(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        dem: &crate::terrain::Dem,
+    ) -> wgpu::BindGroup {
+        let view = upload_heights(device, queue, dem.size, dem.heights());
+        heights_group(device, &self.heights_layout, &view)
+    }
+
     pub(super) fn image_group(
         &self,
         device: &wgpu::Device,
@@ -205,5 +216,61 @@ pub(super) fn image_group(
                 resource: wgpu::BindingResource::Sampler(sampler),
             },
         ],
+    })
+}
+
+/// The heights of an elevation tile on the GPU, in meters, for the terrain's vertex shader: read
+/// pixel by pixel, as `f32` textures aren't filtered everywhere
+pub(super) fn upload_heights(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    size: u32,
+    heights: &[f32],
+) -> wgpu::TextureView {
+    let extent = wgpu::Extent3d {
+        width: size,
+        height: size,
+        depth_or_array_layers: 1,
+    };
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("flight-scene elevation"),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R32Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        bytemuck::cast_slice(heights),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4 * size),
+            rows_per_image: None,
+        },
+        extent,
+    );
+    texture.create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+pub(super) fn heights_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    view: &wgpu::TextureView,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("flight-scene elevation"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(view),
+        }],
     })
 }

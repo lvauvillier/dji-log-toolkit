@@ -33,16 +33,55 @@ impl Dem {
         Some(Dem { id, size, heights })
     }
 
+    /// Meters above sea level of its pixels, row by row from the north
+    pub fn heights(&self) -> &[f32] {
+        &self.heights
+    }
+
     /// Meters above sea level between the pixels around a position; out of the tile, at its
     /// edge
     pub fn height_at(&self, lat: f64, lon: f64) -> f32 {
         let (x, y) = mercator(lat, lon);
+        self.height_at_world([x, y])
+    }
+
+    /// The pixel a place of the world's square falls on, in pixels from the tile's north-west
+    /// corner, pixel centers at halves: as the terrain's shader reads it
+    fn pixel(&self, world: [f64; 2]) -> [f64; 2] {
         let n = f64::from(1u32 << self.id.z);
         let size = f64::from(self.size);
-        let last = size - 1.0;
-        // Pixel centers are at half pixels
-        let px = ((x * n - f64::from(self.id.x)) * size - 0.5).clamp(0.0, last);
-        let py = ((y * n - f64::from(self.id.y)) * size - 0.5).clamp(0.0, last);
+        [
+            (world[0] * n - f64::from(self.id.x)) * size - 0.5,
+            (world[1] * n - f64::from(self.id.y)) * size - 0.5,
+        ]
+    }
+
+    /// The lowest and highest of its heights over a part of the world's square, west, north,
+    /// east and south: those of the pixels its heights are between
+    pub fn range(&self, area: [f64; 4]) -> (f32, f32) {
+        let last = f64::from(self.size - 1);
+        let [west, north] = self.pixel([area[0], area[1]]);
+        let [east, south] = self.pixel([area[2], area[3]]);
+        let index = |v: f64, floor: bool| {
+            let v = if floor { v.floor() } else { v.ceil() };
+            v.clamp(0.0, last) as usize
+        };
+        let (x0, x1) = (index(west, true), index(east, false));
+        let (y0, y1) = (index(north, true), index(south, false));
+        let size = self.size as usize;
+        (y0..=y1)
+            .flat_map(|y| &self.heights[y * size + x0..=y * size + x1])
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &h| {
+                (lo.min(h), hi.max(h))
+            })
+    }
+
+    /// Meters above sea level between the pixels around a place of the world's square; out of
+    /// the tile, at its edge
+    pub fn height_at_world(&self, world: [f64; 2]) -> f32 {
+        let last = f64::from(self.size) - 1.0;
+        let [px, py] = self.pixel(world);
+        let (px, py) = (px.clamp(0.0, last), py.clamp(0.0, last));
         let (x0, y0) = (px.floor(), py.floor());
         let (x1, y1) = ((x0 + 1.0).min(last), (y0 + 1.0).min(last));
         let (fx, fy) = ((px - x0) as f32, (py - y0) as f32);

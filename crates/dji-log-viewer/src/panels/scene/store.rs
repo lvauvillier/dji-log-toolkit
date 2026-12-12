@@ -29,7 +29,6 @@ const VECTORS_KEPT: usize = 96;
 const MAP_TILES_KEPT: usize = 512;
 const DEMS_KEPT: usize = 128;
 const TERRAINS_KEPT: usize = 384;
-const STITCHED_KEPT: usize = 384;
 const BUILDINGS_KEPT: usize = 256;
 /// Zooms the map goes past the last of its vector tiles: drawn from them, it stays sharp
 const PAST: u8 = 5;
@@ -51,16 +50,6 @@ const ALONG_CELLS: usize = 128;
 /// long before each of the next
 const RETRIES: u32 = 4;
 const RETRY_AFTER: f64 = 2.0;
-
-/// A terrain stitched: its tile and elevation, and on each side the tile and elevation of the
-/// coarser terrain its edge is put on
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct Stitch {
-    tile: TileId,
-    dem: Option<TileId>,
-    cells: usize,
-    to: [Option<(TileId, Option<TileId>)>; 4],
-}
 
 /// What a tile is of
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -145,8 +134,6 @@ pub(super) struct Store {
     vectors: HashMap<TileId, (Arc<VectorTile>, u64)>,
     dems: HashMap<TileId, (Arc<Dem>, u64)>,
     terrains: HashMap<TileId, (Arc<TileTerrain>, u64)>,
-    /// The terrains with their edges on their coarser neighbors, for their neighbors
-    stitched: HashMap<Stitch, (Arc<TileTerrain>, u64)>,
     /// The parts of the map, and what they were made for: a palette, and the pixels a point
     /// Keyed by the tile and the vector tile it is painted from
     map: HashMap<(TileId, TileId), (Arc<MapTile>, u64)>,
@@ -187,7 +174,6 @@ impl Store {
             vectors: HashMap::new(),
             dems: HashMap::new(),
             terrains: HashMap::new(),
-            stitched: HashMap::new(),
             map: HashMap::new(),
             look: (Palette::default(), 1.0),
             pending: HashSet::new(),
@@ -295,18 +281,20 @@ impl Store {
         self.retry_later(now);
 
         let mut land = Vec::with_capacity(chosen.draw.len());
-        let mut drawn = Vec::with_capacity(chosen.draw.len());
         for piece in &chosen.draw {
             let Heights::Ready(dem) = self.heights(piece.tile, sources.elevation, cells) else {
                 continue;
             };
             let dem_id = dem.as_ref().map(|dem| dem.id);
             let terrain = match self.terrains.get(&piece.tile) {
-                Some((terrain, _)) if terrain.dem == dem_id && terrain.cells == cells => {
+                Some((terrain, _))
+                    if terrain.dem.as_ref().map(|dem| dem.id) == dem_id
+                        && terrain.cells == cells =>
+                {
                     terrain.clone()
                 }
                 _ => {
-                    let terrain = Arc::new(TileTerrain::new(piece.tile, dem.as_deref(), cells));
+                    let terrain = Arc::new(TileTerrain::new(piece.tile, dem, cells));
                     self.terrains.insert(piece.tile, (terrain.clone(), frame));
                     terrain
                 }
@@ -317,9 +305,7 @@ impl Store {
                 skin,
                 clip: piece.clip,
             });
-            drawn.push(*piece);
         }
-        self.stitch(&mut land, &drawn, frame);
         let now_drawn: HashMap<TileId, Arc<TileTerrain>> = land
             .iter()
             .map(|piece| (piece.clip, piece.terrain.clone()))
@@ -379,79 +365,6 @@ impl Store {
         forget(&mut self.dems, DEMS_KEPT, frame);
         forget(&mut self.terrains, TERRAINS_KEPT, frame);
         land
-    }
-
-    /// Puts the edges of each tile drawn whole on the surface of the coarser parts beside it, as
-    /// engines of terrain stitch their tiles: where two zooms meet, or two elevations of other
-    /// sharpness, no step shows between them. The coarser one keeps its edge: a terrain by zoom,
-    /// then by the sharpness of its elevation; of two alike, the one first in order.
-    fn stitch(&mut self, land: &mut [LandPiece], drawn: &[Piece], frame: u64) {
-        let rank = |terrain: &TileTerrain| (terrain.id.z, terrain.dem.map_or(0, |dem| dem.z + 1));
-        let near = tiles::neighbors(drawn);
-        let mut stitched: Vec<Option<Arc<TileTerrain>>> = vec![None; land.len()];
-        for (index, sides) in near.iter().enumerate() {
-            let piece = &land[index];
-            let terrain = &piece.terrain;
-            // A part of a larger tile keeps its tile's terrain: its other parts are drawn too
-            if piece.clip != terrain.id {
-                continue;
-            }
-            let to: [Option<&Arc<TileTerrain>>; 4] = sides.map(|side| {
-                let other = &land[side?].terrain;
-                let coarser = rank(other) < rank(terrain)
-                    || rank(other) == rank(terrain)
-                        && other.dem != terrain.dem
-                        && other.id < terrain.id;
-                coarser.then_some(other)
-            });
-            if to.iter().all(Option::is_none) {
-                continue;
-            }
-            let key = Stitch {
-                tile: terrain.id,
-                dem: terrain.dem,
-                cells: terrain.cells,
-                to: to.map(|other| other.map(|other| (other.id, other.dem))),
-            };
-            if let Some((done, used)) = self.stitched.get_mut(&key) {
-                *used = frame;
-                stitched[index] = Some(done.clone());
-                continue;
-            }
-            // A point along a side, from its west or north end, on the other's surface
-            let TileId { z, x, y } = terrain.id;
-            let along = |side: usize, other: Arc<TileTerrain>| {
-                let scale = f64::from(1u32 << (z - other.id.z.min(z)));
-                let (ox, oy) = (f64::from(other.id.x), f64::from(other.id.y));
-                let (x, y) = (f64::from(x), f64::from(y));
-                move |t: f32| {
-                    let t = f64::from(t);
-                    let (px, py) = match side {
-                        0 => (x + t, y),
-                        1 => (x + 1.0, y + t),
-                        2 => (x + t, y + 1.0),
-                        _ => (x, y + t),
-                    };
-                    other.height_at_uv((px / scale - ox) as f32, (py / scale - oy) as f32)
-                }
-            };
-            let heights: [Option<_>; 4] =
-                std::array::from_fn(|side| to[side].map(|other| along(side, other.clone())));
-            let sides: [Option<&dyn Fn(f32) -> f32>; 4] = std::array::from_fn(|side| {
-                heights[side]
-                    .as_ref()
-                    .map(|height| height as &dyn Fn(f32) -> f32)
-            });
-            let done = Arc::new(terrain.stitched(sides));
-            self.stitched.insert(key, (done.clone(), frame));
-            stitched[index] = Some(done);
-        }
-        for (piece, done) in land.iter_mut().zip(stitched) {
-            if let Some(done) = done {
-                piece.terrain = done;
-            }
-        }
-        forget(&mut self.stitched, STITCHED_KEPT, frame);
     }
 
     /// Whether what a tile is painted with is there
@@ -537,7 +450,7 @@ impl Store {
             }
             match self.heights(id, elevation, ALONG_CELLS) {
                 Heights::Ready(dem) => {
-                    let terrain = Arc::new(TileTerrain::new(id, dem.as_deref(), ALONG_CELLS));
+                    let terrain = Arc::new(TileTerrain::new(id, dem, ALONG_CELLS));
                     self.along.insert(id, terrain);
                     added = true;
                 }

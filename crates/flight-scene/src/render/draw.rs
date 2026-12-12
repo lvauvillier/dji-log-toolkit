@@ -135,6 +135,8 @@ impl Renderer {
                 0.0,
             ],
             air_color: linear(HAZE),
+            tile: [0.0; 4],
+            dem: [0.0; 4],
         };
         // Gathered, then sent at once: a write of its own each would ask a buffer of its own
         let writes = std::cell::RefCell::new(Vec::new());
@@ -155,6 +157,16 @@ impl Renderer {
             u.clip = piece.rect();
             u.skin = piece.skin_rect();
             u.origin = bent(&piece.terrain.origin);
+            let terrain = &piece.terrain;
+            let (depth, out) = terrain.skirt();
+            u.tile = [
+                terrain.width() as f32,
+                depth as f32,
+                out as f32,
+                terrain.origin.meters() as f32,
+            ];
+            let [x, y, scale] = terrain.on_dem();
+            u.dem = [x as f32, y as f32, scale as f32, terrain.cells as f32];
             write(slot, u);
         }
         // The track's, bent from its frame
@@ -332,12 +344,24 @@ impl Renderer {
 
         pass.set_pipeline(&self.terrain);
         for (piece, slot) in frame.land.iter().zip(&view.pieces) {
-            let Some(terrain) = view
-                .terrains
-                .iter()
-                .find(|t| std::sync::Arc::ptr_eq(&t.of, &piece.terrain))
-            else {
+            let terrain = &piece.terrain;
+            let (north, south) = terrain.caps();
+            let key = (terrain.cells, north, south);
+            let Some((_, grid)) = view.grids.iter().find(|(k, _)| *k == key) else {
                 continue;
+            };
+            let heights = match &terrain.dem {
+                Some(dem) => {
+                    let Some(gpu) = view
+                        .dems
+                        .iter()
+                        .find(|d| std::sync::Arc::ptr_eq(&d.of, dem))
+                    else {
+                        continue;
+                    };
+                    &gpu.heights
+                }
+                None => &self.sea_level,
             };
             let skin = piece
                 .skin
@@ -345,7 +369,8 @@ impl Renderer {
                 .and_then(|skin| view.skins.iter().find(|s| s.of.same(skin)));
             pass.set_bind_group(0, &slot.group, &[]);
             pass.set_bind_group(1, skin.map_or(&self.blank, |s| &s.image), &[]);
-            terrain.mesh.draw(&mut pass, u32::MAX);
+            pass.set_bind_group(2, heights, &[]);
+            grid.draw(&mut pass, u32::MAX);
         }
 
         let shown = layer

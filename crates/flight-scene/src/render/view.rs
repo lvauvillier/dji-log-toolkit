@@ -6,17 +6,22 @@ use super::frame::{Frame, TrackShown};
 use super::gpu::{upload_image, Buffers, Slot, Target};
 use super::{Renderer, CAMERA_DEPTH};
 use crate::buildings::Buildings;
-use crate::land::TileTerrain;
+use crate::land;
 use crate::mesh;
 use crate::models::{self, AircraftColors};
+use crate::terrain::Dem;
 use crate::tiles::{Draped, ImageTile};
 use crate::track::Track;
 
-/// The terrain of a tile on the GPU
-pub(super) struct TerrainGpu {
-    pub(super) of: Arc<TileTerrain>,
-    pub(super) mesh: Buffers,
+/// The heights of an elevation tile on the GPU
+pub(super) struct DemGpu {
+    pub(super) of: Arc<Dem>,
+    pub(super) heights: wgpu::BindGroup,
 }
+
+/// The grid all the tiles of land share, by its cells on a side and its caps over the north and
+/// south poles
+pub(super) type GridKey = (usize, bool, bool);
 
 /// The texture of a tile on the GPU: imagery, or a part of the map painted into its image
 pub(super) struct SkinGpu {
@@ -74,8 +79,10 @@ pub(super) struct Models {
 /// What a view draws, kept between frames
 pub(super) struct View {
     pub(super) last_frame: u64,
-    /// The terrains and textures of the frame's land, in no order
-    pub(super) terrains: Vec<TerrainGpu>,
+    /// The grids of the land, made once each
+    pub(super) grids: Vec<(GridKey, Buffers)>,
+    /// The heights and textures of the frame's land, in no order
+    pub(super) dems: Vec<DemGpu>,
     pub(super) skins: Vec<SkinGpu>,
     /// The uniforms of each part of the land, as many as the most it had
     pub(super) pieces: Vec<Slot>,
@@ -139,7 +146,8 @@ impl View {
     pub(super) fn new(renderer: &Renderer, device: &wgpu::Device) -> View {
         View {
             last_frame: 0,
-            terrains: Vec::new(),
+            grids: Vec::new(),
+            dems: Vec::new(),
             skins: Vec::new(),
             pieces: Vec::new(),
             buildings: Vec::new(),
@@ -163,24 +171,33 @@ impl View {
         frame: &Frame,
         size: [u32; 2],
     ) {
-        // Each terrain, texture and set of buildings sent once, kept while the frames have it
-        let mut old = std::mem::take(&mut self.terrains);
+        // Each grid made once; each elevation, texture and set of buildings sent once, kept
+        // while the frames have it
         for piece in &frame.land {
-            if self
-                .terrains
-                .iter()
-                .any(|t| Arc::ptr_eq(&t.of, &piece.terrain))
-            {
+            let (north, south) = piece.terrain.caps();
+            let key = (piece.terrain.cells, north, south);
+            if !self.grids.iter().any(|(k, _)| *k == key) {
+                let grid = Buffers::of(device, &land::grid(key.0, key.1, key.2));
+                self.grids.push((key, grid));
+            }
+        }
+        let mut old = std::mem::take(&mut self.dems);
+        for dem in frame
+            .land
+            .iter()
+            .filter_map(|piece| piece.terrain.dem.as_ref())
+        {
+            if self.dems.iter().any(|d| Arc::ptr_eq(&d.of, dem)) {
                 continue;
             }
-            let gpu = match old.iter().position(|t| Arc::ptr_eq(&t.of, &piece.terrain)) {
+            let gpu = match old.iter().position(|d| Arc::ptr_eq(&d.of, dem)) {
                 Some(i) => old.swap_remove(i),
-                None => TerrainGpu {
-                    of: piece.terrain.clone(),
-                    mesh: Buffers::of(device, &piece.terrain.mesh),
+                None => DemGpu {
+                    of: dem.clone(),
+                    heights: renderer.heights(device, queue, dem),
                 },
             };
-            self.terrains.push(gpu);
+            self.dems.push(gpu);
         }
         let mut old = std::mem::take(&mut self.skins);
         for skin in frame.land.iter().filter_map(|piece| piece.skin.as_ref()) {
